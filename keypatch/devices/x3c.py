@@ -50,21 +50,133 @@ if _KEYPATCH_DIR not in sys.path:
     sys.path.insert(0, _KEYPATCH_DIR)
 
 import common  # noqa: E402
+from families import x3_family  # noqa: E402
 
-DEVICE = {
-    "id": "x3c",
-    "name": "Godox X3-C (X3 C trigger)",
-    "image": "devices/x3c/firmware/X3_C_v1.38_app.bin",
-    "kind": "trigger",                   # trigger=引闪器 / flash=闪光灯（studio 用）
-    "model": "X3-C",
-    "firmware_version": "V1.38",
-    "base": 0x08004800,
-    "sha256": "45fdd9522c432f4be60a470741d3e5c12a7ee629eb2b277aed5187639f85ef62",
-    "out_name": "X3_C_v1.38_app_key{key:04X}.bin",
-    "container_name": "X3C_V1.38_app_key{key:04X}_container.bin",
-    "notes": "长按拨轮/M/C ≈1.5s 开关密钥模式（打开时向密钥灯发一帧提示短帧 D5 00 响一声，关闭静默）；"
-             "按住 ≈20s 关机；⚡ 保持原厂电源；密钥模式下引闪/属性帧双发（兼容普通灯）",
-}
+RAM_DIST = x3_family.RAM_DIST          # 0x20000056: 原厂引闪距离(0=1-100m->KEY OFF, 1=0-30m->KEY ON)
+LEGACY_KEY_ON_FLAG_RAM = x3_family.LEGACY_KEY_ON_FLAG_RAM  # 0x20001080
+KEY_ON_VAL = x3_family.KEY_ON_VAL      # 1
+KEY_OFF_VAL = x3_family.KEY_OFF_VAL    # 0
+
+UI_SPEC = x3_family.X3Spec(
+    device_id="x3c",
+    name="Godox X3-C (X3 C trigger)",
+    model="X3-C",
+    firmware_version="V1.38",
+    image="devices/x3c/firmware/X3_C_v1.38_app.bin",
+    sha256="45fdd9522c432f4be60a470741d3e5c12a7ee629eb2b277aed5187639f85ef62",
+    out_name="X3_C_v1.38_app_key{key:04X}.bin",
+    container_name="X3C_V1.38_app_key{key:04X}_container.bin",
+    image_size=1_021_468,
+    sync_fn=0x08014864,
+    set_channel=0x08014814,
+    send_short=0x080118B0,
+    send_prop=0x0801184C,
+    write_reg=0x08023540,
+    write_cmd=0x08023520,
+    delay=0x080232B6,
+    low_send_short=0x0801712C,
+    low_send_prop=0x0801708C,
+    keyscan_fn=0x0800CC30,
+    keyscan_long1_cmp=0x0800CD14,
+    keyscan_long2_cmp=0x0800CD76,
+    read_key=0x08022EB4,
+    id_ram=0x20000055,
+    id_off_flag_ram=0x20000143,
+    tx_gate_ram=0x20000146,
+    tx_buf_ram=0x20000152,
+    key_on_flag_ram=0x20000E0D,
+    legacy_key_on_flag_ram=LEGACY_KEY_ON_FLAG_RAM,
+    ram_dist=RAM_DIST,
+    btn_cnt16_ram=0x20001096,
+    btn_streak_ram=0x20001098,
+    dist_cb=0x08011818,
+    lv_get_idx=0x0802ED92,
+    ui_busy_ram=0x200004C4,
+    dist_pa_fn=0x080128D0,
+    dist_pa_patch=0x08012904,
+    dist_pa_orig=bytes.fromhex("4621"),
+    save_wrap=0x08013B80,
+    save_flag_ram=0x20000134,
+    save_shadow_ram=0x20000D84,
+    cc2500_tx_prep=0x08010B6C,
+    cc2500_write_txfifo=0x08023536,
+    cc2500_rx_restore=0x08010B24,
+    freq_table_addr=0x08045390,
+    lv_font_get_dsc_fn=0x0802AF19,
+    lv_font_get_bmp_fn=0x0802AE31,
+    lv_font_get_glyph_dsc_api=0x0802AE6A,
+    boot_clamp_pop=0x0802664A,
+    version_table_addr=0x080073A8,
+    version_table_orig=b"v0.98\x00\x00\x00v1.38\x00\x00\x00v1.25\x00\x00\x00v1.21\x00\x00\x00v1.11\x00\x00\x00",
+    str_en_addr=0x080ECC34,
+    str_cn_addr=0x080ECD14,
+    str_on_addr=0x08011558,
+    str_off_addr=0x08011570,
+    font_cn_addr=0x08067C18,
+    font_en_addr=0x0804ED50,
+    page_switch=0x08006F0C,
+    set_menu_build=0x080148A8,
+    set_menu_hook=0x08014A98,
+    set_menu_cb=0x08015A70,
+    set_menu_cb_cmp=0x08015A8C,
+    obj_card_fn=0x08006220,
+    obj_rect_fn=0x08010ACC,
+    lbl_create_fn=0x0802553E,
+    lv_obj_set_bg_color=0x0803157C,
+    lv_obj_set_bg_opa=0x08031594,
+    lv_obj_set_radius=0x08031696,
+    lv_color_rgb=0x08027D38,
+    lv_color_white=0x08027FB8,
+    lv_obj_add_event_cb=0x0802D97A,
+    lv_label_set_text=0x0802D33C,
+    font_big45_addr=0x0805C9F4,
+    led_inj_base=0x080EF000,
+    inj_base=0x080EE000,
+    btn_inj_base=0x080EE400,
+    ui_inj_base=0x080F3000,
+    ui_inj_size=0x1000,
+    topbar_hook_bw=0x0800E2DA,
+    topbar_hook_bw_orig=bytes.fromhex("2af097b8"),
+    topbar_update=0x0803840C,
+    topbar_update_pop=0x080385A8,
+    lv_obj_is_valid=0x080303B8,
+    lv_obj_add_flag=0x0802DA22,
+    lv_obj_clear_flag=0x0802E2D2,
+    lv_roller_set_options=0x08031EE0,
+    lv_roller_set_selected=0x08031FBA,
+    lv_roller_get_selected=0x08031E48,
+    lv_obj_set_style_text_font=0x080316CC,
+    font_16_addr=0x080489A0,
+    font_pwr59_addr=0x080DFD70,
+    format_power=0x0800776C,
+    power_step=0x0801A38C,
+    bar_max=0x0800AE28,
+    bar_max_orig=bytes.fromhex("07490a78"),
+    bar_pos=0x0800AE50,
+    bar_pos_orig=bytes.fromhex("0f490978"),
+    slider_val2pwr=0x0800AD00,
+    multi_fmt=0x0800FF7C,
+    multi_lbl_set1=0x0800FB8C,
+    multi_lbl_set1_orig=bytes.fromhex("1df0d6fb"),
+    multi_lbl_set2=0x080108B0,
+    multi_lbl_set2_orig=bytes.fromhex("1cf044fd"),
+    minpwr_opts_hook=0x08015D70,
+    minpwr_sel_bl=0x08015FBE,
+    minpwr_sel_bl_orig=bytes.fromhex("1bf0fcff"),
+    min_power_cb=0x08016034,
+    step_cb=0x080160B8,
+    boot_clamp_fn=0x08026390,
+    boot_clamp_pwr=0x08026430,
+    boot_clamp_step=0x0802653C,
+    all_dec_chk=0x0801B6CE,
+    all_inc_chk=0x0801B796,
+    all_step_top1=0x0800A4FE,
+    all_step_top1_orig=bytes.fromhex("49b20ff044ff88f80100"),
+    all_step_top2=0x0800A736,
+    all_step_top2_orig=bytes.fromhex("49b20ff028fe88f80100"),
+)
+
+DEVICE = x3_family.make_device_dict(UI_SPEC)
 
 DEFAULT_MODE = "keybtn5"
 BTN_BEEP_CMD = 0x00                # 无闪光提示短帧 [D5 00]：密钥灯收到后蜂鸣器响一声、不闪光
@@ -95,13 +207,14 @@ INJ_ORIG = b"\xff" * INJ_SIZE      # 原厂该区域为擦除态 0xFF
 # ---- RAM 变量（已由静态复核 + 反编译确认） -----------------------------------
 ID_RAM = 0x20000055                # 当前 ID 字节（main 主循环 *DAT_08034330 传入）
 ID_OFF_FLAG_RAM = 0x20000143       # ID-OFF/特殊状态标志（FUN_080118E8 用它选 FUN_0801616C）
-# UI 密钥开关 KEY_ON_FLAG = 0x20001080（ui-x3c 最终定址）。
-# 证据（ui-x3c）：全镜像无任何字面量引用；40M 指令模拟器写追踪只有 BSS 清零 1 次写，
-# 之后从未被写 —— 安全 RAM 字节。注意：这是 **RAM 版**，重启复位（= 关）；后续会做
-# flash 持久化。语义：非 0 = 开密钥。
-KEY_ON_FLAG_RAM = 0x20001080
+# 机内密钥开关：默认指向独立持久化影子字节 0x20000E0D (save_shadow+0x89)，彻底不占用原厂 RAM_DIST(引闪距离)；
+# touch_ui=False 时回退到 LEGACY_KEY_ON_FLAG_RAM (0x20001080)。
+KEY_ON_FLAG_RAM = UI_SPEC.persisted_key_ram
 TX_GATE_RAM = 0x20000146           # 组帧函数发送门控（非 0 则不发送）
 TX_BUF_RAM = 0x20000152            # 组帧缓冲区
+SAVE_FLAG_RAM = 0x20000134         # 主循环 Flash 设置保存请求标志
+SAVE_SHADOW_RAM = 0x20000D84       # 设置结构内存影子基址（+0x76 对应 RAM_DIST）
+SAVE_SHADOW_DIST_OFFSET = 0x76
 
 # ---- UI 补丁集成（来自 keypatch/dev/x3c_ui/ui_patch.py，ui-x3c 交付 v1.1） -----
 # 内容：注入 0x080F0000 起的 ui_key_toggle / ui_broadcast_allch / ui_broadcast_allid /
@@ -127,7 +240,7 @@ def _load_ui_patch():
 def _ui_opts(key: int) -> dict:
     return {
         "key": key,
-        "key_flag": KEY_ON_FLAG_RAM,
+        "key_flag": LEGACY_KEY_ON_FLAG_RAM,
         "enable_menu_patch": True,
     }
 
@@ -537,15 +650,16 @@ class _Asm:
 # ===========================================================================
 # 注入代码生成
 # ===========================================================================
-def _emit_dispatch(a: _Asm, single_label: str, keymode_label: str) -> None:
+def _emit_dispatch(a: _Asm, single_label: str, keymode_label: str,
+                   flag_ram: int | None = None) -> None:
     """密钥模式判定（v3）：
 
         if (KEY_ON_FLAG != 0) or (当前ID == 99 and ID-OFF标志 == 0) -> keymode
         否则 -> single_label（原厂单发）
     """
-    # UI 密钥开关 KEY_ON_FLAG=0x20001080（ui-x3c 最终定址）
-    a.movw(3, KEY_ON_FLAG_RAM & 0xFFFF)
-    a.movt(3, (KEY_ON_FLAG_RAM >> 16) & 0xFFFF)
+    ram = KEY_ON_FLAG_RAM if flag_ram is None else flag_ram
+    a.movw(3, ram & 0xFFFF)
+    a.movt(3, (ram >> 16) & 0xFFFF)
     a.ldrb(3, 3)
     a.cmp_imm(3, 0)
     a.bne(keymode_label)
@@ -563,32 +677,51 @@ def _emit_dispatch(a: _Asm, single_label: str, keymode_label: str) -> None:
     a.label(keymode_label)
 
 
+def _emit_eff_id(a: _Asm, dst_reg: int, tmp_reg: int = 3) -> None:
+    """eff_id = 0（当 RAM[ID_OFF_FLAG_RAM] != 0）否则 RAM[ID_RAM] & 0x7F。"""
+    lbl_num = "__eff_num_%d" % len(a.buf)
+    lbl_done = "__eff_done_%d" % len(a.buf)
+    a.movw(tmp_reg, ID_OFF_FLAG_RAM & 0xFFFF)
+    a.movt(tmp_reg, (ID_OFF_FLAG_RAM >> 16) & 0xFFFF)
+    a.ldrb(tmp_reg, tmp_reg)
+    a.cmp_imm(tmp_reg, 0)
+    a.beq(lbl_num)
+    a.movs(dst_reg, 0)
+    a.b_w(lbl_done)
+    a.label(lbl_num)
+    a.movw(tmp_reg, ID_RAM & 0xFFFF)
+    a.movt(tmp_reg, (ID_RAM >> 16) & 0xFFFF)
+    a.ldrb(dst_reg, tmp_reg)
+    a.movs(tmp_reg, 0x7F)
+    a.ands(dst_reg, tmp_reg)
+    a.label(lbl_done)
+
+
 def _emit_sync_key(a: _Asm, key: int) -> None:
-    """写 CC2500 SYNC = 私有 KEY。"""
+    """写 CC2500 SYNC = 私有 KEY ^ eff_id（CH + ID 双区分）。"""
+    a.push(0x30, lr=False)           # push {r4, r5} 保持 SP 8 字节对齐
+    _emit_eff_id(a, dst_reg=4, tmp_reg=0)
+    a.movw(0, key & 0xFFFF)
+    a.eors(4, 0)                     # r4 = KEY ^ eff_id
     a.movs(0, 4)
-    a.movs(1, (key >> 8) & 0xFF)
+    a.lsrs_imm(1, 4, 8)
+    a.uxtb(1, 1)
     a.bl(WRITE_REG)
     a.movs(0, 5)
-    a.movs(1, key & 0xFF)
+    a.uxtb(1, 4)
     a.bl(WRITE_REG)
+    a.pop(0x30, pc=False)
 
 
 def _emit_ordinary_sync(a: _Asm, hi: bool) -> None:
-    """现算并写 CC2500 SYNC = floor(50024 / (当前 ID + 1)) 的高/低字节。
-
-    不调用原厂 0x08014864（它带 SCAL + 1ms 延时）；这里用 M4 硬件 UDIV 现算，
-    直接写 reg4/reg5，和原厂公式完全一致：
-        ID=5  -> 50024/6   = 8338 = 0x2091
-        ID=99 -> 50024/100 = 500  = 0x01F4
-    """
-    a.movw(0, ID_RAM & 0xFFFF)
-    a.movt(0, (ID_RAM >> 16) & 0xFFFF)
-    a.ldrb(0, 0)
-    a.adds_imm(0, 0, 1)                    # r0 = ID + 1
+    """现算并写 CC2500 SYNC = floor(50024 / (eff_id + 1)) 的高/低字节（ID=OFF 时 eff_id=0）。"""
+    _emit_eff_id(a, dst_reg=0, tmp_reg=3)
+    a.adds_imm(0, 0, 1)                    # r0 = eff_id + 1
     a.movw(1, SYNC_NUMERATOR & 0xFFFF)     # r1 = 50024 = 0xC368
-    a.udiv(2, 1, 0)                        # r2 = 50024 / (ID+1)
+    a.udiv(2, 1, 0)                        # r2 = 50024 / (eff_id + 1)
     if hi:
         a.lsrs_imm(1, 2, 8)
+        a.uxtb(1, 1)
         a.movs(0, 4)
     else:
         a.uxtb(1, 2)
@@ -596,127 +729,36 @@ def _emit_ordinary_sync(a: _Asm, hi: bool) -> None:
     a.bl(WRITE_REG)
 
 
-def build_injection(key: int) -> tuple[bytes, dict]:
-    """生成注入区字节（INJ_BASE 起）与布局信息。"""
-    a = _Asm(INJ_BASE)
-
-    # 1) send_short(cmd) 包装
-    a.label("inj_short")
-    a.push(0x10, lr=True)          # push {r4,lr}
-    a.mov(4, 0)                    # r4 = cmd
-    _emit_dispatch(a, "short_single", "short_keymode")
-    # 双发白名单：按键 TEST(0x09) + 热靴触发路径命令(0x1A/0x21/0x29) 双发；
-    # 其它命令（休眠/同步/心跳/设置状态等）保持原厂单发，避免密钥帧把休眠帧
-    # 送到密钥灯（用户实机"快休眠时灯滴滴响"）。
-    a.cmp_imm(4, 0x09)
-    a.beq("short_double")
-    a.cmp_imm(4, 0x1A)
-    a.beq("short_double")
-    a.cmp_imm(4, 0x21)
-    a.beq("short_double")
-    a.cmp_imm(4, 0x29)
-    a.beq("short_double")
-    a.b_w("short_single")
-    a.label("short_double")
-    # 密钥帧：SYNC=KEY
-    _emit_sync_key(a, key)
-    a.mov(0, 4)
-    a.bl("tramp_short")
-    # 当前 ID 的普通同步字帧（发送前现算；发完同步字停留在该值 = 原厂状态）
-    _emit_ordinary_sync(a, hi=True)
-    _emit_ordinary_sync(a, hi=False)
-    a.mov(0, 4)
-    a.bl("tramp_short")
-    a.pop(0x10, pc=True)
-    a.label("short_single")
-    a.mov(0, 4)
-    a.bl("tramp_short")
-    a.pop(0x10, pc=True)
-
-    # 2) send_property(group, key, value) 包装
-    a.label("inj_prop")
-    a.push(0x70, lr=True)          # push {r4,r5,r6,lr}
-    a.mov(4, 0)
-    a.mov(5, 1)
-    a.mov(6, 2)
-    _emit_dispatch(a, "prop_single", "prop_keymode")
-    _emit_sync_key(a, key)
-    a.mov(0, 4)
-    a.mov(1, 5)
-    a.mov(2, 6)
-    a.bl("tramp_prop")
-    _emit_ordinary_sync(a, hi=True)
-    _emit_ordinary_sync(a, hi=False)
-    a.mov(0, 4)
-    a.mov(1, 5)
-    a.mov(2, 6)
-    a.bl("tramp_prop")
-    a.pop(0x70, pc=True)
-    a.label("prop_single")
-    a.mov(0, 4)
-    a.mov(1, 5)
-    a.mov(2, 6)
-    a.bl("tramp_prop")
-    a.pop(0x70, pc=True)
-
-    # 3) 蹦床：重建原函数被覆盖的 4 字节序言，再跳回原函数体
-    a.label("tramp_short")
-    a.push(0x10, lr=True)
-    a.movw(4, 0x0414)              # r4 = 0x40020414（原 ldr r4,[pc] 载入的 GPIO 基址）
-    a.movt(4, 0x4002)
-    a.b_w(SEND_SHORT_RESUME)
-
-    a.label("tramp_prop")
-    a.push(0x70, lr=True)
-    a.movw(4, 0x0414)
-    a.movt(4, 0x4002)
-    a.b_w(SEND_PROP_RESUME)
-
-    code = a.build()
-    if len(code) > INJ_SIZE:
-        raise ValueError("注入代码 %d 字节超出预留空闲区 %d 字节"
-                         % (len(code), INJ_SIZE))
-    layout = {
-        "inj_short": a.labels["inj_short"],
-        "inj_prop": a.labels["inj_prop"],
-        "short_keymode": a.labels["short_keymode"],
-        "prop_keymode": a.labels["prop_keymode"],
-        "tramp_short": a.labels["tramp_short"],
-        "tramp_prop": a.labels["tramp_prop"],
-        "size": len(code),
-    }
-    return code, layout
+def build_injection(key: int, flag_ram: int | None = None,
+                    led_mgr: bool = True,
+                    anti_replay: bool = False,
+                    ar_send_addr: int = 0) -> tuple[bytes, dict]:
+    """生成注入区字节（INJ_BASE 起，KEY^eff_id 双发 / 抗重放单发）与布局信息。"""
+    return x3_family.build_core_injection(
+        UI_SPEC, key, flag_ram=flag_ram, led_mgr=led_mgr,
+        anti_replay=anti_replay, ar_send_addr=ar_send_addr)
 
 
 def _off(addr: int) -> int:
     return addr - BASE
 
 
-def _patched_regions(key: int) -> list[tuple[int, bytes, bytes, str]]:
+def _patched_regions(key: int, flag_ram: int | None = None,
+                     led_mgr: bool = True,
+                     anti_replay: bool = False,
+                     ar_send_addr: int = 0) -> list[tuple[int, bytes, bytes, str]]:
     """返回 [(addr, before, after, desc)]；before 取自已确认的原厂常量。"""
-    inj_code, layout = build_injection(key)
-    inj_before = INJ_ORIG[:len(inj_code)]
-
-    b1 = _Asm(SEND_SHORT)
-    b1.b_w(layout["inj_short"])
-    b2 = _Asm(SEND_PROP)
-    b2.b_w(layout["inj_prop"])
-    return [
-        (SEND_SHORT, SEND_SHORT_ENTRY, b1.build(),
-         "send_short(0x080118B0) 入口: B.W -> 注入包装"),
-        (SEND_PROP, SEND_PROP_ENTRY, b2.build(),
-         "send_property(0x0801184C) 入口: B.W -> 注入包装"),
-        (INJ_BASE, inj_before, inj_code,
-         "空闲闪存 0x080EE000 注入：密钥模式双发（KEY 帧 + 当前ID普通同步字帧）"),
-    ]
+    return x3_family._core_patched_regions(
+        UI_SPEC, key, flag_ram=flag_ram, led_mgr=led_mgr,
+        anti_replay=anti_replay, ar_send_addr=ar_send_addr)
 
 
 # ===========================================================================
 # 打补丁
 # ===========================================================================
-def apply(data: bytes, key: int) -> tuple[bytes, list[dict]]:
-    """默认入口：长按按键开关（keybtn5）+ 打开密钥模式时发提示短帧响一声 + 白名单双发。"""
-    return apply_keys(data, key, mode=DEFAULT_MODE)
+def apply(data: bytes, key: int, options: dict | None = None) -> tuple[bytes, list[dict]]:
+    """默认入口：触屏 KEY Mode 菜单 + 长按 PA9 同步开关 + 掉电记忆 + PA 满功率 + 白名单双发。"""
+    return apply_keys(data, key, mode=DEFAULT_MODE, options=options)
 
 
 def apply_legacy_ui(data: bytes, key: int) -> tuple[bytes, list[dict]]:
@@ -726,7 +768,7 @@ def apply_legacy_ui(data: bytes, key: int) -> tuple[bytes, list[dict]]:
         raise ValueError("X3-C V1.38 固件长度应为 %d 字节，实际 %d 字节（版本不符，拒绝打补丁）"
                          % (IMAGE_SIZE, len(data)))
 
-    inj_code, _layout = build_injection(key)
+    inj_code, _layout = build_injection(key, flag_ram=LEGACY_KEY_ON_FLAG_RAM)
 
     # 版本/完整性校验：两个入口必须与原厂一致；注入区必须是擦除态 0xFF
     got = bytes(data[_off(SEND_SHORT):_off(SEND_SHORT) + 4])
@@ -744,7 +786,7 @@ def apply_legacy_ui(data: bytes, key: int) -> tuple[bytes, list[dict]]:
 
     buf = bytearray(data)
     log: list[dict] = []
-    for addr, before, after, desc in _patched_regions(key):
+    for addr, before, after, desc in _patched_regions(key, flag_ram=LEGACY_KEY_ON_FLAG_RAM):
         o = _off(addr)
         got = bytes(buf[o:o + len(before)])
         if got != before:
@@ -807,9 +849,14 @@ def _unpatch(patched: bytes) -> bytes:
     return bytes(buf)
 
 
-def _expected_diff_offsets(key: int) -> set[int]:
+def _expected_diff_offsets(key: int, flag_ram: int | None = None,
+                           led_mgr: bool = True,
+                           anti_replay: bool = False,
+                           ar_send_addr: int = 0) -> set[int]:
     offs: set[int] = set()
-    for addr, before, after, _desc in _patched_regions(key):
+    for addr, before, after, _desc in _patched_regions(
+            key, flag_ram=flag_ram, led_mgr=led_mgr,
+            anti_replay=anti_replay, ar_send_addr=ar_send_addr):
         base_off = _off(addr)
         for i, (b, a) in enumerate(zip(before, after)):
             if b != a:
@@ -818,7 +865,7 @@ def _expected_diff_offsets(key: int) -> set[int]:
 
 
 def _uc_run(patched: bytes, entry: int, args: tuple, ident: int,
-            id_off: int = 0, key_on: int = 0) -> dict:
+            id_off: int = 0, key_on: int = 0, flag_ram: int | None = None) -> dict:
     """用 Unicorn 调用注入后的入口函数，记录 CC2500 写寄存器与低层发送调用。"""
     from unicorn import (Uc, UcError, UC_ARCH_ARM, UC_MODE_THUMB,
                          UC_MODE_MCLASS, UC_HOOK_CODE)
@@ -826,6 +873,7 @@ def _uc_run(patched: bytes, entry: int, args: tuple, ident: int,
                                    UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_SP,
                                    UC_ARM_REG_CPSR)
 
+    ram = KEY_ON_FLAG_RAM if flag_ram is None else flag_ram
     uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
     uc.mem_map(UC_FLASH_ALIGN, UC_FLASH_SIZE)
     uc.mem_map(UC_RAM, UC_RAM_SIZE)
@@ -835,7 +883,7 @@ def _uc_run(patched: bytes, entry: int, args: tuple, ident: int,
     # RAM 初值：当前 ID、ID-OFF 标志、UI 密钥开关、发送门控
     uc.mem_write(ID_RAM, bytes([ident & 0xFF]))
     uc.mem_write(ID_OFF_FLAG_RAM, bytes([id_off & 0xFF]))
-    uc.mem_write(KEY_ON_FLAG_RAM, bytes([key_on & 0xFF]))
+    uc.mem_write(ram, bytes([key_on & 0xFF]))
     uc.mem_write(TX_GATE_RAM, b"\x00")
 
     calls: list[tuple] = []
@@ -894,9 +942,10 @@ def _expected_key_pair(key: int) -> tuple[int, int]:
 
 def _check_short(patched: bytes, key: int, ident: int, id_off: int,
                  key_on: int, patched_mode: bool,
-                 cmd: int = 0x11) -> tuple[bool, str]:
+                 cmd: int = 0x11, flag_ram: int | None = None,
+                 led_mgr: bool = True) -> tuple[bool, str]:
     image = patched if patched_mode else _unpatch(patched)
-    res = _uc_run(image, SEND_SHORT, (cmd,), ident, id_off, key_on)
+    res = _uc_run(image, SEND_SHORT, (cmd,), ident, id_off, key_on, flag_ram=flag_ram)
     label = "补丁版" if patched_mode else "原厂(自证)"
     if res["error"]:
         return False, "send_short ID=%d %s 执行失败: %s" % (ident, label, res["error"])
@@ -907,16 +956,19 @@ def _check_short(patched: bytes, key: int, ident: int, id_off: int,
         return ok, ("send_short ID=%-2d KEY_ON=%d %s: 单发(原厂) | %s"
                     % (ident, key_on, label, seq))
     keymode = bool(key_on) or (ident == ID_KEY_MODE and id_off == 0)
-    if keymode and cmd in (0x09, 0x1A, 0x21, 0x29):
-        hi, lo = _expected_key_pair(key)
-        sync = SYNC_NUMERATOR // (ident + 1)
+    wl = (0x09, 0x19, 0x1A, 0x21, 0x29, 0x88, 0x89) if led_mgr else (0x09, 0x19, 0x1A, 0x21, 0x29)
+    if keymode and cmd in wl:
+        eff = 0 if id_off else (ident & 0x7F)
+        priv = common.private_sync(key, eff)
+        hi, lo = _expected_key_pair(priv)
+        sync = common.public_sync(eff)
         want = [("wreg", 4, hi), ("wreg", 5, lo), ("send_short", None, None),
                 ("wreg", 4, (sync >> 8) & 0xFF), ("wreg", 5, sync & 0xFF),
                 ("send_short", None, None)]
         ok = calls == want
-        msg = ("send_short(cmd=0x%02X) ID=%-2d KEY_ON=%d %s(密钥模式/白名单): "
-               "SYNC=0x%02X%02X -> SEND -> SYNC=50024/%d=0x%04X -> SEND | %s"
-               % (cmd, ident, key_on, label, hi, lo, ident + 1, sync, seq))
+        msg = ("send_short(cmd=0x%02X) ID=%-2d(off=%d) KEY_ON=%d %s(密钥模式/白名单): "
+               "SYNC=0x%04X -> SEND -> SYNC=50024/%d=0x%04X -> SEND | %s"
+               % (cmd, ident, id_off, key_on, label, priv, eff + 1, sync, seq))
         return ok, msg
     if keymode:
         ok = calls == [("send_short", None, None)]
@@ -929,9 +981,10 @@ def _check_short(patched: bytes, key: int, ident: int, id_off: int,
 
 
 def _check_prop(patched: bytes, key: int, ident: int, id_off: int,
-                key_on: int, patched_mode: bool) -> tuple[bool, str]:
+                key_on: int, patched_mode: bool,
+                flag_ram: int | None = None) -> tuple[bool, str]:
     image = patched if patched_mode else _unpatch(patched)
-    res = _uc_run(image, SEND_PROP, (0x50, 0x09, 0x00), ident, id_off, key_on)
+    res = _uc_run(image, SEND_PROP, (0x50, 0x09, 0x00), ident, id_off, key_on, flag_ram=flag_ram)
     label = "补丁版" if patched_mode else "原厂(自证)"
     if res["error"]:
         return False, "send_property ID=%d %s 执行失败: %s" % (ident, label, res["error"])
@@ -943,15 +996,17 @@ def _check_prop(patched: bytes, key: int, ident: int, id_off: int,
                     % (ident, key_on, label, seq))
     keymode = bool(key_on) or (ident == ID_KEY_MODE and id_off == 0)
     if keymode:
-        hi, lo = _expected_key_pair(key)
-        sync = SYNC_NUMERATOR // (ident + 1)
+        eff = 0 if id_off else (ident & 0x7F)
+        priv = common.private_sync(key, eff)
+        hi, lo = _expected_key_pair(priv)
+        sync = common.public_sync(eff)
         want = [("wreg", 4, hi), ("wreg", 5, lo), ("send_prop", None, None),
                 ("wreg", 4, (sync >> 8) & 0xFF), ("wreg", 5, sync & 0xFF),
                 ("send_prop", None, None)]
         ok = calls == want
-        msg = ("send_property ID=%-2d KEY_ON=%d %s(密钥模式): SYNC=0x%02X%02X -> SEND -> "
+        msg = ("send_property ID=%-2d(off=%d) KEY_ON=%d %s(密钥模式): SYNC=0x%04X -> SEND -> "
                "SYNC=0x%04X(0x%02X/0x%02X) -> SEND | %s"
-               % (ident, key_on, label, hi, lo, sync,
+               % (ident, id_off, key_on, label, priv, sync,
                   (sync >> 8) & 0xFF, sync & 0xFF, seq))
         return ok, msg
     ok = calls == [("send_prop", None, None)]
@@ -959,9 +1014,9 @@ def _check_prop(patched: bytes, key: int, ident: int, id_off: int,
                 % (ident, key_on, label, id_off, seq))
 
 
-def verify(patched: bytes, key: int) -> list[tuple[bool, str]]:
-    """默认离线验证：对应 apply()（keybtn5 按键长按开关 + 开密钥响一声 + 双发白名单）。"""
-    return verify_keys(patched, key, mode=DEFAULT_MODE)
+def verify(patched: bytes, key: int, options: dict | None = None) -> list[tuple[bool, str]]:
+    """默认离线验证：对应 apply()（触屏 KEY Mode 菜单 + 长按 PA9 同步 + PA 满功率 + 白名单双发）。"""
+    return verify_keys(patched, key, mode=DEFAULT_MODE, options=options)
 
 
 def verify_legacy_ui(patched: bytes, key: int) -> list[tuple[bool, str]]:
@@ -974,7 +1029,7 @@ def verify_legacy_ui(patched: bytes, key: int) -> list[tuple[bool, str]]:
                     % (len(patched), IMAGE_SIZE)))
 
     # 2) 静态：入口跳转 + 注入区
-    inj_code, layout = build_injection(key)
+    inj_code, layout = build_injection(key, flag_ram=LEGACY_KEY_ON_FLAG_RAM)
     got = patched[_off(INJ_BASE):_off(INJ_BASE) + len(inj_code)]
     results.append((got == inj_code,
                     "注入区 0x%08X 起 %d 字节（双发包装，共 %d/%d 字节）"
@@ -983,7 +1038,7 @@ def verify_legacy_ui(patched: bytes, key: int) -> list[tuple[bool, str]]:
     results.append((rest == INJ_ORIG[len(inj_code):],
                     "注入区剩余 %d 字节保持擦除态 0xFF（不越界改写）"
                     % len(rest)))
-    for addr, before, after, desc in _patched_regions(key):
+    for addr, before, after, desc in _patched_regions(key, flag_ram=LEGACY_KEY_ON_FLAG_RAM):
         if addr in (SEND_SHORT, SEND_PROP):
             got = patched[_off(addr):_off(addr) + len(after)]
             results.append((got == after, "入口 0x%08X = %s（%s）"
@@ -992,7 +1047,7 @@ def verify_legacy_ui(patched: bytes, key: int) -> list[tuple[bool, str]]:
     # 3) 与原厂差异必须只落在补丁区（核心 + UI）
     orig = _unpatch(patched)
     diffs = [i for i in range(len(patched)) if patched[i] != orig[i]]
-    expected = _expected_diff_offsets(key)
+    expected = _expected_diff_offsets(key, flag_ram=LEGACY_KEY_ON_FLAG_RAM)
     ui_expected: set[int] = set()
     try:
         ui = _load_ui_patch()
@@ -1029,7 +1084,7 @@ def verify_legacy_ui(patched: bytes, key: int) -> list[tuple[bool, str]]:
                     % (key, hi, lo)))
     results.append((True, "KEY_ON_FLAG = 0x%08X（ui-x3c 已验证：无字面量引用、40M 指令"
                           "模拟写追踪仅 BSS 清零；RAM 版，重启复位；后续 flash 持久化）"
-                    % KEY_ON_FLAG_RAM))
+                    % LEGACY_KEY_ON_FLAG_RAM))
 
     # v3 验收三组 + 边界：
     #   (ID, KEY_ON, ID_OFF) -> 期望
@@ -1041,25 +1096,33 @@ def verify_legacy_ui(patched: bytes, key: int) -> list[tuple[bool, str]]:
     #   ( 5, 1, 1) 开关优先     -> 双发
     for ident, key_on, id_off in ((5, 1, 0), (5, 0, 0), (99, 0, 0),
                                   (99, 1, 0), (99, 0, 1), (5, 1, 1)):
-        ok, msg = _check_short(patched, key, ident, id_off, key_on, True)
+        ok, msg = _check_short(patched, key, ident, id_off, key_on, True,
+                               flag_ram=LEGACY_KEY_ON_FLAG_RAM)
         results.append((ok, msg))
-    ok, msg = _check_short(patched, key, 5, 0, 1, True, cmd=0x09)
+    ok, msg = _check_short(patched, key, 5, 0, 1, True, cmd=0x09,
+                           flag_ram=LEGACY_KEY_ON_FLAG_RAM)
     results.append((ok, msg))
     for hcmd in (0x1A, 0x21, 0x29):
-        ok, msg = _check_short(patched, key, 5, 0, 1, True, cmd=hcmd)
+        ok, msg = _check_short(patched, key, 5, 0, 1, True, cmd=hcmd,
+                               flag_ram=LEGACY_KEY_ON_FLAG_RAM)
         results.append((ok, msg))
-    ok, msg = _check_short(patched, key, 5, 0, 1, True, cmd=0x11)
+    ok, msg = _check_short(patched, key, 5, 0, 1, True, cmd=0x11,
+                           flag_ram=LEGACY_KEY_ON_FLAG_RAM)
     results.append((ok, msg))
-    ok, msg = _check_short(patched, key, 5, 0, 1, True, cmd=0x40)
+    ok, msg = _check_short(patched, key, 5, 0, 1, True, cmd=0x40,
+                           flag_ram=LEGACY_KEY_ON_FLAG_RAM)
     results.append((ok, msg))
     for ident, key_on in ((5, 1), (5, 0), (99, 0)):
-        ok, msg = _check_prop(patched, key, ident, 0, key_on, True)
+        ok, msg = _check_prop(patched, key, ident, 0, key_on, True,
+                              flag_ram=LEGACY_KEY_ON_FLAG_RAM)
         results.append((ok, msg))
     # 原厂镜像自证：同一 harness 应看到"只发一次、不写 SYNC"
     for ident, key_on in ((99, 0), (5, 0)):
-        ok, msg = _check_short(patched, key, ident, 0, key_on, False)
+        ok, msg = _check_short(patched, key, ident, 0, key_on, False,
+                               flag_ram=LEGACY_KEY_ON_FLAG_RAM)
         results.append((ok, msg))
-    ok, msg = _check_prop(patched, key, 99, 0, 0, False)
+    ok, msg = _check_prop(patched, key, 99, 0, 0, False,
+                          flag_ram=LEGACY_KEY_ON_FLAG_RAM)
     results.append((ok, msg))
 
     # 5) UI 补丁验证（在"原厂+UI"独立镜像上验证，避免核心补丁差异影响其检查）
@@ -1084,13 +1147,18 @@ def verify_legacy_ui(patched: bytes, key: int) -> list[tuple[bool, str]]:
 # ===========================================================================
 # 物理按键长按保底方案：v3p 探针版 / v3k2 正式版（参数化）
 # ===========================================================================
-def _apply_core_only(data: bytes, key: int) -> tuple[bytes, list[dict]]:
-    """只打 core 补丁（KEY_ON/ID=99 双发），**不叠加 UI 补丁**。"""
+def _apply_core_only(data: bytes, key: int, flag_ram: int | None = None,
+                     led_mgr: bool = True,
+                     anti_replay: bool = False,
+                     ar_send_addr: int = 0) -> tuple[bytes, list[dict]]:
+    """只打 core 补丁（KEY_ON/ID=99 双发或抗重放单发），**不叠加 UI 补丁**。"""
     key = common.validate_key(key)
     if len(data) != IMAGE_SIZE:
         raise ValueError("X3-C V1.38 固件长度应为 %d 字节，实际 %d 字节（版本不符）"
                          % (IMAGE_SIZE, len(data)))
-    inj_code, _layout = build_injection(key)
+    inj_code, _layout = build_injection(
+        key, flag_ram=flag_ram, led_mgr=led_mgr,
+        anti_replay=anti_replay, ar_send_addr=ar_send_addr)
     got = bytes(data[_off(SEND_SHORT):_off(SEND_SHORT) + 4])
     if got != SEND_SHORT_ENTRY:
         raise ValueError("0x%08X 原始字节不匹配（固件版本不符）" % SEND_SHORT)
@@ -1102,7 +1170,9 @@ def _apply_core_only(data: bytes, key: int) -> tuple[bytes, list[dict]]:
         raise ValueError("core 注入区 0x%08X 起不是擦除态 0xFF（固件版本不符）" % INJ_BASE)
     buf = bytearray(data)
     log: list[dict] = []
-    for addr, before, after, desc in _patched_regions(key):
+    for addr, before, after, desc in _patched_regions(
+            key, flag_ram=flag_ram, led_mgr=led_mgr,
+            anti_replay=anti_replay, ar_send_addr=ar_send_addr):
         o = _off(addr)
         got = bytes(buf[o:o + len(before)])
         if got != before:
@@ -1520,18 +1590,19 @@ def _emit_double_click_watch(a: _Asm, port: int, mask: int,
     a.label("%s_done" % P)
 
 
-def _emit_start_broadcast(a: _Asm) -> None:
+def _emit_start_broadcast(a: _Asm, flag_ram: int | None = None) -> None:
     """置 active、保存 KEY_ON、临时清 0、游标归零；已在广播中则忽略。"""
+    ram = KEY_ON_FLAG_RAM if flag_ram is None else flag_ram
     a.label("start_broadcast")
     _emit_addr(a, 4, BTN7_ACTIVE)
     a.ldrb(5, 4)
     a.cmp_imm(5, 0)
     a.bne("sb_done")
-    _emit_addr(a, 4, KEY_ON_FLAG_RAM)
+    _emit_addr(a, 4, ram)
     a.ldrb(5, 4)
     _emit_addr(a, 4, BTN7_SAVED_KEYON)
     a.strb_imm(5, 4, 0)
-    _emit_addr(a, 4, KEY_ON_FLAG_RAM)
+    _emit_addr(a, 4, ram)
     a.movs(5, 0)
     a.strb_imm(5, 4, 0)
     _emit_addr(a, 4, BTN7_ACTIVE)
@@ -1547,12 +1618,14 @@ def _emit_start_broadcast(a: _Asm) -> None:
     a.bx_lr()
 
 
-def _emit_bc_run(a: _Asm, key: int, lite: bool = False) -> None:
+def _emit_bc_run(a: _Asm, key: int, lite: bool = False,
+                 flag_ram: int | None = None) -> None:
     """广播分块执行器（节流 + 喂狗）。
 
     full（keybtn7）：32ch × id 0..99 公共同步字 + 每频道开始先发一帧私钥帧；
     lite（keybtn8）：32ch × (私钥帧 + 当前 ID 普通帧)，共 64 帧。
     """
+    ram = KEY_ON_FLAG_RAM if flag_ram is None else flag_ram
     a.label("bc_run")
     _emit_addr(a, 4, BTN7_ACTIVE)
     a.ldrb(5, 4)
@@ -1624,7 +1697,7 @@ def _emit_bc_run(a: _Asm, key: int, lite: bool = False) -> None:
     a.strb_imm(1, 4, 0)
     _emit_addr(a, 4, BTN7_SAVED_KEYON)
     a.ldrb(2, 4)
-    _emit_addr(a, 4, KEY_ON_FLAG_RAM)
+    _emit_addr(a, 4, ram)
     a.strb_imm(2, 4, 0)
     a.b_w("bc_pop")
     a.label("bc_next")
@@ -1783,23 +1856,34 @@ def _emit_shutdown(a: _Asm) -> None:
     a.pop(0x10, pc=True)               # pop {r4, pc}
 
 
-def _emit_toggle(a: _Asm, key: int | None = None) -> None:
-    """KEY_ON ^= 1；当 key 非空且切为 1（打开密钥模式）时，用 KEY 同步字发 1 帧无闪光提示短帧 [D5 00] 让密钥灯嘀响一声，再恢复普通同步字。"""
+def _emit_toggle(a: _Asm, key: int | None = None,
+                 flag_ram: int | None = None,
+                 sync_save: bool = True) -> None:
+    """KEY_ON = (KEY_ON ^ 1) & 1；联动 Flash 保存标志；0->1 发 [D5 00] 并恢复普通同步字。"""
+    ram = KEY_ON_FLAG_RAM if flag_ram is None else flag_ram
     a.label("toggle")
     if key is None:
-        _emit_addr(a, 0, KEY_ON_FLAG_RAM)
+        _emit_addr(a, 0, ram)
         a.ldrb(1, 0)
         a.movs(2, 1)
         a.eors(1, 2)
+        a.ands(1, 2)
         a.strb_imm(1, 0, 0)
+        if sync_save:
+            _emit_addr(a, 3, SAVE_FLAG_RAM)
+            a.strb_imm(2, 3, 0)
         a.bx_lr()
         return
     a.push(0x70, lr=True)               # push {r4, r5, r6, lr}
-    _emit_addr(a, 0, KEY_ON_FLAG_RAM)
+    _emit_addr(a, 0, ram)
     a.ldrb(1, 0)
     a.movs(2, 1)
     a.eors(1, 2)
+    a.ands(1, 2)                        # 规范化到 {0, 1}
     a.strb_imm(1, 0, 0)
+    if sync_save:
+        _emit_addr(a, 3, SAVE_FLAG_RAM)
+        a.strb_imm(2, 3, 0)
     a.cmp_imm(1, 0)
     a.beq("toggle_done")                # 关闭密钥模式 -> 静默返回
     # 打开密钥模式 -> 用 KEY 同步字发一帧 [D5, 00]（灯端蜂鸣器响一声、不闪光）
@@ -1891,7 +1975,9 @@ def _emit_broadcast(a: _Asm, key: int) -> None:
     a.pop(0x170, pc=True)
 
 
-def build_btn_injection(key: int, mode: str = "keybtn2") -> tuple[bytes, dict]:
+def build_btn_injection(key: int, mode: str = "keybtn2",
+                        flag_ram: int | None = None,
+                        sync_save: bool = True) -> tuple[bytes, dict]:
     """生成按键注入代码（BTN_INJ_BASE 起）与布局信息。"""
     cfg = _btn_cfg(mode)
     a = _Asm(BTN_INJ_BASE)
@@ -1944,18 +2030,19 @@ def build_btn_injection(key: int, mode: str = "keybtn2") -> tuple[bytes, dict]:
 
     for action in cfg["actions"]:
         if action == "toggle":
-            _emit_toggle(a, key if cfg.get("beep_on_enable") else None)
+            _emit_toggle(a, key if cfg.get("beep_on_enable") else None,
+                         flag_ram=flag_ram, sync_save=sync_save)
         elif action == "broadcast":
             _emit_broadcast(a, key)
         elif action == "shutdown":
             _emit_shutdown(a)
         elif action == "start_broadcast":
-            _emit_start_broadcast(a)
+            _emit_start_broadcast(a, flag_ram=flag_ram)
         elif action.startswith("probe"):
             _emit_probe(a, int(action[-1]))
 
     if cfg.get("broadcast_allid"):
-        _emit_bc_run(a, key, cfg.get("broadcast_lite", False))
+        _emit_bc_run(a, key, cfg.get("broadcast_lite", False), flag_ram=flag_ram)
     code = a.build()
     if len(code) > BTN_INJ_SIZE:
         raise ValueError("按键注入代码 %d 字节超出预留区 %d 字节"
@@ -1971,9 +2058,11 @@ def build_btn_injection(key: int, mode: str = "keybtn2") -> tuple[bytes, dict]:
     return code, layout
 
 
-def _btn_patched_regions(key: int, mode: str = "keybtn2") -> list:
+def _btn_patched_regions(key: int, mode: str = "keybtn2",
+                         flag_ram: int | None = None,
+                         sync_save: bool = True) -> list:
     cfg = _btn_cfg(mode)
-    inj_code, _layout = build_btn_injection(key, mode)
+    inj_code, _layout = build_btn_injection(key, mode, flag_ram=flag_ram, sync_save=sync_save)
     b = _Asm(KEYSCAN_FN)
     b.b_w(BTN_INJ_BASE)
     regions = [(KEYSCAN_FN, KEYSCAN_ENTRY_BEFORE, b.build(),
@@ -1991,23 +2080,55 @@ def _btn_patched_regions(key: int, mode: str = "keybtn2") -> list:
     return regions
 
 
-def apply_keys(data: bytes, key: int, mode: str = "keybtn2") -> tuple[bytes, list[dict]]:
-    """core 补丁 + 物理按键注入（不叠加 UI 补丁），长度不变。"""
+def apply_keys(data: bytes, key: int, mode: str = "keybtn2",
+               options: dict | None = None) -> tuple[bytes, list[dict]]:
+    """core 补丁(KEY^eff_id) + 抗重放 12B + 物理按键注入 + 独立 KEY 设置格 + 常亮灯全16组 + v9.1.2，长度不变。"""
     key = common.validate_key(key)
+    norm = common.normalize_options(DEVICE, options)
+    touch_ui = bool(norm.get("touch_ui", True))
+    led_mgr = bool(norm.get("led_mgr", True))
+    anti_replay = bool(norm.get("anti_replay", True) and UI_SPEC.has_anti_replay)
+    tx_id = int(norm.get("tx_id", 0)) & 0x03
+    flag_ram = UI_SPEC.persisted_key_ram if touch_ui else LEGACY_KEY_ON_FLAG_RAM
     _btn_cfg(mode)
-    core, log = _apply_core_only(data, key)
+    ar_send_addr = 0
+    ar_font_addr = 0
+    ar_regions: list = []
+    if anti_replay:
+        _ac, ar_lo = x3_family.build_ar_injection(UI_SPEC, key, tx_id=tx_id)
+        ar_send_addr = ar_lo["ar_send_frame"]
+        ar_font_addr = ar_lo["font_ar_cn"]
+        ar_regions = x3_family._ar_patched_regions(UI_SPEC, key, anti_replay=True, tx_id=tx_id)
+    core, log = _apply_core_only(
+        data, key, flag_ram=flag_ram, led_mgr=led_mgr,
+        anti_replay=anti_replay, ar_send_addr=ar_send_addr)
     buf = bytearray(core)
-    inj_code, _layout = build_btn_injection(key, mode)
-    for addr, before, after, desc in _btn_patched_regions(key, mode):
+    inj_code, _layout = build_btn_injection(key, mode, flag_ram=flag_ram, sync_save=touch_ui)
+    btn_regions = _btn_patched_regions(key, mode, flag_ram=flag_ram, sync_save=touch_ui)
+    key_page_addr = (x3_family.build_ui_injection(
+        UI_SPEC, key, anti_replay=anti_replay,
+        ar_font_addr=ar_font_addr, ar_send_addr=ar_send_addr)[1]["build_key_page"]
+        if touch_ui else 0)
+    ui_regions = (x3_family._ui_patched_regions(
+        UI_SPEC, key, anti_replay=anti_replay,
+        ar_font_addr=ar_font_addr, ar_send_addr=ar_send_addr)
+        if touch_ui else [])
+    led_regions = (x3_family._led_patched_regions(
+        UI_SPEC, touch_ui=touch_ui, led_mgr=led_mgr, key_page_addr=key_page_addr)
+        if (led_mgr or touch_ui) else [])
+    ext_regions = x3_family._ext_ui_patched_regions(UI_SPEC, flag_ram=flag_ram)
+    ver_regions = x3_family._version_patched_regions(UI_SPEC)
+    extra_regions = btn_regions + ar_regions + ui_regions + led_regions + ext_regions + ver_regions
+    for addr, before, after, desc in extra_regions:
         o = _off(addr)
         got = bytes(buf[o:o + len(before)])
         if got != before:
-            raise ValueError("按键补丁点 0x%08X 原始字节不匹配：期望 %s 实际 %s"
-                             % (addr, before.hex(" "), got.hex(" ")))
+            raise ValueError("补丁点 0x%08X 原始字节不匹配：期望 %s 实际 %s"
+                             % (addr, before[:8].hex(" "), got[:8].hex(" ")))
     got = bytes(buf[_off(BTN_INJ_BASE):_off(BTN_INJ_BASE) + len(inj_code)])
     if got != b"\xff" * len(inj_code):
         raise ValueError("按键注入区 0x%08X 起不是擦除态 0xFF" % BTN_INJ_BASE)
-    for addr, before, after, desc in _btn_patched_regions(key, mode):
+    for addr, before, after, desc in extra_regions:
         o = _off(addr)
         buf[o:o + len(after)] = after
         log.append({
@@ -2031,17 +2152,79 @@ def _unpatch_core_only(patched: bytes) -> bytes:
     return bytes(buf)
 
 
-def _unpatch_keys(patched: bytes, key: int, mode: str = "keybtn2") -> bytes:
+def _unpatch_keys(patched: bytes, key: int, mode: str = "keybtn2",
+                  flag_ram: int | None = None, touch_ui: bool = False,
+                  led_mgr: bool = False,
+                  anti_replay: bool = False, tx_id: int = 0) -> bytes:
     buf = bytearray(_unpatch_core_only(patched))
-    for addr, before, _after, _desc in _btn_patched_regions(key, mode):
+    ar_send_addr = 0
+    ar_font_addr = 0
+    if anti_replay and UI_SPEC.has_anti_replay:
+        _ac, ar_lo = x3_family.build_ar_injection(UI_SPEC, key, tx_id=tx_id)
+        ar_send_addr = ar_lo["ar_send_frame"]
+        ar_font_addr = ar_lo["font_ar_cn"]
+        for addr, before, _after, _desc in x3_family._ar_patched_regions(
+                UI_SPEC, key, anti_replay=True, tx_id=tx_id):
+            o = _off(addr)
+            buf[o:o + len(before)] = before
+    for addr, before, _after, _desc in _btn_patched_regions(
+            key, mode, flag_ram=flag_ram, sync_save=touch_ui):
+        o = _off(addr)
+        buf[o:o + len(before)] = before
+    key_page_addr = (x3_family.build_ui_injection(
+        UI_SPEC, key, anti_replay=anti_replay,
+        ar_font_addr=ar_font_addr, ar_send_addr=ar_send_addr)[1]["build_key_page"]
+        if touch_ui else 0)
+    if touch_ui:
+        for addr, before, _after, _desc in x3_family._ui_patched_regions(
+                UI_SPEC, key, anti_replay=anti_replay,
+                ar_font_addr=ar_font_addr, ar_send_addr=ar_send_addr):
+            o = _off(addr)
+            buf[o:o + len(before)] = before
+    if led_mgr or touch_ui:
+        for addr, before, _after, _desc in x3_family._led_patched_regions(
+                UI_SPEC, touch_ui=touch_ui, led_mgr=led_mgr, key_page_addr=key_page_addr):
+            o = _off(addr)
+            buf[o:o + len(before)] = before
+    for addr, before, _after, _desc in x3_family._ext_ui_patched_regions(UI_SPEC, flag_ram=flag_ram):
+        o = _off(addr)
+        buf[o:o + len(before)] = before
+    for addr, before, _after, _desc in x3_family._version_patched_regions(UI_SPEC):
         o = _off(addr)
         buf[o:o + len(before)] = before
     return bytes(buf)
 
 
-def _key_expected_diff_offsets(key: int, mode: str = "keybtn2") -> set:
+def _key_expected_diff_offsets(key: int, mode: str = "keybtn2",
+                               flag_ram: int | None = None,
+                               touch_ui: bool = False,
+                               led_mgr: bool = False,
+                               anti_replay: bool = False,
+                               tx_id: int = 0) -> set:
     offs: set = set()
-    for addr, before, after, _desc in _btn_patched_regions(key, mode):
+    regions = _btn_patched_regions(key, mode, flag_ram=flag_ram, sync_save=touch_ui)
+    ar_send_addr = 0
+    ar_font_addr = 0
+    if anti_replay and UI_SPEC.has_anti_replay:
+        _ac, ar_lo = x3_family.build_ar_injection(UI_SPEC, key, tx_id=tx_id)
+        ar_send_addr = ar_lo["ar_send_frame"]
+        ar_font_addr = ar_lo["font_ar_cn"]
+        regions = regions + x3_family._ar_patched_regions(
+            UI_SPEC, key, anti_replay=True, tx_id=tx_id)
+    key_page_addr = (x3_family.build_ui_injection(
+        UI_SPEC, key, anti_replay=anti_replay,
+        ar_font_addr=ar_font_addr, ar_send_addr=ar_send_addr)[1]["build_key_page"]
+        if touch_ui else 0)
+    if touch_ui:
+        regions = regions + x3_family._ui_patched_regions(
+            UI_SPEC, key, anti_replay=anti_replay,
+            ar_font_addr=ar_font_addr, ar_send_addr=ar_send_addr)
+    if led_mgr or touch_ui:
+        regions = regions + x3_family._led_patched_regions(
+            UI_SPEC, touch_ui=touch_ui, led_mgr=led_mgr, key_page_addr=key_page_addr)
+    regions = regions + x3_family._ext_ui_patched_regions(UI_SPEC, flag_ram=flag_ram)
+    regions = regions + x3_family._version_patched_regions(UI_SPEC)
+    for addr, before, after, _desc in regions:
         base_off = _off(addr)
         for i, (b, a) in enumerate(zip(before, after)):
             if b != a:
@@ -2053,21 +2236,25 @@ def _key_expected_diff_offsets(key: int, mode: str = "keybtn2") -> set:
 # 按键注入 Unicorn 测试
 # ---------------------------------------------------------------------------
 def _uc_btn_env(patched: bytes, state: dict):
-    """state: k0/k1/k2（bool 按下）、key_on、inhibit、id。返回 (uc, rec, hook)。"""
+    """state: k0/k1/k2（bool 按下）、key_on、inhibit、id、id_off。返回 (uc, rec, hook)。"""
     from unicorn import (Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_MODE_MCLASS,
                          UC_HOOK_CODE)
     from unicorn.arm_const import (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2,
                                    UC_ARM_REG_LR, UC_ARM_REG_PC)
 
+    ram = state.get("flag_ram", KEY_ON_FLAG_RAM)
     uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
     uc.mem_map(UC_FLASH_ALIGN, UC_FLASH_SIZE)
     uc.mem_map(UC_RAM, UC_RAM_SIZE)
     uc.mem_map(UC_PERIPH, UC_PERIPH_SIZE)
     uc.mem_write(BASE, patched)
     uc.mem_write(UC_SENTINEL, bytes.fromhex("fee7"))
-    uc.mem_write(KEY_ON_FLAG_RAM, bytes([state.get("key_on", 0) & 0xFF]))
+    uc.mem_write(ram, bytes([state.get("key_on", 0) & 0xFF]))
+    uc.mem_write(SAVE_FLAG_RAM, b"\x00")
+    uc.mem_write(SAVE_SHADOW_RAM + SAVE_SHADOW_DIST_OFFSET, b"\x5A")
     uc.mem_write(STATE_INHIBIT_RAM, bytes([state.get("inhibit", 0) & 0xFF]))
     uc.mem_write(ID_RAM, bytes([state.get("id", 5) & 0xFF]))
+    uc.mem_write(ID_OFF_FLAG_RAM, bytes([state.get("id_off", 0) & 0xFF]))
     for ram in (BTN_RAM0_CNT, BTN_RAM0_FIRED, BTN_RAM1_CNT, BTN_RAM1_FIRED,
                 BTN_RAM2_CNT, BTN_RAM2_FIRED):
         uc.mem_write(ram, b"\x00")
@@ -2488,12 +2675,15 @@ def _check_k1(patched: bytes, key: int, mode: str) -> tuple[bool, str]:
     return ok_all, "%s：%s" % (mode, "; ".join(msgs))
 
 
-def _check_keybtn5(patched: bytes, key: int) -> tuple[bool, str]:
+def _check_keybtn5(patched: bytes, key: int,
+                   flag_ram: int | None = None,
+                   check_save_sync: bool = False) -> tuple[bool, str]:
     """keybtn5：单计数器健壮版（无广播、⚡ 完全不动）。"""
+    ram = KEY_ON_FLAG_RAM if flag_ram is None else flag_ram
     cfg = _btn_cfg("keybtn5")
-    _inj, layout = build_btn_injection(key, "keybtn5")
+    _inj, layout = build_btn_injection(key, "keybtn5", flag_ram=ram, sync_save=check_save_sync)
     state = {"k0": False, "k1": False, "k2": False,
-             "key_on": 0, "inhibit": 0, "id": 5}
+             "key_on": 0, "inhibit": 0, "id": 5, "flag_ram": ram}
     uc, rec, _h = _uc_btn_env(patched, state)
     upd = layout["btn_update"]
     th1, th2 = cfg["threshold"], cfg["threshold2"]
@@ -2517,26 +2707,30 @@ def _check_keybtn5(patched: bytes, key: int) -> tuple[bool, str]:
     rec["low_send"].clear()
     rec["wreg"].clear()
     press(max(0, th1 + D - 6))
-    v0 = _uc_read_byte(uc, KEY_ON_FLAG_RAM)
+    v0 = _uc_read_byte(uc, ram)
     beep0 = len(rec["low_send"])
     press(10)
-    v1 = _uc_read_byte(uc, KEY_ON_FLAG_RAM)
+    v1 = _uc_read_byte(uc, ram)
     beep1 = len(rec["low_send"])
     tx_bytes = bytes(m_uc.mem_read(TX_BUF_RAM, 2))
-    ord_sync = SYNC_NUMERATOR // (state["id"] + 1)
-    want_wreg = [(4, (key >> 8) & 0xFF), (5, key & 0xFF),
+    eff_id = 0 if state.get("id_off") else (state["id"] & 0x7F)
+    priv_sync = common.private_sync(key, eff_id)
+    ord_sync = common.public_sync(eff_id)
+    want_wreg = [(4, (priv_sync >> 8) & 0xFF), (5, priv_sync & 0xFF),
                  (4, (ord_sync >> 8) & 0xFF), (5, ord_sync & 0xFF)]
     wreg_ok = rec["wreg"] == want_wreg
     sd1 = rec["shutdown"]
+    save_ok_on = (_uc_read_byte(uc, SAVE_SHADOW_RAM + SAVE_SHADOW_DIST_OFFSET) == 0x5A
+                  and (True if not check_save_sync else _uc_read_byte(uc, SAVE_FLAG_RAM) == 1))
     ok = (v0 == 0 and v1 == 1 and sd1 == 0
           and beep0 == 0 and beep1 == 1 and tx_bytes == bytes([0xD5, BTN_BEEP_CMD])
-          and wreg_ok)
+          and wreg_ok and save_ok_on)
     ok_all &= ok
-    msgs.append("阈值前 KEY_ON=%d(应0) → 到阈值 KEY_ON=%d(应1) 提示音帧=%d(应1,buf=%s,wreg=%s) 关机=%d(应0)"
-                % (v0, v1, beep1, tx_bytes.hex(), wreg_ok, sd1))
+    msgs.append("阈值前 KEY_ON=%d(应0) → 到阈值 KEY_ON=%d(应1) 提示音帧=%d(应1,buf=%s,wreg=%s,save=%s) 关机=%d(应0)"
+                % (v0, v1, beep1, tx_bytes.hex(), wreg_ok, save_ok_on, sd1))
     # 2) 继续按住：接近但未到 400 不关机；再按 30 次过 400 → 关机一次
     press(max(0, th2 - th1 - D - 20))
-    v2 = _uc_read_byte(uc, KEY_ON_FLAG_RAM)
+    v2 = _uc_read_byte(uc, ram)
     sd2 = rec["shutdown"]
     press(30)
     sd3 = rec["shutdown"]
@@ -2550,36 +2744,40 @@ def _check_keybtn5(patched: bytes, key: int) -> tuple[bool, str]:
     # 3) 外部清零 counter（模拟固件改写）→ 再按 30 tick 仍能切；再长按关闭(1->0)时静默不发提示帧
     m_uc.mem_write(BTN_RAM5_CNT16, b"\x00\x00")
     m_uc.mem_write(BTN_RAM5_STREAK, b"\x00")
-    m_uc.mem_write(KEY_ON_FLAG_RAM, b"\x00")
+    m_uc.mem_write(ram, b"\x00")
+    m_uc.mem_write(SAVE_FLAG_RAM, b"\x00")
     state["key_on"] = 0
     press(th1 + D + 2)
-    v3 = _uc_read_byte(uc, KEY_ON_FLAG_RAM)
+    v3 = _uc_read_byte(uc, ram)
     release()
     beep_before_off = len(rec["low_send"])
+    m_uc.mem_write(SAVE_FLAG_RAM, b"\x00")
     press(th1 + D + 2)
-    v3_off = _uc_read_byte(uc, KEY_ON_FLAG_RAM)
+    v3_off = _uc_read_byte(uc, ram)
     release()
     beep_after_off = len(rec["low_send"])
-    ok = v3 == 1 and v3_off == 0 and beep_after_off == beep_before_off
+    save_ok_off = (_uc_read_byte(uc, SAVE_SHADOW_RAM + SAVE_SHADOW_DIST_OFFSET) == 0x5A
+                   and (True if not check_save_sync else _uc_read_byte(uc, SAVE_FLAG_RAM) == 1))
+    ok = v3 == 1 and v3_off == 0 and beep_after_off == beep_before_off and save_ok_off
     ok_all &= ok
-    msgs.append("重按开=%d(应1) → 再长按关=%d(应0) 关闭静默=%s"
-                % (v3, v3_off, beep_after_off == beep_before_off))
+    msgs.append("重按开=%d(应1) → 再长按关=%d(应0) 关闭静默=%s save=%s"
+                % (v3, v3_off, beep_after_off == beep_before_off, save_ok_off))
     # 4) 空闲 2000 tick：不误动作、计数器归零
-    m_uc.mem_write(KEY_ON_FLAG_RAM, b"\x00")
+    m_uc.mem_write(ram, b"\x00")
     state["key_on"] = 0
     state["k0"] = False
     sd_before = rec["shutdown"]
     for _ in range(2000):
         _uc_btn_call(uc, upd)
     cnt = int.from_bytes(m_uc.mem_read(BTN_RAM5_CNT16, 2), "little")
-    ok = (_uc_read_byte(uc, KEY_ON_FLAG_RAM) == 0
+    ok = (_uc_read_byte(uc, ram) == 0
           and rec["shutdown"] == sd_before and cnt == 0)
     ok_all &= ok
     msgs.append("空闲 2000 tick：计数器=%d(应0) 关机不变=%s"
                 % (cnt, rec["shutdown"] == sd_before))
     # 5) MODER 非输入模式：即使读键为按下也不计数（防待机重配引脚）
     m_uc.mem_write(0x40020000, (1 << 18).to_bytes(4, "little"))  # PA9=output
-    m_uc.mem_write(KEY_ON_FLAG_RAM, b"\x00")
+    m_uc.mem_write(ram, b"\x00")
     state["key_on"] = 0
     state["k0"] = True
     for _ in range(200):
@@ -2588,14 +2786,14 @@ def _check_keybtn5(patched: bytes, key: int) -> tuple[bool, str]:
     state["k0"] = False
     m_uc.mem_write(0x40020000, (0).to_bytes(4, "little"))
     _uc_btn_call(uc, upd)
-    ok = cnt2 == 0 and _uc_read_byte(uc, KEY_ON_FLAG_RAM) == 0
+    ok = cnt2 == 0 and _uc_read_byte(uc, ram) == 0
     ok_all &= ok
     msgs.append("MODER=输出时：计数器=%d(应0)、未切密钥=%s" % (cnt2, ok))
     # 6) ⚡(bit1) 完全原厂：完整扫描长按 50 次 → 原厂关机路径被调用（A 行为）
     sd0 = rec["shutdown"]
     b_cnt0 = (len(rec["set_channel"]), len(rec["send_prop"]),
               len(rec["send_short"]), len(rec["low_send"]))
-    v_before = _uc_read_byte(uc, KEY_ON_FLAG_RAM)
+    v_before = _uc_read_byte(uc, ram)
     state["k1"] = True
     for _ in range(50):
         _uc_btn_call(uc, KEYSCAN_FN)
@@ -2604,11 +2802,11 @@ def _check_keybtn5(patched: bytes, key: int) -> tuple[bool, str]:
     b_cnt1 = (len(rec["set_channel"]), len(rec["send_prop"]),
               len(rec["send_short"]), len(rec["low_send"]))
     ok = (rec["shutdown"] > sd0 and b_cnt0 == b_cnt1
-          and v_before == _uc_read_byte(uc, KEY_ON_FLAG_RAM))
+          and v_before == _uc_read_byte(uc, ram))
     ok_all &= ok
     msgs.append("⚡ 长按走原厂关机路径=%d(应>0)、无广播=%s、密钥不变=%s"
                 % (rec["shutdown"] - sd0, b_cnt0 == b_cnt1,
-                   v_before == _uc_read_byte(uc, KEY_ON_FLAG_RAM)))
+                   v_before == _uc_read_byte(uc, ram)))
     return ok_all, "keybtn5：" + "; ".join(msgs)
 
 
@@ -2760,10 +2958,12 @@ def _check_keybtn7(patched: bytes, key: int, mode: str = "keybtn7") -> tuple[boo
     return ok_all, "keybtn7：" + "; ".join(msgs)
 
 
-def _check_short_original(patched: bytes, key: int, mode: str) -> tuple[bool, str]:
+def _check_short_original(patched: bytes, key: int, mode: str,
+                          flag_ram: int | None = None) -> tuple[bool, str]:
     """完整扫描 FUN_0800CC30：短按走原厂，不触发手势。"""
+    ram = KEY_ON_FLAG_RAM if flag_ram is None else flag_ram
     state = {"k0": False, "k1": False, "k2": False,
-             "key_on": 0, "inhibit": 0, "id": 5}
+             "key_on": 0, "inhibit": 0, "id": 5, "flag_ram": ram}
     uc, rec, _h = _uc_btn_env(patched, state)
     ok_ret = True
     for kname in ("k0", "k1", "k2"):
@@ -2772,25 +2972,48 @@ def _check_short_original(patched: bytes, key: int, mode: str) -> tuple[bool, st
             ok_ret &= _uc_btn_call(uc, KEYSCAN_FN)
         state[kname] = False
         ok_ret &= _uc_btn_call(uc, KEYSCAN_FN)
-    v = _uc_read_byte(uc, KEY_ON_FLAG_RAM)
+    v = _uc_read_byte(uc, ram)
     flag = _uc_read_byte(uc, 0x200003EB)   # bit1 短按 release 原厂会翻转
     ok = ok_ret and v == 0 and flag == 1
     return ok, ("完整扫描短按：三键短按后 KEY_ON=%d(应0)、bit1 原厂标志 0x200003EB=%d(应1)、"
                 "全程正常返回=%s" % (v, flag, ok_ret))
 
 
-def verify_keys(patched: bytes, key: int, mode: str = "keybtn2") -> list:
-    """验证"core + 按键注入"补丁（mode=keyprobe / keybtn2）。"""
+def verify_keys(patched: bytes, key: int, mode: str = "keybtn2",
+                options: dict | None = None) -> list:
+    """验证 "core(KEY^eff_id) + 抗重放 12B + 按键注入 + 独立 KEY 设置格 + 常亮灯全16组 + v9.1.2" 补丁。"""
     key = common.validate_key(key)
+    if options is None:
+        touch_ui = (x3_family._decode_bw(UI_SPEC, patched, UI_SPEC.boot_clamp_pop) == UI_SPEC.ui_inj_base)
+        if touch_ui:
+            led_mgr = (patched[_off(UI_SPEC.set_menu_cb_cmp):_off(UI_SPEC.set_menu_cb_cmp) + 2] == b"\x0f\x28")
+        else:
+            led_mgr = (x3_family._decode_bw(UI_SPEC, patched, UI_SPEC.page_switch) == UI_SPEC.led_inj_base)
+        anti_replay, tx_id = x3_family.detect_ar_from_image(UI_SPEC, patched)
+    else:
+        norm = common.normalize_options(DEVICE, options)
+        touch_ui = bool(norm.get("touch_ui", True))
+        led_mgr = bool(norm.get("led_mgr", True))
+        anti_replay = bool(norm.get("anti_replay", True) and UI_SPEC.has_anti_replay)
+        tx_id = int(norm.get("tx_id", 0)) & 0x03
+    flag_ram = UI_SPEC.persisted_key_ram if touch_ui else LEGACY_KEY_ON_FLAG_RAM
     cfg = _btn_cfg(mode)
+    ar_send_addr = 0
+    ar_font_addr = 0
+    if anti_replay:
+        _ac, ar_lo = x3_family.build_ar_injection(UI_SPEC, key, tx_id=tx_id)
+        ar_send_addr = ar_lo["ar_send_frame"]
+        ar_font_addr = ar_lo["font_ar_cn"]
     results: list[tuple[bool, str]] = []
     results.append((len(patched) == IMAGE_SIZE,
                     "固件长度 %d 字节（应为 %d，长度不变）" % (len(patched), IMAGE_SIZE)))
-    core_inj, _l = build_injection(key)
+    core_inj, _l = build_injection(
+        key, flag_ram=flag_ram, led_mgr=led_mgr,
+        anti_replay=anti_replay, ar_send_addr=ar_send_addr)
     got = patched[_off(INJ_BASE):_off(INJ_BASE) + len(core_inj)]
     results.append((got == core_inj, "core 注入区 0x%08X 起 %d 字节保持正确"
                     % (INJ_BASE, len(core_inj))))
-    inj_code, layout = build_btn_injection(key, mode)
+    inj_code, layout = build_btn_injection(key, mode, flag_ram=flag_ram, sync_save=touch_ui)
     got = patched[_off(BTN_INJ_BASE):_off(BTN_INJ_BASE) + len(inj_code)]
     results.append((got == inj_code,
                     "[%s] 按键注入区 0x%08X 起 %d 字节正确（布局 %s）"
@@ -2800,39 +3023,94 @@ def verify_keys(patched: bytes, key: int, mode: str = "keybtn2") -> list:
     rest = patched[_off(BTN_INJ_BASE) + len(inj_code):_off(BTN_INJ_BASE) + BTN_INJ_SIZE]
     results.append((rest == b"\xff" * len(rest),
                     "按键注入区剩余 %d 字节保持擦除态 0xFF（未越界）" % len(rest)))
-    for addr, before, after, desc in _btn_patched_regions(key, mode):
+    for addr, before, after, desc in _btn_patched_regions(
+            key, mode, flag_ram=flag_ram, sync_save=touch_ui):
         got = patched[_off(addr):_off(addr) + len(after)]
         results.append((got == after, "补丁点 0x%08X = %s（%s）"
                         % (addr, got.hex(" "), desc)))
-    # 差异范围
-    orig = _unpatch_keys(patched, key, mode)
+    if led_mgr or touch_ui:
+        key_page_addr = (x3_family.build_ui_injection(
+            UI_SPEC, key, anti_replay=anti_replay,
+            ar_font_addr=ar_font_addr, ar_send_addr=ar_send_addr)[1]["build_key_page"]
+            if touch_ui else 0)
+        led_inj, led_layout = x3_family.build_led_injection(
+            UI_SPEC, touch_ui=touch_ui, led_mgr=led_mgr, key_page_addr=key_page_addr)
+        n_tiles = 13 + int(led_mgr) + int(touch_ui)
+        got_led = patched[_off(UI_SPEC.led_inj_base):_off(UI_SPEC.led_inj_base) + len(led_inj)]
+        rest_led = patched[_off(UI_SPEC.led_inj_base) + len(led_inj):
+                           _off(UI_SPEC.led_inj_base) + UI_SPEC.led_inj_size]
+        results.append((x3_family._decode_bw(UI_SPEC, patched, UI_SPEC.page_switch) == led_layout["hook_pageswitch"],
+                        "page_switch(0x%08X) B.W -> 0x%08X"
+                        % (UI_SPEC.page_switch, led_layout["hook_pageswitch"])))
+        results.append((x3_family._decode_bl(UI_SPEC, patched, UI_SPEC.set_menu_hook) == led_layout["hook_set_menu_tile"],
+                        "set_menu_build(0x%08X) BL -> 0x%08X"
+                        % (UI_SPEC.set_menu_hook, led_layout["hook_set_menu_tile"])))
+        results.append((patched[_off(UI_SPEC.set_menu_cb_cmp):_off(UI_SPEC.set_menu_cb_cmp) + 2] == bytes([n_tiles, 0x28]),
+                        "set_menu_cb(0x%08X) cmp r0,#%d（放行新增设置格）" % (UI_SPEC.set_menu_cb_cmp, n_tiles)))
+        results.append((got_led == led_inj and rest_led == b"\xff" * len(rest_led),
+                        "扩展菜单/常亮灯注入区 0x%08X（%d/%d B）内容一致且余量全 0xFF"
+                        % (UI_SPEC.led_inj_base, len(led_inj), UI_SPEC.led_inj_size)))
+    # 差异范围与原厂 sha256 还原校验
+    orig = _unpatch_keys(patched, key, mode, flag_ram=flag_ram,
+                         touch_ui=touch_ui, led_mgr=led_mgr,
+                         anti_replay=anti_replay, tx_id=tx_id)
+    results.append((common.sha256_hex(orig) == DEVICE["sha256"],
+                    "还原原厂镜像 sha256 精确匹配（补丁区域外 0 改动）"))
     diffs = [i for i in range(len(patched)) if patched[i] != orig[i]]
-    expected = _expected_diff_offsets(key) | _key_expected_diff_offsets(key, mode)
+    expected = (_expected_diff_offsets(key, flag_ram=flag_ram, led_mgr=led_mgr,
+                                       anti_replay=anti_replay, ar_send_addr=ar_send_addr)
+                | _key_expected_diff_offsets(key, mode, flag_ram=flag_ram,
+                                             touch_ui=touch_ui, led_mgr=led_mgr,
+                                             anti_replay=anti_replay, tx_id=tx_id))
     results.append((set(diffs) == expected,
-                    "与原厂差异 %d 字节，全部落在补丁区（越界 %d）"
-                    % (len(diffs), len([d for d in diffs if d not in expected]))))
-    # core 双发行为 + 热靴白名单
-    for ident, key_on in ((5, 1), (5, 0)):
-        ok, msg = _check_short(patched, key, ident, 0, key_on, True)
-        results.append((ok, msg))
-    for hcmd in (0x09, 0x1A, 0x21, 0x29):
-        ok, msg = _check_short(patched, key, 5, 0, 1, True, cmd=hcmd)
-        results.append((ok, "[热靴/引闪白名单] " + msg))
-    ok, msg = _check_short(patched, key, 5, 0, 1, True, cmd=0x40)
-    results.append((ok, "[休眠/状态命令-单发] " + msg))
+                    "与原厂差异 %d 字节，全部落在补丁区（越界 %d，touch_ui=%s, led_mgr=%s, anti_replay=%s, tx_id=%d）"
+                    % (len(diffs), len([d for d in diffs if d not in expected]),
+                       touch_ui, led_mgr, anti_replay, tx_id)))
     try:
         import unicorn  # noqa: F401
         uc_ver = getattr(unicorn, "__version__", "?")
     except Exception:  # noqa: BLE001
-        results.append((True, "警告: unicorn 不可用，跳过按键测试"))
+        results.append((True, "警告: unicorn 不可用，跳过双发与按键执行测试（静态检查已通过）"))
         return results
+    # core 双发行为 + CH+ID 双区分矩阵(KEY^eff_id) + LED/热靴白名单 + send_property + ID=99 兼容
+    for ident, key_on in ((5, 1), (5, 0), (99, 0)):
+        ok, msg = _check_short(patched, key, ident, 0, key_on, True,
+                               flag_ram=flag_ram, led_mgr=led_mgr)
+        results.append((ok, msg))
+    id_ok = True
+    seen_priv = set()
+    id_msgs = []
+    for ident, id_off in ((0, 0), (1, 0), (5, 0), (37, 0), (99, 0), (37, 1)):
+        eff = 0 if id_off else ident
+        priv = common.private_sync(key, eff)
+        if id_off == 0:
+            seen_priv.add(priv)
+        ok_i, _m_i = _check_short(patched, key, ident, id_off, 1, True,
+                                  cmd=0x09, flag_ram=flag_ram, led_mgr=led_mgr)
+        id_ok &= ok_i
+        id_msgs.append("%s->0x%04X" % ("OFF" if id_off else str(ident), priv))
+    id_ok = id_ok and (len(seen_priv) == 5)
+    results.append((id_ok,
+                    "KEY^eff_id CH+ID 双区分矩阵（互不相同=%s）：%s"
+                    % (len(seen_priv) == 5, ", ".join(id_msgs))))
+    for hcmd in ((0x09, 0x19, 0x1A, 0x21, 0x29, 0x88, 0x89) if led_mgr else (0x09, 0x19, 0x1A, 0x21, 0x29)):
+        ok, msg = _check_short(patched, key, 5, 0, 1, True, cmd=hcmd,
+                               flag_ram=flag_ram, led_mgr=led_mgr)
+        results.append((ok, "[热靴/引闪白名单] " + msg))
+    for ncmd in ((0x40,) if led_mgr else (0x40, 0x88, 0x89)):
+        ok, msg = _check_short(patched, key, 5, 0, 1, True, cmd=ncmd,
+                               flag_ram=flag_ram, led_mgr=led_mgr)
+        results.append((ok, "[白名单外-单发] " + msg))
+    for ident, key_on in ((5, 1), (5, 0), (37, 1)):
+        ok, msg = _check_prop(patched, key, ident, 0, key_on, True, flag_ram=flag_ram)
+        results.append((ok, msg))
     if mode.startswith("keybtn4_nobc"):
         results.append(("broadcast" not in layout,
                         "[%s] 无广播注入：注入代码里没有 broadcast 动作（layout=%s）"
                         % (mode, sorted(k for k in layout if isinstance(layout[k], str)))))
     results.append((True, "Unicorn %s 按键测试（mode=%s，阈值 %d 次扫描）"
                     % (uc_ver, mode, cfg["threshold"])))
-    ok, msg = _check_short_original(patched, key, mode)
+    ok, msg = _check_short_original(patched, key, mode, flag_ram=flag_ram)
     results.append((ok, "短按完全走原厂: %s" % msg))
     if mode == "keyprobe":
         ok, msg = _check_probe(patched, key)
@@ -2841,10 +3119,24 @@ def verify_keys(patched: bytes, key: int, mode: str = "keybtn2") -> list:
     elif mode == "keybtn4_k1":
         ok, msg = _check_k1(patched, key, mode)
     elif mode == "keybtn5":
-        ok, msg = _check_keybtn5(patched, key)
+        ok, msg = _check_keybtn5(patched, key, flag_ram=flag_ram, check_save_sync=touch_ui)
     elif mode in ("keybtn7", "keybtn8", "keybtn11", "keybtn12"):
         ok, msg = _check_keybtn7(patched, key, mode)
     else:
         ok, msg = _check_keybtn(patched, key, mode)
     results.append((ok, "模式行为 %s: %s" % (mode, msg)))
+    if touch_ui:
+        results.extend(x3_family.verify_touch_ui_suite(
+            UI_SPEC, orig, patched, key, led_mgr=led_mgr,
+            anti_replay=anti_replay, tx_id=tx_id))
+    if led_mgr:
+        results.extend(x3_family.verify_led_suite(
+            UI_SPEC, patched, key, flag_ram=flag_ram, touch_ui=touch_ui,
+            anti_replay=anti_replay, tx_id=tx_id))
+    results.extend(x3_family.verify_ext_ui_suite(UI_SPEC, orig, patched, key, flag_ram=flag_ram))
+    if anti_replay:
+        results.extend(x3_family.verify_ar_suite(
+            UI_SPEC, patched, key, flag_ram=flag_ram,
+            touch_ui=touch_ui, led_mgr=led_mgr, tx_id=tx_id))
+    results.extend(x3_family.verify_version_brand(UI_SPEC, patched))
     return results

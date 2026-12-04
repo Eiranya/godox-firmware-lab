@@ -10,11 +10,13 @@
     tools\\python\\python.exe keypatch\\keypatch.py keygen
     tools\\python\\python.exe keypatch\\keypatch.py keygen --passphrase "我的口令"
 
-    # 给单个设备打补丁并做离线验证
+    # 给单个设备打补丁并做离线验证（支持可选增强开关 --opt）
     tools\\python\\python.exe keypatch\\keypatch.py patch --device ad100 --key 6B21 --verify
+    tools\\python\\python.exe keypatch\\keypatch.py patch --device x3pros --key 6B21 --opt mode=id99 --verify
 
-    # 三台设备打同一把密钥（灯 + 引闪器必须一致！）
+    # 给全部已放置原厂固件的设备打同一把密钥（灯 + 引闪器必须一致！）
     tools\\python\\python.exe keypatch\\keypatch.py patch-all --key 6B21 --verify
+    tools\\python\\python.exe keypatch\\keypatch.py patch-all --key 6B21 --opt x3pros:mode=id99 --verify
 
     # 额外生成 G3 V2.0 容器备用件（文件名在 out_name 后加 _container：
     #   AD100pro_V1.2_key6B21_container.bin 等；只有 V2.0/A1 设备才需要）
@@ -135,16 +137,19 @@ def _container_name(out_name: str) -> str:
 
 def _patch_one(device_id: str, key_text: str, out_dir: str,
                do_verify: bool, quiet: bool = False,
-               do_container: bool = False) -> tuple[bool, str]:
+               do_container: bool = False,
+               options: dict | None = None) -> tuple[bool, str]:
     mod = _load(device_id)
     info = mod.DEVICE
     key = common.key_from_text(key_text)
+    norm_opts = common.normalize_options(info, options)
     src = _read_original(mod)
-    patched, log = mod.apply(src, key)
+    patched, log = common.call_with_options(mod.apply, src, key, options=norm_opts or None)
     if len(patched) != len(src):
         raise common.PatchError("补丁改变了固件长度（%d -> %d），G3 升级可能拒绝"
                                 % (len(src), len(patched)))
-    name = info.get("out_name", "%s_key{key:04X}.bin" % device_id).format(key=key)
+    name_tpl = info.get("out_name", "%s_key{key:04X}.bin" % device_id)
+    name = common.format_out_name(name_tpl, key, info, norm_opts)
     dst = os.path.join(out_dir, name)
     common.write_file(dst, patched)
     if not quiet:
@@ -153,6 +158,9 @@ def _patch_one(device_id: str, key_text: str, out_dir: str,
                                                        len(src), common.sha256_hex(src)[:16] + "…"))
         print("   私有密钥 : 0x%04X  ->  SYNC1=0x%02X SYNC0=0x%02X"
               % (key, key >> 8, key & 0xFF))
+        if norm_opts:
+            opt_desc = ", ".join("%s=%s" % (k, v) for k, v in norm_opts.items())
+            print("   选项     : %s" % opt_desc)
         print("   补丁点   :")
         _print_patch_log(log)
         print("   输出     : %s  (%d 字节, sha256 %s)"
@@ -167,8 +175,11 @@ def _patch_one(device_id: str, key_text: str, out_dir: str,
         else:
             # G3 V2.0 容器备用件（仅少数 V2.0/A1 设备需要；内嵌文件名必须含设备 ID，
             # 如 AD100Pro / AD200Pro / X3C，由设备模块的 container_name 模板给出）
-            cname = info.get("container_name") or _container_name(name)
-            cname = cname.format(key=key)
+            ctpl = info.get("container_name")
+            if ctpl:
+                cname = common.format_out_name(ctpl, key, info, norm_opts)
+            else:
+                cname = _container_name(name)
             cdst = os.path.join(out_dir, cname)
             blob = container_lib.build(patched, cname)
             common.write_file(cdst, blob)
@@ -189,7 +200,7 @@ def _patch_one(device_id: str, key_text: str, out_dir: str,
             ok_all = all(r[0] for r in results) if results else False
             results = results or [(False, "模块未提供 verify()，也没有可静态检查的 after_bytes")]
         else:
-            results = ver(patched, key)
+            results = common.call_with_options(ver, patched, key, options=norm_opts or None)
             ok_all = all(r[0] for r in (results or []))
         for ok, msg in results:
             print("   [%s] %s" % ("PASS" if ok else "FAIL", msg))
@@ -201,8 +212,9 @@ def _patch_one(device_id: str, key_text: str, out_dir: str,
 def cmd_patch(args) -> int:
     out_dir = _resolve(args.out)
     os.makedirs(out_dir, exist_ok=True)
+    global_opts, _ = common.parse_opt_specs(args.opt, allow_device_prefix=False)
     _patch_one(args.device, args.key, out_dir, args.verify,
-               do_container=args.container)
+               do_container=args.container, options=global_opts)
     return 0
 
 
@@ -210,10 +222,27 @@ def cmd_patch_all(args) -> int:
     out_dir = _resolve(args.out)
     os.makedirs(out_dir, exist_ok=True)
     key = common.key_from_text(args.key)
+    global_opts, per_dev_opts = common.parse_opt_specs(args.opt, allow_device_prefix=True)
+    avail_ids = devs.available()
+    unknown_devs = [d for d in per_dev_opts if d not in avail_ids]
+    if unknown_devs:
+        raise common.PatchError("--opt 指定了未知设备前缀: %r" % (unknown_devs,))
+
+    # 检查不带设备前缀的 global_opts 至少匹配一台设备，防止拼写错误静默被吞
+    if global_opts:
+        all_declared: set[str] = set()
+        for d in avail_ids:
+            m = _load(d)
+            for s in (m.DEVICE.get("options") or []):
+                all_declared.add(str(s["id"]))
+        unmatched = [k for k in global_opts if k not in all_declared]
+        if unmatched:
+            raise common.PatchError("全局 --opt 包含没有任何设备支持的选项: %r" % (unmatched,))
+
     print("=== 给全部已实现设备打同一把密钥 0x%04X ===" % key)
     made = []
     skipped = []
-    for d in devs.available():
+    for d in avail_ids:
         mod = _load(d)
         img_path = _resolve(mod.DEVICE["image"])
         if not os.path.isfile(img_path):
@@ -221,24 +250,32 @@ def cmd_patch_all(args) -> int:
             print("\n== %s (%s)  [跳过：未放置原厂固件 %s]"
                   % (mod.DEVICE.get("name", d), d, _rel(img_path)))
             continue
+        declared = {str(s["id"]) for s in (mod.DEVICE.get("options") or [])}
+        dev_opts = {k: v for k, v in global_opts.items() if k in declared}
+        dev_opts.update(per_dev_opts.get(d, {}))
         ok, dst = _patch_one(d, "0x%04X" % key, out_dir, args.verify, quiet=False,
-                             do_container=args.container)
+                             do_container=args.container, options=dev_opts or None)
         made.append(dst)
     print("\n全部完成（%d 个，跳过 %d 个未放固件的设备）:" % (len(made), len(skipped)))
     for m in made:
         print("  " + _rel(m))
-    print("\n注意：三份固件必须使用同一把密钥；刷机时灯和引闪器都要刷。")
+    print("\n注意：同一套灯光系统里的灯和引闪器必须使用同一把密钥；刷机时灯和引闪器都要刷。")
     return 0
 
 
 def cmd_verify(args) -> int:
     mod = _load(args.device)
+    info = mod.DEVICE
     key = common.key_from_text(args.key)
+    global_opts, _ = common.parse_opt_specs(args.opt, allow_device_prefix=False)
+    norm_opts = common.normalize_options(info, global_opts) if global_opts else None
     path = _resolve(args.image)
     data = common.read_file(path)
     orig = _read_original(mod)
     print("既有固件 : %s" % _rel(path))
     print("密钥     : 0x%04X" % key)
+    if norm_opts:
+        print("选项     : %s" % ", ".join("%s=%s" % (k, v) for k, v in norm_opts.items()))
     # 1) 与原厂比较：差异必须只出现在补丁点内
     diffs = [i for i in range(min(len(data), len(orig))) if data[i] != orig[i]]
     print("差异字节 : %d 个, offset=%s" % (len(diffs), [hex(x) for x in diffs[:16]]))
@@ -246,7 +283,7 @@ def cmd_verify(args) -> int:
     if ver is None:
         print("（模块未提供 verify()）")
         return 1
-    results = ver(data, key)
+    results = common.call_with_options(ver, data, key, options=norm_opts)
     ok_all = all(r[0] for r in (results or []))
     for ok, msg in results:
         print("  [%s] %s" % ("PASS" if ok else "FAIL", msg))
@@ -263,6 +300,34 @@ def cmd_info(args) -> int:
     print("sha256   : %s" % info.get("sha256"))
     if info.get("notes"):
         print("说明     : %s" % info["notes"])
+    usage = info.get("usage")
+    if isinstance(usage, dict):
+        print("使用方式 :")
+        for k, label in (("toggle", "开关方式"), ("on_state", "开启效果"),
+                         ("off_state", "关闭效果"), ("indicator", "状态指示"),
+                         ("side_effect", "副作用"), ("persistence", "掉电保存")):
+            if usage.get(k):
+                print("  - %-6s: %s" % (label, usage[k]))
+    opts = info.get("options") or []
+    if opts:
+        print("可选开关 (--opt KEY[=VAL]):")
+        for spec in opts:
+            oid = spec.get("id")
+            otype = spec.get("type", "bool")
+            default = spec.get("default")
+            risk = spec.get("risk", "low")
+            label = spec.get("label") or oid
+            desc = spec.get("desc") or ""
+            if otype == "enum":
+                ch = []
+                for c in (spec.get("choices") or []):
+                    ch.append(c["value"] if isinstance(c, dict) else str(c))
+                type_hint = "enum[%s]" % "|".join(ch)
+            else:
+                type_hint = "bool"
+            print("  - %-16s (%s, 默认=%s, 风险=%s) %s" % (oid, type_hint, default, risk, label))
+            if desc:
+                print("    %s" % desc)
     return 0
 
 
@@ -286,6 +351,8 @@ def main(argv=None) -> int:
     p.add_argument("--verify", action="store_true", help="打完后做离线验证")
     p.add_argument("--container", action="store_true",
                    help="额外生成 G3 V2.0 容器备用件（*_container.bin，仅 V2.0/A1 设备需要）")
+    p.add_argument("--opt", action="append", default=[], metavar="KEY[=VAL]",
+                   help="可选固件增强开关（可重复传入），可用 info --device <id> 查看支持项")
     p.set_defaults(fn=cmd_patch)
 
     p = sub.add_parser("patch-all", help="给全部设备打同一把密钥")
@@ -294,12 +361,16 @@ def main(argv=None) -> int:
     p.add_argument("--verify", action="store_true")
     p.add_argument("--container", action="store_true",
                    help="额外生成 G3 V2.0 容器备用件（*_container.bin）")
+    p.add_argument("--opt", action="append", default=[], metavar="[DEV:]KEY[=VAL]",
+                   help="可选增强开关（支持 device:KEY=VAL 指定单台设备，可重复传入）")
     p.set_defaults(fn=cmd_patch_all)
 
     p = sub.add_parser("verify", help="验证一个已打好的 bin")
     p.add_argument("--device", required=True)
     p.add_argument("--image", required=True)
     p.add_argument("--key", required=True)
+    p.add_argument("--opt", action="append", default=[], metavar="KEY[=VAL]",
+                   help="与打补丁时一致的可选开关（可重复传入）")
     p.set_defaults(fn=cmd_verify)
 
     p = sub.add_parser("info", help="显示设备信息")

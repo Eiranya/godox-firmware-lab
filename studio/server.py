@@ -13,6 +13,7 @@ API 契约见同目录 API.md。
 from __future__ import annotations
 
 import argparse
+import inspect
 import json
 import os
 import shutil
@@ -37,11 +38,14 @@ KEYPATCH_DIR = os.path.join(REPO, "keypatch")
 STATIC_DIR = os.path.join(HERE, "static")
 DEFAULT_BUILDS_DIR = os.path.join(HERE, "builds")
 
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
 if KEYPATCH_DIR not in sys.path:
     sys.path.insert(0, KEYPATCH_DIR)
 
 import common  # noqa: E402  (keypatch/common.py)
 import devices as dev_registry  # noqa: E402  (keypatch/devices/__init__.py)
+import fw_fetcher  # noqa: E402  (studio/fw_fetcher.py)
 
 try:  # container.py 由 keypatch 提供；缺失时容器功能自动隐藏
     import container as g3_container  # noqa: E402
@@ -126,7 +130,126 @@ def _load_device(device_id: str):
     return dev_registry.load(device_id)
 
 
+_SHA256_CACHE: dict[str, tuple[int, int, str]] = {}
+_SHA256_CACHE_LOCK = threading.Lock()
+
+
+def _cached_file_sha256(abs_path: str) -> tuple[bool, int | None, str | None]:
+    """基于 (mtime_ns, size) 的轻量缓存，避免每次 /api/devices 重复读取与哈希 121 份固件。"""
+    if not abs_path:
+        return False, None, None
+    try:
+        st = os.stat(abs_path)
+    except OSError:
+        return False, None, None
+    if not stat.S_ISREG(st.st_mode):
+        return False, None, None
+    mtime_ns = getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9))
+    size = st.st_size
+    with _SHA256_CACHE_LOCK:
+        hit = _SHA256_CACHE.get(abs_path)
+        if hit and hit[0] == mtime_ns and hit[1] == size:
+            return True, size, hit[2]
+    try:
+        raw = common.read_file(abs_path)
+        digest = _sha256(raw)
+    except OSError:
+        return False, None, None
+    with _SHA256_CACHE_LOCK:
+        _SHA256_CACHE[abs_path] = (mtime_ns, size, digest)
+    return True, size, digest
+
+
+def _build_feature_summary(device_id: str, kind: str, info: dict) -> dict:
+    """从 DEVICE 元数据提炼结构化的「新增功能 / 作用 / 原始功能影响」供界面与文档统一展示。"""
+    notes = str(info.get("notes") or "")
+    usage = info.get("usage") if isinstance(info.get("usage"), dict) else {}
+    opts = info.get("options") if isinstance(info.get("options"), list) else []
+    opt_ids = {str(o.get("id") or "") for o in opts if isinstance(o, dict)}
+    text = notes + " " + " ".join(str(v) for v in usage.values())
+    low = text.lower()
+
+    features: list[dict[str, str]] = [
+        {
+            "name": "独立 KEY 私有同步字 (KEY^ID)",
+            "effect": "防漫展/活动现场陌生引闪器误触，并保留原厂 CH+ID(00-99) 双维度隔离，随时一键切回原厂公式。",
+        }
+    ]
+
+    if "anti_replay" in opt_ids or "抗重放" in text or "speck" in low:
+        if "物理层" in text and "speck" not in low:
+            features.append({
+                "name": "物理层抗重放 (白化+8B前导+频偏)",
+                "effect": "开启 CC2500 硬件白化、8 字节前导(>403.2us 击穿 ESP32-S3 发射缓冲)与密钥频偏，抵御常规扫描与录制重放。",
+            })
+        else:
+            features.append({
+                "name": "三层纵深抗重放 (AR 独立开关)",
+                "effect": "12B SPECK-64/128 滚动码 + 32-bit MAC + CC2500 硬件白化 + 密钥频偏(>403.2us 物理阻断 ESP32-S3 重放)，支持 W=4096 滑动窗与 KeeLoq 重同步。",
+            })
+
+    if "unlock_1024" in opt_ids or "1/1024" in text or "1/512" in text:
+        features.append({
+            "name": "超低功率解锁 (1/1024 / 1/512)",
+            "effect": "解锁大光圈近距补光所需的 1/512、1/1024 超微弱功率档位，避免高感/大光圈过曝。",
+        })
+
+    if "overdrive_11" in opt_ids or "1.1/1" in text:
+        features.append({
+            "name": "1.1/1 安全满放档 (途径 A)",
+            "effect": "不改动高压电容目标电压（零过压风险），仅安全延长 IGBT 放动脉宽，在 1/1 之上多出一档 1.1/1 强力输出且绝不跳过 1/1。",
+        })
+
+    if "16 组" in text or "16组" in text or "0..9" in text or "0-9" in text:
+        features.append({
+            "name": "16 分组全互通 (A-F / 0-9)",
+            "effect": "遵循 AD200ProII 线协议 (0..9=0x00..0x09, A..F=0x0A..0x0F, ALL=0x50)，多灯多组布光无缝互联。",
+        })
+
+    if "关闭光控" in text or "隐藏光控" in text or "no-opt" in low or "op=" in low or "光控开关" in text:
+        features.append({
+            "name": "独立光控屏蔽开关 (NO-OPT)",
+            "effect": "热靴机顶闪模式切换时可一键跳过/隐藏 S1/S2 光敏与光学主从，防止现场他人闪光误触发。",
+        })
+
+    if "tx" in low and "rx" in low and ("master" in low or "slave" in low or "术语" in text):
+        features.append({
+            "name": "无线术语现代化 (TX / RX)",
+            "effect": "将旧版 MASTER / SLAVE 显示统一更新为更直观的 TX / RX，与新一代神牛界面一致。",
+        })
+
+    if "led_flash_mode" in opt_ids or "led_prog" in opt_ids or "led_mgr" in opt_ids:
+        features.append({
+            "name": "LED 造型灯闪光/常亮灯管理增强",
+            "effect": "支持造型灯/常亮灯闪光同步（空闲自动压至 0%，曝光瞬间恢复目标亮度）或四合一常亮灯编程管理。",
+        })
+
+    if "ui_redesign" in opt_ids or "touch_ui" in opt_ids:
+        features.append({
+            "name": "界面与字库优化 (V9.1.2)",
+            "effect": "新增独立 KEY/AR 状态徽标与防溢屏动态字号（1/1024、1.1/1 完整显示零豆腐块），版本号升级为 9.1.2 / 9.1。",
+        })
+
+    side_effect = str(usage.get("side_effect") or "").strip()
+    if not side_effect:
+        side_effect = "无（采用独立新增菜单槽位，原厂全部功能 100% 保留）"
+
+    zero_impact = (
+        side_effect.startswith("无")
+        or ("100% 保留" in side_effect and "禁用" not in side_effect and "限制" not in side_effect and "无法" not in side_effect)
+        or ("零占用" in side_effect and "禁用" not in side_effect and "限制" not in side_effect)
+    )
+    return {
+        "added_features": features,
+        "original_impact": side_effect,
+        "zero_impact": zero_impact,
+        "toggle": str(usage.get("toggle") or ""),
+        "persistence": str(usage.get("persistence") or ""),
+    }
+
+
 def _device_rows() -> list[dict]:
+    sources = fw_fetcher.get_sources()
     rows = []
     for device_id in _device_ids():
         try:
@@ -139,24 +262,21 @@ def _device_rows() -> list[dict]:
         fb = _FALLBACK_META.get(device_id, {})
         image = info.get("image", "")
         abs_path = _resolve(image)
-        present = bool(abs_path) and os.path.isfile(abs_path)
-        actual = None
-        size = None
-        if present:
-            try:
-                raw = common.read_file(abs_path)
-                actual = _sha256(raw)
-                size = len(raw)
-            except OSError:
-                present = False
+        present, size, actual = _cached_file_sha256(abs_path)
         expected = info.get("sha256")
         matches = bool(present and expected and actual == expected)
+        src_entry = sources.get(device_id) or {}
+        src_urls = [u for u in (src_entry.get("urls") or []) if isinstance(u, str) and u.strip()]
+        src_page = src_entry.get("page_url") or ""
+        fetchable = bool(expected and len(str(expected)) == 64 and abs_path and (src_urls or src_page))
+        official_url = src_urls[0] if src_urls else None
         base = info.get("base")
         container_builtin = bool(info.get("container_builtin"))
-        rows.append({
+        kind = info.get("kind") or fb.get("kind", "flash")
+        row = {
             "id": device_id,
             "name": info.get("name", device_id),
-            "kind": info.get("kind") or fb.get("kind", "flash"),
+            "kind": kind,
             "model": info.get("model") or fb.get("model", info.get("name", device_id)),
             "firmware_version": info.get("firmware_version") or fb.get("firmware_version", ""),
             "notes": info.get("notes", ""),
@@ -169,6 +289,8 @@ def _device_rows() -> list[dict]:
                 "size": size,
                 "sha256": actual,
                 "matches": matches,
+                "fetchable": fetchable,
+                "official_url": official_url,
             },
             # 原厂文件即 G3 V2.0 容器（如 X2T-C）：输出已内嵌容器，不再二次打包
             "container_builtin": container_builtin,
@@ -176,7 +298,13 @@ def _device_rows() -> list[dict]:
                 "verify": hasattr(mod, "verify"),
                 "container": (g3_container is not None) and (not container_builtin),
             },
-        })
+            "feature_summary": _build_feature_summary(device_id, kind, info),
+        }
+        if "options" in info:
+            row["options"] = info["options"]
+        if "usage" in info:
+            row["usage"] = info["usage"]
+        rows.append(row)
     return rows
 
 
@@ -280,6 +408,19 @@ def _build_zip(build_dir: str, build_id: str) -> str:
     return zip_path
 
 
+def _call_with_options(fn, *args, dev_options=None):
+    """兼容调用 mod.apply / mod.verify：仅当调用方传入 options 且函数支持时透传。"""
+    if isinstance(dev_options, dict) and dev_options:
+        try:
+            params = inspect.signature(fn).parameters
+            has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+            if "options" in params or has_varkw:
+                return fn(*args, options=dev_options)
+        except (TypeError, ValueError):
+            pass
+    return fn(*args)
+
+
 def api_generate(payload: dict, builds_dir: str) -> dict:
     key = _parse_key(payload.get("key"))
     device_ids = payload.get("devices") or []
@@ -287,6 +428,11 @@ def api_generate(payload: dict, builds_dir: str) -> dict:
         raise ApiError("请至少选择一台设备")
     do_verify = bool(payload.get("verify", True))
     want_container = bool(payload.get("container", False))
+    raw_auto_fetch = payload.get("auto_fetch", True)
+    auto_fetch = True if raw_auto_fetch is None else bool(raw_auto_fetch)
+    options_map = payload.get("options")
+    if options_map is not None and not isinstance(options_map, dict):
+        raise ApiError("options 必须是 JSON 对象（按 device_id 分组）")
     if want_container and g3_container is None:
         raise ApiError("容器模块不可用（keypatch/container.py 缺失）")
 
@@ -300,7 +446,32 @@ def api_generate(payload: dict, builds_dir: str) -> dict:
         if d not in ordered:
             ordered.append(d)
 
+    fetched: list[str] = []
     missing = [d for d in ordered if not known[d]["firmware"]["matches"]]
+    if missing and auto_fetch:
+        fetchable_missing = [d for d in missing if known[d]["firmware"].get("fetchable")]
+        if fetchable_missing:
+            fetch_res = fw_fetcher.fetch_devices(fetchable_missing)
+            results = fetch_res.get("results") or {}
+            fetched = [
+                d for d in fetchable_missing
+                if (results.get(d) or {}).get("ok")
+                and (results.get(d) or {}).get("status") == "downloaded"
+            ]
+            known = {row["id"]: row for row in _device_rows()}
+            missing = [d for d in ordered if not known[d]["firmware"]["matches"]]
+            if missing:
+                parts = []
+                for d in missing:
+                    r = results.get(d) or {}
+                    if r.get("error"):
+                        parts.append("%s(自动拉取失败: %s)" % (d, r["error"]))
+                    elif not known[d]["firmware"]["present"]:
+                        parts.append("%s(缺失)" % d)
+                    else:
+                        parts.append("%s(sha256 不匹配)" % d)
+                raise ApiError("原厂固件未就绪: %s —— 请先放入/上传原厂固件" % ", ".join(parts), devices=missing)
+
     if missing:
         detail = ", ".join(
             "%s(%s)" % (d, "缺失" if not known[d]["firmware"]["present"] else "sha256 不匹配")
@@ -321,10 +492,22 @@ def api_generate(payload: dict, builds_dir: str) -> dict:
                 expected = info.get("sha256")
                 if expected and _sha256(src) != expected:
                     raise ApiError("%s 的原厂固件 sha256 不匹配，拒绝打补丁" % device_id)
-                patched, patch_log = mod.apply(src, key)
+                dev_opts = (options_map or {}).get(device_id) if isinstance(options_map, dict) else None
+                try:
+                    patched, patch_log = _call_with_options(mod.apply, src, key, dev_options=dev_opts)
+                except (common.PatchError, ValueError) as exc:
+                    raise ApiError(str(exc), status=400)
                 if len(patched) != len(src):
                     raise ApiError("%s 补丁改变了固件长度（%d -> %d）" % (device_id, len(src), len(patched)))
-                fname = info.get("out_name", "%s_key{key:04X}.bin" % device_id).format(key=key)
+                tpl = info.get("out_name", "%s_key{key:04X}.bin" % device_id)
+                if hasattr(common, "format_out_name") and hasattr(common, "normalize_options"):
+                    try:
+                        norm_opts = common.normalize_options(info, dev_opts)
+                        fname = common.format_out_name(tpl, key, info, norm_opts)
+                    except (common.PatchError, ValueError):
+                        fname = tpl.format(key=key)
+                else:
+                    fname = tpl.format(key=key)
                 fname = os.path.basename(fname)
                 dst_path = os.path.join(build_dir, fname)
                 common.write_file(dst_path, patched)
@@ -350,7 +533,9 @@ def api_generate(payload: dict, builds_dir: str) -> dict:
                         warnings.append("设备模块未提供 verify()，跳过离线验证")
                     else:
                         try:
-                            verify_results = _normalize_verify(verifier(patched, key))
+                            verify_results = _normalize_verify(
+                                _call_with_options(verifier, patched, key, dev_options=dev_opts)
+                            )
                         except Exception as exc:  # noqa: BLE001
                             verify_results = [{"ok": False, "msg": "验证执行失败: %s" % exc}]
                         if verify_results and not all(v["ok"] for v in verify_results):
@@ -384,9 +569,12 @@ def api_generate(payload: dict, builds_dir: str) -> dict:
             "key": _key_obj(key),
             "verify": do_verify,
             "container": want_container,
+            "fetched": fetched,
             "files": files,
             "zip": "/api/builds/%s/all.zip" % quote(build_id),
         }
+        if options_map:
+            manifest["options"] = options_map
         common.write_file(os.path.join(build_dir, "manifest.json"),
                           json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8"))
         _build_zip(build_dir, build_id)
@@ -613,17 +801,105 @@ class Handler(BaseHTTPRequestHandler):
             traceback.print_exc()
             self._send_json({"ok": False, "error": "服务器内部错误: %s" % exc}, 500)
 
+    def do_DELETE(self):  # noqa: N802
+        try:
+            self._route_delete()
+        except ApiError as exc:
+            self._send_error_json(exc)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception as exc:  # noqa: BLE001
+            traceback.print_exc()
+            self._send_json({"ok": False, "error": "服务器内部错误: %s" % exc}, 500)
+
     def do_HEAD(self):  # noqa: N802
         try:
             self._route_get(head=True)
         except Exception:  # noqa: BLE001
             pass
 
+    def _dispatch_sim(self, method: str, path: str, query: dict, body: dict | None = None):
+        if HERE not in sys.path:
+            sys.path.insert(0, HERE)
+        from sim.manager import SimError  # noqa: E402
+        from sim.router import handle_sim_request  # noqa: E402
+
+        manager = self.server.get_sim_manager()  # type: ignore[attr-defined]
+        try:
+            status, payload, ctype = handle_sim_request(manager, method, path, query, body)
+        except SimError as exc:
+            raise ApiError(str(exc), status=exc.status, **exc.extra)
+        if ctype == "application/json":
+            self._send_json(payload, status)
+        else:
+            self._send_bytes(payload, ctype, status)
+
+    def _dispatch_ble(self, method: str, path: str, body: dict | None = None):
+        if HERE not in sys.path:
+            sys.path.insert(0, HERE)
+        from ble_usbc_bridge import BridgeError, handle_ble_request  # noqa: E402
+
+        manager = self.server.get_ble_manager()  # type: ignore[attr-defined]
+        try:
+            status, payload = handle_ble_request(manager, method, path, body)
+        except BridgeError as exc:
+            raise ApiError(str(exc), status=exc.status, **exc.extra)
+        self._send_json(payload, status)
+
+    def _dispatch_usbc(self, method: str, path: str, body: dict | None = None):
+        if HERE not in sys.path:
+            sys.path.insert(0, HERE)
+        from ble_usbc_bridge import BridgeError, handle_usbc_request  # noqa: E402
+
+        usbc_mgr = self.server.get_usbc_manager()  # type: ignore[attr-defined]
+        is_trigger = method.upper() == "POST" and path.rstrip("/") == "/api/usbc/trigger"
+        ble_mgr = (
+            self.server.get_ble_manager()  # type: ignore[attr-defined]
+            if is_trigger
+            else self.server.ble_manager  # type: ignore[attr-defined]
+        )
+        # 仅读取已初始化的 sim_manager，绝不触发惰性启动
+        sim_mgr = self.server.sim_manager  # type: ignore[attr-defined]
+        try:
+            status, payload = handle_usbc_request(
+                usbc_mgr, method, path, body, ble_mgr=ble_mgr, sim_manager=sim_mgr,
+            )
+        except BridgeError as exc:
+            raise ApiError(str(exc), status=exc.status, **exc.extra)
+        self._send_json(payload, status)
+
+    def _clear_sim_cache(self):
+        mgr = getattr(self.server, "sim_manager", None)
+        if mgr is not None:
+            mgr.store.clear_cache()
+
+    def _route_delete(self):
+        parsed = urlparse(self.path)
+        path = unquote(parsed.path)
+        query = parse_qs(parsed.query)
+        if path.startswith("/api/sim/"):
+            self._dispatch_sim("DELETE", path, query, None)
+            return
+        if path.startswith("/api/ble/"):
+            self._dispatch_ble("DELETE", path, None)
+            return
+        raise ApiError("未知接口: %s" % path, status=404)
+
     def _route_get(self, head: bool = False):
         parsed = urlparse(self.path)
         path = unquote(parsed.path)
         query = parse_qs(parsed.query)
         builds_dir = self.server.builds_dir  # type: ignore[attr-defined]
+
+        if path.startswith("/api/sim/"):
+            self._dispatch_sim("GET", path, query, None)
+            return
+        if path.startswith("/api/ble/"):
+            self._dispatch_ble("GET", path, None)
+            return
+        if path.startswith("/api/usbc/"):
+            self._dispatch_usbc("GET", path, None)
+            return
 
         if path in ("/", "/index.html"):
             self._send_static("index.html")
@@ -643,6 +919,9 @@ class Handler(BaseHTTPRequestHandler):
                 "devices": _device_rows(),
                 "key_rules": _key_rules(),
             })
+            return
+        if path == "/api/firmware/status":
+            self._send_json(fw_fetcher.get_firmware_status())
             return
         if path == "/api/builds":
             self._send_json({"ok": True, "builds": api_builds(builds_dir)})
@@ -674,6 +953,19 @@ class Handler(BaseHTTPRequestHandler):
         builds_dir = self.server.builds_dir  # type: ignore[attr-defined]
         dev = (query.get("device") or [""])[0]
 
+        if path.startswith("/api/sim/"):
+            body = self._read_json()
+            self._dispatch_sim("POST", path, query, body)
+            return
+        if path.startswith("/api/ble/"):
+            body = self._read_json()
+            self._dispatch_ble("POST", path, body)
+            return
+        if path.startswith("/api/usbc/"):
+            body = self._read_json()
+            self._dispatch_usbc("POST", path, body)
+            return
+
         if path == "/api/key/validate":
             body = self._read_json()
             key = _parse_key(body.get("text"), strict=True)
@@ -693,15 +985,43 @@ class Handler(BaseHTTPRequestHandler):
             payload = {"ok": True, "key": _key_obj(key)}
             self._send_json(payload)
             return
+        if path == "/api/firmware/fetch":
+            body = self._read_json()
+            targets = body.get("devices", "missing")
+            if targets is None:
+                targets = "missing"
+            if targets not in ("missing", "all"):
+                if not isinstance(targets, list) or not targets:
+                    raise ApiError("devices 必须是设备 ID 列表、\"missing\" 或 \"all\"", status=400)
+            force = bool(body.get("force", False))
+            raw_cf = body.get("crawl_fallback", True)
+            crawl_fallback = True if raw_cf is None else bool(raw_cf)
+            try:
+                result = fw_fetcher.fetch_devices(
+                    targets,
+                    force=force,
+                    crawl_fallback=crawl_fallback,
+                )
+            except ValueError as exc:
+                raise ApiError(str(exc), status=400)
+            if result.get("downloaded", 0) > 0:
+                self._clear_sim_cache()
+            self._send_json(result)
+            return
         if path == "/api/firmware/upload":
             body = self._read_body()
             filename = self.headers.get("X-Filename", "")
-            self._send_json(api_upload(dev, body, filename))
+            res = api_upload(dev, body, filename)
+            self._clear_sim_cache()
+            self._send_json(res)
             return
         if path == "/api/generate":
             body = self._read_json()
             build = api_generate(body, builds_dir)
-            self._send_json({"ok": True, "build": build})
+            fetched = build.get("fetched") or []
+            if fetched:
+                self._clear_sim_cache()
+            self._send_json({"ok": True, "build": build, "fetched": fetched})
             return
         raise ApiError("未知接口: %s" % path, status=404)
 
@@ -745,13 +1065,91 @@ def mimetypes_guess(path: str) -> tuple[str, str]:
     return ctype, enc or ""
 
 
+class StudioHTTPServer(ThreadingHTTPServer):
+    """带惰性初始化 sim_manager / ble_manager / usbc_manager 的本地服务实例。"""
+
+    def __init__(self, server_address, handler_cls, builds_dir: str):
+        self.builds_dir = builds_dir
+        self._sim_lock = threading.Lock()
+        self._sim_manager = None
+        self._bridge_lock = threading.Lock()
+        self._ble_manager = None
+        self._usbc_manager = None
+        super().__init__(server_address, handler_cls)
+
+    @property
+    def sim_manager(self):
+        return self._sim_manager
+
+    @property
+    def ble_manager(self):
+        return self._ble_manager
+
+    @property
+    def usbc_manager(self):
+        return self._usbc_manager
+
+    def get_sim_manager(self):
+        if self._sim_manager is None:
+            with self._sim_lock:
+                if self._sim_manager is None:
+                    if HERE not in sys.path:
+                        sys.path.insert(0, HERE)
+                    from sim.manager import StudioSimManager  # noqa: E402
+                    self._sim_manager = StudioSimManager()
+        return self._sim_manager
+
+    def get_ble_manager(self):
+        if self._ble_manager is None:
+            with self._bridge_lock:
+                if self._ble_manager is None:
+                    if HERE not in sys.path:
+                        sys.path.insert(0, HERE)
+                    from ble_usbc_bridge import BleLightManager  # noqa: E402
+                    self._ble_manager = BleLightManager()
+        return self._ble_manager
+
+    def get_usbc_manager(self):
+        if self._usbc_manager is None:
+            with self._bridge_lock:
+                if self._usbc_manager is None:
+                    if HERE not in sys.path:
+                        sys.path.insert(0, HERE)
+                    from ble_usbc_bridge import UsbCTriggerManager  # noqa: E402
+                    self._usbc_manager = UsbCTriggerManager()
+        return self._usbc_manager
+
+    def server_close(self):
+        usbc = self._usbc_manager
+        self._usbc_manager = None
+        if usbc is not None:
+            try:
+                usbc.close()
+            except Exception:  # noqa: BLE001
+                pass
+        ble = self._ble_manager
+        self._ble_manager = None
+        if ble is not None:
+            try:
+                ble.close()
+            except Exception:  # noqa: BLE001
+                pass
+        mgr = self._sim_manager
+        self._sim_manager = None
+        if mgr is not None:
+            try:
+                mgr.close()
+            except Exception:  # noqa: BLE001
+                pass
+        super().server_close()
+
+
 def make_server(host: str = "127.0.0.1", port: int = 18780,
                 builds_dir: str | None = None) -> ThreadingHTTPServer:
     builds_dir = os.path.abspath(builds_dir or DEFAULT_BUILDS_DIR)
     os.makedirs(builds_dir, exist_ok=True)
-    httpd = ThreadingHTTPServer((host, port), Handler)
+    httpd = StudioHTTPServer((host, port), Handler, builds_dir)
     httpd.daemon_threads = True
-    httpd.builds_dir = builds_dir  # type: ignore[attr-defined]
     return httpd
 
 
@@ -775,17 +1173,21 @@ def main(argv=None) -> int:
     devices = _device_rows()
     ready = sum(1 for d in devices if d["firmware"]["matches"])
     print("=" * 62)
-    print("  神牛密钥工坊 / Godox Key Studio  v%s" % VERSION)
+    print("  神牛密钥工坊 / Godox Key Studio  v9.1.2")
     print("=" * 62)
     print("  地址     : %s" % url)
     print("  设备     : %d 台（原厂固件就绪 %d 台）" % (len(devices), ready))
     print("  生成目录 : %s" % httpd.builds_dir)
     print("  停止     : Ctrl+C")
-    print("-" * 62)
-    for row in devices:
-        state = "已就位" if row["firmware"]["matches"] else (
-            "缺失" if not row["firmware"]["present"] else "sha256 不匹配")
-        print("  - %-6s %-24s %s" % (row["id"], row["name"], state))
+    missing = [r for r in devices if not r["firmware"]["matches"]]
+    if missing:
+        print("-" * 62)
+        print("  待补齐固件 (%d 台，可在网页一键拉取官方固件):" % len(missing))
+        for row in missing[:10]:
+            state = "缺失" if not row["firmware"]["present"] else "sha256 不匹配"
+            print("  - %-12s %-26s %s" % (row["id"], row["name"], state))
+        if len(missing) > 10:
+            print("  ... 其余 %d 台请在网页端查看" % (len(missing) - 10))
     print("=" * 62)
 
     if args.open:

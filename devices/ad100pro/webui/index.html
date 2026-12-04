@@ -155,13 +155,35 @@
         <h2>LCD 屏幕</h2>
         <span id="lcdMeta" class="panel-sub">未连接</span>
         <span id="lcdFps" class="panel-sub"></span>
+        <button id="btnOledView" type="button" class="mini" title="切换 OLED 显示视图：兼容 64×128 / 机身横向 128×64 OLED / 重构 UI 128×64 预览">OLED 视图</button>
         <button id="btnScreenOrient" class="mini active" title="切换 LCD 面板方向：默认 rotate90+mirror（与 emu/main.py --screen 一致）">↻ 方向</button>
         <button id="btnScreenSave" class="mini" title="把当前 LCD 画面保存为 PNG（POST /api/cmd screen_save）">保存画面</button>
       </div>
       <div id="lcdSaveResult" class="lcd-save-result" hidden></div>
       <div id="lcdWrap" class="lcd-wrap">
-        <canvas id="lcdCanvas" width="320" height="240" hidden></canvas>
-        <div id="lcdEmpty" class="lcd-empty"></div>
+        <div id="oledBezel" class="oled-bezel">
+          <div class="oled-bezel-head">
+            <span class="oled-brand">GODOX <b>AD100Pro</b></span>
+            <span id="oledBezelTag" class="oled-tag">128×64 OLED</span>
+          </div>
+          <div class="oled-glass">
+            <canvas id="lcdCanvas" width="320" height="240" hidden></canvas>
+            <div id="lcdEmpty" class="lcd-empty"></div>
+            <div id="oledStrobe" class="oled-strobe"></div>
+          </div>
+        </div>
+      </div>
+      <div id="oledHud" class="oled-hud">
+        <div class="oled-hud-modes">
+          <button id="btnOledModePanel" type="button" class="hud-pill active" title="默认调试器视图（64×128 旋转镜像）">64×128</button>
+          <button id="btnOledModeHw" type="button" class="hud-pill" title="真实机身横向 128×64 OLED 硬件壳视图">横向 OLED</button>
+          <button id="btnOledModeRedesign" type="button" class="hud-pill" title="AD100 Pro 机内重构 128×64 UI 交互预览（1/512 + 主屏 KEY 锁标）">重构 UI</button>
+        </div>
+        <div class="oled-hud-badges">
+          <button id="oledBadgeKey" type="button" class="hud-badge key-on" title="点击切换重构预览 KEY 锁状态（C.Fn 7 KEY）">🔒 KEY ON</button>
+          <button id="oledBadgePower" type="button" class="hud-badge pwr-512" title="点击快速切到 1/512 功率预览">⚡ 1/512</button>
+          <button id="btnOledCfnToggle" type="button" class="hud-pill" title="在重构 UI 预览中切换 主屏 / C.Fn 7 KEY 界面">C.Fn</button>
+        </div>
       </div>
     </section>
 
@@ -185,6 +207,14 @@
           <button type="button" class="key-btn" data-key="up">上<span>up</span></button>
           <button type="button" class="key-btn" data-key="down">下<span>down</span></button>
           <button type="button" class="key-btn" data-key="key2">备用<span>key2</span></button>
+        </div>
+        <div class="ad100-dial-row">
+          <button id="btnDialCcw" type="button" class="dial-btn" title="拨轮逆时针（注入 down 脉冲 / 降档）">⟲ 减档</button>
+          <div id="ad100DialWheel" class="dial-wheel" tabindex="0" title="滚轮滚动调节功率（1/1 ~ 1/512）或 C.Fn 菜单项">
+            <span id="dialWheelText">DIAL · 滚轮调节</span>
+          </div>
+          <button id="btnDialCw" type="button" class="dial-btn" title="拨轮顺时针（注入 up 脉冲 / 升档）">⟳ 加档</button>
+          <button id="btnOledTestFlash" type="button" class="dial-btn dial-flash" title="触发试闪脉冲（key2）与 OLED 闪光反馈">⚡ 试闪</button>
         </div>
         <div class="inputs-foot">
           <label class="pulse-chk"><input id="pulseMode" type="checkbox"> 脉冲 80ms</label>

@@ -402,6 +402,18 @@ class MockState:
         ]
         self.console_seq = len(self.console_lines)
         self.device = default_device()
+        self.lcd_state = {
+            "mode": 1,       # 0=TTL, 1=M, 2=MULTI
+            "hss": 1,
+            "rf": 1,
+            "gr": 1,         # 1..5 = A..E
+            "ch": 0,         # 0..31 -> CH 01..32
+            "power": 0,      # 0 = 1/512.0, 10 = 1/256.0, ..., 90 = 1/1.0
+            "cfn_open": 0,
+            "cfn_index": 7,  # 0..7 -> F1..F8
+            "settings": [1, 0, 0, 0, 0, 1, 18, 1],  # F1 BEEP..F7 ID=18..F8 KEY=ON
+        }
+        self._sync_lcd_ram()
         self._refresh_adc()
         self._seed_trace(70)
 
@@ -561,6 +573,10 @@ class MockState:
             self.seq = 0
             self.mmio_history = {}
             self.irq_pending = {22}
+            self.lcd_state.update({"mode": 1, "hss": 1, "rf": 1, "gr": 1, "ch": 0,
+                                   "power": 0, "cfn_open": 0, "cfn_index": 7,
+                                   "settings": [1, 0, 0, 0, 0, 1, 18, 1]})
+            self._sync_lcd_ram()
             self._seed_trace(50)
             self._console("固件已复位：PC=0x%08X，SP=0x%08X" % (self.pc, RESET_SP))
             return self.status()
@@ -647,6 +663,82 @@ class MockState:
             })
         dev["adc"] = {"channels": chans}
 
+    def _sync_lcd_ram(self):
+        """将当前模拟机状态同步到 RAM 0x20000150 (UI) 与 0x20000408 (16B 段码位图 + settings[0..7])。"""
+        st = self.lcd_state
+        settings = st["settings"]
+        ui = [0] * 64
+        ui[0x0D] = (st["mode"] & 0x03) | (0x04 if st["hss"] else 0)
+        ui[0x12] = 1 if st["cfn_open"] else 0
+        ui[0x14] = st["cfn_index"] & 0x07
+        ui[0x15] = 1 if st["rf"] else 0
+        ui[0x16] = st["gr"] & 0x07
+        ui[0x1C] = st["ch"] & 0x1F
+        ui[0x34] = st["power"] & 0xFF
+        self.mem.write(0x20000150, ui)
+
+        cfn_digits = [0x50, 0x35, 0x71, 0x72, 0x63, 0x67, 0x51, 0x77]
+        if st["cfn_open"]:
+            idx = st["cfn_index"] & 0x07
+            bm = [0x40, 0x05, 0xF7, 0x8E, 0x80, 0x10, 0x40, 0x00,
+                  cfn_digits[idx], 0x27, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
+            if idx != 6 and settings[idx]:
+                bm[2], bm[3], bm[4] = 0xF5, 0xE0, 0x00
+            if idx == 6:
+                bm[15] = 0x08
+            if idx == 7 or settings[7]:
+                bm[14] |= 0x40
+        else:
+            bm = [0] * 16
+            if st["rf"]:
+                bm[0] |= 0x04
+            if st["hss"]:
+                bm[0] |= 0x10
+            bm[1] = 1 << (st["mode"] & 0x03)
+            bm[2] = st["power"] & 0xFF
+            if settings[0]:
+                bm[5] |= 0x08
+            bm[6] = ((st["gr"] & 0x07) << 4) | (settings[1] & 0x03)
+            bm[7] = (st["ch"] + 1) & 0x3F
+            if settings[7]:
+                bm[14] |= 0x40  # COLOR / KEY 锁灯段 (bitpos=0x1C)
+            if settings[6]:
+                bm[15] |= 0x08
+        self.mem.write(0x20000408, bm)
+        self.mem.write(0x20000418, [x & 0xFF for x in settings[:8]])
+
+    def _on_mock_lcd_button(self, name, pressed):
+        if not pressed:
+            return
+        st = self.lcd_state
+        settings = st["settings"]
+        if name == "POWER":
+            self.device["power"] = not self.device.get("power", True)
+        elif name == "MENU":
+            st["cfn_open"] = 0 if st["cfn_open"] else 1
+        elif name == "SET":
+            if st["cfn_open"]:
+                idx = st["cfn_index"] & 0x07
+                if idx == 6:
+                    settings[6] = (settings[6] + 1) % 100
+                elif idx == 1:
+                    settings[1] = (settings[1] + 1) % 3
+                else:
+                    settings[idx] = 0 if settings[idx] else 1
+            else:
+                st["hss"] = 0 if st["hss"] else 1
+        elif name == "UP":
+            if st["cfn_open"]:
+                st["cfn_index"] = (st["cfn_index"] + 1) % 8
+            else:
+                st["power"] = min(90, st["power"] + 1)
+        elif name == "DOWN":
+            if st["cfn_open"]:
+                st["cfn_index"] = (st["cfn_index"] - 1) % 8
+            else:
+                st["power"] = max(0, st["power"] - 1)
+        self._sync_lcd_ram()
+
     def _update_button_pin(self, name, pressed):
         pin = BUTTON_PINS.get(name)
         if not pin:
@@ -707,6 +799,7 @@ class MockState:
                 if name in self.device["buttons"]:
                     self.device["buttons"][name] = pressed
                 self._update_button_pin(name, pressed)
+                self._on_mock_lcd_button(name, pressed)
                 self._console("按键 %s %s" % (name or "?", "按下" if pressed else "释放"))
             elif kind in ("rf_rx", "rf"):
                 hexstr = payload.get("hex")

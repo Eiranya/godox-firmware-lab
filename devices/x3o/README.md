@@ -1,0 +1,58 @@
+# X3-O（Godox X3-O 引闪器 · Olympus / Panasonic 热靴）
+
+Godox **X3-O**（Olympus / Panasonic M43 热靴版）无线引闪器固件逆向档案与「防爆闪私有密钥」补丁说明。
+
+> ⚠️ 原厂固件二进制不随仓库分发（`.gitignore` 已忽略 `*.bin`）；仅对本人合法拥有的设备进行互操作研究，详见根目录 `DISCLAIMER.md`。
+> ⚠️ **状态**：静态反汇编 + Capstone 校验 + LVGL 4 字库全校验 + 模块 `verify()` **49/49 PASS**（`noled` **39/39 PASS**、`notouch` **38/38 PASS**、`notouch+noled` **28/28 PASS**）；无实机刷写验证，刷机前请确认官方 G3 能识别设备并备份原厂固件。
+
+## 1. 机型与固件信息
+
+| 项目 | 值 |
+|---|---|
+| 设备 | Godox X3-O 无线引闪器（TTL，Olympus / Panasonic） |
+| 固件文件 | `devices/x3o/firmware/X3_O_v1.09_APP.bin` |
+| 版本 | V1.09 |
+| 文件大小 | 1,011,672 字节（`0xF6FD8`） |
+| SHA-256 | `bf75182a1525695797ef405c35efa1a492af156d4a87e6a9f87773599e938396` |
+| MCU / 基址 | AT32F435/437 类 Cortex-M4（Thumb-2 + `UDIV`），App 基址 `0x08004800`（SP=`0x200477B8`，Reset=`0x08004AF9`） |
+| 热靴子镜像 | `0x080F8000` 起（文件偏移 `0xF3800`，14,296 B M43 热靴子固件），**本补丁不触碰** |
+| 关键差异 | 本版独立编译，部分 RAM 相对 X3-S/N/F 平移 `-4` B（如 `ID_OFF_FLAG_RAM=0x2000013F`、`TX_BUF_RAM=0x2000014E`、`UI_BUSY_RAM=0x200004C0`、`SAVE_SHADOW_RAM=0x20000D7C`、`min_power_ram=0x200003DC`、`step_mode_ram=0x200003DD`、`dec_mode_ram=0x20000481`、`grp_ram=0x20000B64`），而 `ID_RAM=0x20000055`、`RAM_DIST=0x20000056`、`multi_power_ram=0x20000065` 不变；且 **PA 衰减字面量为 `0x8D`**（`8d 21 -> ff 21`） |
+| 补丁模块 | [`keypatch/devices/x3o.py`](../../keypatch/devices/x3o.py)（共用引擎 [`keypatch/families/x3_family.py`](../../keypatch/families/x3_family.py)） |
+
+## 2. 逆向定位结果（已静态 + Unicorn 实证）
+
+| 符号 | 地址 | 说明 |
+|---|---|---|
+| `SET_SYNC` | `0x08014714` | 原厂 `50024 // (ID + 1)` 同步字函数（补丁不改，保持原样） |
+| `SET_CHANNEL` | `0x080146C4` | 信道设置函数 |
+| `SEND_SHORT` | `0x0801180C` | 短命令组帧入口（原 `10 b5 0a 4c` -> `B.W 0x080EE000`，resume `0x08011810`） |
+| `SEND_PROP` | `0x080117A8` | 属性帧组帧入口（原 `70 b5 0b 4c` -> `B.W 0x080EE0A0`，resume `0x080117AC`） |
+| `KEYSCAN_FN` | `0x0800CB9C` | 按键扫描入口（原 `2d e9 f0 5f` -> `B.W 0x080EE400`，resume `0x0800CBA0`） |
+| `DIST_CB` / `LV_GET_IDX` | `0x08011774` / `0x0802EC36` | 原生距离菜单点击回调（`B.W 0x080EEC00`）/ 按钮索引函数 |
+| `DIST_PA_FN` / 满功率补丁 | `0x0801282C` / `0x08012860` | **`8d 21 -> ff 21`**，旁路 0-30m 衰减（X3-O 原厂为 `0x8D`），锁定 CC2500 REG[`0x3E`]=`0xFF` |
+| `SAVE_WRAP` / 保存链 | `0x08013A30` / `0x20000130` / `0x20000D7C` | 写 Flash `0x080F7800` 保存包装 / 保存请求标志 / 设置结构影子（`+0x76`） |
+| UI 文本槽 / 字库 | `0x080ECAD0`/`0x080ECBB0`/`0x080114B4`/`0x080114CC` | `KEY Mode` / `KEY模式` / `KEY ON` / `KEY OFF`（字库 `0x0804EBEC`/`0x08067AB4` 全覆盖） |
+| `READ_KEY` | `0x08022D58` | 读 GPIO 按键 API（PA9 = `0x40020000`, mask `0x0200`，0=按下） |
+| `WRITE_REG` / `WRITE_CMD` / `DELAY` | `0x080233E4` / `0x080233C4` / `0x0802315A` | CC2500 SPI 辅助函数 |
+| `LOW_SEND_SHORT` / `LOW_SEND_PROP` | `0x08016FD0` / `0x08016F30` | 低层 2B / 4B FIFO 发射函数 |
+| `ID_RAM` / `RAM_DIST` / `ID_OFF_FLAG_RAM` | `0x20000055` / `0x20000056` / **`0x2000013F`** | 当前 ID / 持久化 KEY 开关（0=OFF, 1=ON）/ ID-OFF 标志 |
+| `TX_GATE_RAM` / `TX_BUF_RAM` | **`0x20000142`** / **`0x2000014E`** | 发送门控 / 组帧缓冲区 |
+| 安全 RAM（回退/去抖/计数） | `0x20001080` / `0x20001096..0x20001098` | 全镜像 0 引用；Unicorn `__scatterload_zeroinit`（PC=`0x08004A88`）实证开机清零 |
+| 空闲 Flash 注入区 | `0x080EE000`（420 B）/ `0x080EE400`（374 B）/ `0x080EEC00`（260 B）/ `0x080EF000`（2,028 B）/ `0x080F1000`（1,361 B） | 位于 `0x080ECDC4..0x080F8000` 全 `0xFF` 空洞，0 字面量/分支引用 |
+| 常亮灯 UI 挂载与 RAM | `0x08006F0C` / `0x08014948` / `0x0801593C` / `0x0805C890`（Big45）/ `0x200010A0`（状态） | Page 14 / Slot 13（含 `闪灯:开/关` HYBRID），不越界 `0x20042678[0..12]` |
+| 主屏 `KEY` 徽章与全功率 | `0x0800E246` / `0x08038444` / `0x0804883C`（Font16）/ `0x0800776C` / `0x0801A230` / `0x2000109C` | 顶部栏 `x=103` 金色 `KEY` 胶囊 + `1/1024~1/1~1.1/1`（保留 `1/1` 不跳档） |
+
+## 3. 使用方式（CH+ID 双区分 · 主屏 KEY · 常亮灯 HYBRID · 1/1024~1.1/1 全功率）
+
+- **CH + ID 双区分（`SYNC = KEY ^ eff_id`）**：`eff_id = 0`（当 `ID=OFF` 且 `0x2000013F != 0`）否则 `RAM[0x20000055] & 0x7F`（0..99）；KEY ON 双发第 1 帧、`[D5 00]` 提示音以及常亮灯控制帧均使用 **`KEY ^ eff_id`**（同密钥不同 ID 互不串扰），第 2 帧写 **`50024 // (eff_id + 1)`**，不占 CH/ID。
+- **触摸屏操作与主屏状态徽章（默认 `touch_ui=True`）**：进入 **设置 → `KEY模式`（英文 `KEY Mode`）→ 点击 `KEY ON` / `KEY OFF`**，主屏顶部栏 `x=103` 同步点亮/隐藏金色 `#FD9F0A` **`KEY`** 状态徽章（内置 `lv_obj_is_valid` 失效防护）。
+  - 点击 **`KEY ON`**：写 `RAM_DIST=1`、以 `KEY ^ eff_id` 发 1 帧无闪光提示短帧 **`[D5 00]`** 让密钥灯嘀响一声，并调用 `0x08013A30` 持久化至 Flash `0x080F7800`；后续引闪白名单命令（`0x09/0x19/0x1A/0x21/0x29/0x88/0x89`）与全部属性帧均双发，PA 恒定 `0xFF` 满功率发射。
+  - 点击 **`KEY OFF`**：写 `RAM_DIST=0`，静默恢复当前 ID 原厂同步字 `50024/(eff_id+1)` 并写入 Flash（原厂单发）。
+- **物理长按联动**：长按拨轮 / M / C（PA9）≈1.5s 实时翻转同一个 `RAM_DIST` 并置位保存标志 `0x20000130`，`100ms` UI 定时器自动同步屏幕勾选状态与主屏 `KEY` 徽章。
+- **机内常亮灯灯具管理 + HYBRID 闪光模式（默认 `led_mgr=True`）**：在设置网格第 14 格（Slot 13，紧邻设备信息）挂载 **`LED灯 / LED Lamp`**（Page 14），支持触控选组（`ALL / A-E`）、开关（`[D5 89/88]` + `[A9 grp D3 0/1]` + `[A9 grp D6 0]`）、亮度 DIM（`0xD1`）、色温 CCT（`0xD8`）及 **Row 5 `闪灯:开/关 (Flash:ON/OFF)`**：开启后空闲自动发 `0%` 并保存 `saved_dim`，`send_short` 捕获真实引闪（`0x09/0x19/0x1A/0x21`）发完闪光帧后紧接着发 `[A9 grp D1 saved_dim]` 恢复常亮灯亮度，关闭则恢复 `saved_dim`。
+- **完整 `1/1024 ~ 1/1 ~ 1.1/1`（`0.0 ~ 10.1`）全功率调节**：`0x64=1/1024 (0.0)`、`0x00=1/1 (10.0)`、`0xFE=1.1/1 (10.1)`；0.1 EV / 0.3 EV 双向均严格经过 `1/1 (0x00)` 不跳档；`Min.Power` 滚轮扩充至 8 项，且重启恢复与 0.3 EV 对齐均完整保留 `0xFE`。
+- **字库与选项兼容**：4 套字库（EN 95 / CN 183 / Big45 95 / Font16 157）100% 零缺字；支持 `--opt led_mgr=false`（`_noled`）与 `--opt touch_ui=false`（`_notouch`，回退 RAM `0x20001080` 模式）。
+
+## 4. 验证记录
+
+- 静态 + Unicorn + 触屏 + 主屏 KEY 徽章 + 常亮灯 HYBRID + 全功率扩展 + PA 满功率 `verify()`（key=`0xD798`）：默认 **`49/49 PASS`**（精确差异 **4,560 B**，长度 1,011,672 B 不变）；`noled` **`39/39 PASS`**（**2,465 B**）；`notouch` **`38/38 PASS`**（**4,238 B**）；`notouch+noled` **`28/28 PASS`**（**2,143 B**）。

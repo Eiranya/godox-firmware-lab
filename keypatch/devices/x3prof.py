@@ -1,0 +1,196 @@
+# -*- coding: utf-8 -*-
+"""Godox X3 Pro-F（Fujifilm 热靴）引闪器 V1.08 —— 私有密钥补丁模块。
+
+基于 `keypatch/families/x3pro_family.py`：
+- 默认开启 `touch_ui=True`：将设置页「引闪距离 / Trigger Dist」改名为「锁频模式 / KEY Mode」
+  （`0-30m -> KEY ON`、`1-100m -> KEY OFF`），写入持久化 `SETTINGS[2]=0x2000176A` 并旁路
+  `PA_POWER_FN`（`0x0802F0B8` / `0x0802F0C4`）保持 100% 满发射功率，与长按 PA6 同步；
+- 注意本版 `TX_BUF=0x20001D0C`、`BUSY_FLAG=0x20001D01`（相对 C/N 版平移 -8 字节），
+  `SETTINGS=0x20001768`；主镜像数据延展至 `0x081C545F`，故注入区选在 `0x081C8000`
+  （位于 `0x081C5460..0x081F4000` 擦除态内，0 字面量/分支引用）；
+- `touch_ui=False` 纯 RAM 回退槽位于 BSS 尾部未用区 `0x2001A190..0x2001A194`（`ebss=0x2001A1B0`）。
+"""
+from __future__ import annotations
+
+import os
+import sys
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_KEYPATCH_DIR = os.path.dirname(_HERE)
+if _KEYPATCH_DIR not in sys.path:
+    sys.path.insert(0, _KEYPATCH_DIR)
+
+from families import x3pro_family  # noqa: E402
+
+SPEC = x3pro_family.X3ProSpec(
+    device_id="x3prof",
+    name="Godox X3 Pro-F",
+    model="X3 Pro-F",
+    firmware_version="V1.08",
+    image="devices/x3prof/firmware/X3pro_F_v1.08_app.bin",
+    sha256="182ddff907ed7554492b477da10beb97616ec4d319b4ffe3d0b2de6a5d7cafa8",
+    out_name="X3pro_F_v1.08_app_key{key:04X}.bin",
+    container_name="X3pro_F_v1.08_app_key{key:04X}_container.bin",
+    image_size=1_935_892,
+    sync_fn=0x0802F05C,
+    sync_patch_addr=0x0802F062,
+    sync_cont=0x0802F06C,
+    tx4=0x0802EDE0,
+    tx4_resume=0x0802EDE6,
+    tx2=0x0802EE48,
+    tx2_resume=0x0802EE4E,
+    rf_pump=0x0802EEB8,
+    rf_pump_c0=0x0802EF4A,
+    rf_pump_c3=0x0802EF20,
+    rf_pump_epi=0x0802EF0C,
+    rf_enq=0x0802EFAC,
+    rf_fifo=0x20001AA4,
+    rf_head_ram=0x20001CFF,
+    rf_dual_ram=0x2001A195,
+    keyscan_fn=0x08027E9C,
+    keyscan_resume=0x08027EA0,
+    keyscan_orig=bytes.fromhex("2de9f84f"),
+    long_cmp_addr=0x08028362,
+    long_cmp_addr2=0x0802854A,
+    write_reg=0x0802E738,
+    strobe=0x0802E8A8,
+    delay_us=0x0802B654,
+    radio_wake=0x0802EC80,
+    gpio_read=0x08032A38,
+    gpio_write=0x08032A44,
+    settings=0x20001768,
+    busy_flag=0x20001D01,
+    tx_buf=0x20001D0C,
+    key_on_flag_ram=x3pro_family.DEDICATED_KEY_ON_RAM,
+    pa6_key_on_flag_ram=0x2001A190,
+    btn_cnt_ram=0x2001A192,
+    btn_latch_ram=0x2001A194,
+    pa_power_fn=0x0802F0B8,
+    pa_patch_addr=0x0802F0C4,
+    tgfx_texts_base=0x081C3E94,
+    tgfx_indices_base=0x081C33FC,
+    tgfx_get_text=0x08075F04,
+    tgfx_tid_off=581,
+    tgfx_idx_off_addr=0x081C3D10,
+    tgfx_idx_off_orig=bytes.fromhex("cb030000"),
+    tgfx_tid_on=582,
+    tgfx_idx_on_addr=0x081C3D14,
+    tgfx_idx_on_orig=bytes.fromhex("11040000"),
+    menu_cn_addr=0x080B7D68,
+    menu_en_addr=0x080B7EFC,
+    model_set_setting=0x0807E17C,
+    ui_dist_set_fn=0x08088940,
+    ui_dist_set_orig=bytes.fromhex("8068f5f71bbc"),
+    ui_dist_click_fn=0x08088A80,
+    screen_click_fn=0x0809CA94,
+    ui_dist_presenter_vtbl=0x080B9DA4,
+    font33_glist=0x0814DEDC,
+    font33_glist_lit=0x0803A11C,
+    font33_gdata=0x08151144,
+    font33_gdata_lit=0x0803A118,
+    font33_n=127,
+    font33_n_insn=0x0803A0DE,
+    font43_glist=0x0814E5D0,
+    font43_glist_lit=0x0803A19C,
+    font43_gdata=0x081511C4,
+    font43_gdata_lit=0x0803A198,
+    font43_n=121,
+    font43_n_insn=0x0803A15E,
+    fm_menu_cn_addr=0x080B7E08,
+    fm_menu_en_addr=0x080B7F68,
+    fm_str_patches=(
+        (0x081C4662, "LED闪光灯", "LED常亮灯"),
+        (0x081C4776, "氙气闪光灯", "闪光灯模式"),
+        (0x081C430E, "LED FlashLight", "LED Lamp"),
+        (0x081C425C, "Xenon FlashLight", "Flash Mode"),
+    ),
+    fm_tids=(
+        (32, 33, "LED常亮灯"),
+        (30, 33, "闪光灯模式"),
+        (31, 27, "LED Lamp"),
+        (33, 27, "Flash Mode"),
+    ),
+    inj_base=0x081C6000,
+    inj_size=0x6000,
+    extras=x3pro_family.X3ProExtras(
+        ver_id="x3pro_f",
+        g_groups=0x20001644,
+        g_sys_cfg=0x20001744,
+        snprintf_fn=0x0809EAD2,
+        font4_glist=0x0814BAD0,
+        font4_glist_lit=0x08039814,
+        font4_gdata=0x08150F18,
+        font4_gdata_lit=0x08039810,
+        font4_n_insn=0x080397E4,
+        tid_ch=638,
+        topbar_fn=0x08086648,
+        topbar_inv_bw=0x08086886,
+        topbar_inv_tgt=0x0809C5B8,
+        ml_dist_slot=0x080B9354,
+        ml_dist_orig=0x0807CA81,
+        pres_tb=0x08082400,
+        pwr_adj=0x0802BDA0,
+        pwr_all_top=0x0802C010,
+        pwr_all_top_tgt=0x0802C07E,
+        pwr_codec_cmp=0x0802C2FC,
+        pwr_codec_5a01=0x0802C326,
+        pwr_codec_5a00=0x0802C344,
+        sgp_cmp=0x0807DF40,
+        sgp_rej=0x0807DFEC,
+        minp_cmp=0x0807EA7A,
+        minp_ok=0x0807EB18,
+        step_5a=0x0808D22A,
+        str_512=0x081C44CC,
+        gc_fn=0x080780F8,
+        gc_shift=0x58,
+        pm_fn=0x0808297C,
+        fmt_fn=0x0808329C,
+        ver_addr=0x080B9D3C,
+        ver_orig=b"v1.08\x00\x00\x00",
+        unpack_settings=0x08023F34,
+        unpack_orig=bytes.fromhex("38b5534c"),
+        sv_ctor_tail=0x0808BAC8,
+        sv_setup_tail=0x0808BD14,
+        sv_sw_va=0x0808BE34,
+        sv_click2_va=0x0808C110,
+        sv_spacer_lit=0x08065A80,
+        sv_item_ctor=0x0807A64C,
+        sv_scroll_add=0x08095536,
+        sv_item_set_icon=0x0807A718,
+        sv_item_set_cid=0x0807A330,
+        from_utf8_fn=0x0809EAEC,
+        inv_fn=0x0809C5B8,
+        cont_add_fn=0x080943B8,
+        dist_get_fn=0x08088934,
+        dist_setup_tail=0x08088A78,
+        dist_setup_orig=bytes.fromhex("84f8593810bd"),
+        dist_click_cmp1=0x08088AB0,
+        dist_ref_fn=0x08088B50,
+        dist_ref_tail=0x08088B80,
+        dist_ta_proto=0x79C,
+        di_ctor_fn=0x0807AEAC,
+        di_setid_fn=0x0807AE5C,
+        tick_slot=0x080B947C,
+        tick_orig=0x0808250D,
+        gc_orig_tid=655,
+        gc_small_tid=463,
+        fmt_orig_tid=600,
+        fmt_small_tid=170,
+        fmt_ta_delta=0x61D0,
+        freq_f2_tbl=0x080AFB10,
+        freq_f1_tbl=0x080AFAEC,
+        freq_f0_tbl=0x080AFAC8,
+        f43_wc_tid=188,
+        fdist_wc_tid=592,
+    ),
+)
+
+DEVICE = x3pro_family.make_device_dict(SPEC)
+
+
+def apply(data: bytes, key: int, options: dict | None = None) -> tuple[bytes, list[dict]]:
+    return x3pro_family.apply(SPEC, data, key, options=options)
+
+
+def verify(patched: bytes, key: int, options: dict | None = None) -> list[tuple[bool, str]]:
+    return x3pro_family.verify(SPEC, patched, key, options=options)

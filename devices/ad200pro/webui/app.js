@@ -136,6 +136,42 @@
     gpioCells: null,
     padButtons: {},
     lastRfInjected: '',
+    lcd: {
+      source: 'sim',        // 'ram' = 读取后端 RAM 0x20000408 / 'sim' = 本地交互预览
+      autoRamPending: true, // 连接后若检测到有效 RAM 位图则自动切到实时 RAM
+      backlight: 'white',   // 'white' | 'amber'
+      fullStop: false,      // 拨轮步进：false=0.1档, true=整档
+      dialAngle: 0,
+      digits: {},
+      ramBitmap: null,
+      ramSettings: null,
+      ramUi: null,
+      ramValid: false,
+      flashCapTimer: null,
+      sim: {
+        powerOn: true,
+        mode: 'M',          // 'M' | 'TTL' | 'MULTI'
+        powerIdx: 0,        // 0 = 1/512.0, 10 = 1/256.0, ..., 90 = 1/1.0
+        ttlEv: 3,           // -30..+30 (0.1 EV 步进，3 = +0.3 EV)
+        multiHz: 5,
+        multiTimes: 10,
+        rf: true,
+        hss: true,
+        ch: 1,              // 1..32
+        gr: 1,              // 1..5 -> A..E
+        s1s2: 0,            // 0=OFF, 1=S1, 2=S2
+        beep: true,
+        stby: false,
+        delay: false,
+        mask: false,
+        t01: true,
+        id: 18,             // 0=OFF, 1..99
+        keyOn: true,        // F8 KEY 开关 -> 点亮 COLOR (KEY) 锁灯
+        cfnOpen: false,
+        cfnIndex: 7,        // 0..7 -> F1..F8
+        cfnEditing: false,
+      },
+    },
     timers: { status: null, trace: null, device: null, console: null },
     toastTimer: null,
     maxInsns: 2000000,
@@ -837,6 +873,7 @@
       loadDisasm(initialDisasmAddr()),
       loadMem(state.memAddr),
       refreshBacktrace(),
+      pollLcdRam(),
     ]);
     pollTrace();
     pollConsole();
@@ -884,6 +921,7 @@
       const raw = await api('/api/device', { timeout: 4000 });
       markConnected();
       applyDevice(raw);
+      await pollLcdRam();
     } catch (err) {
       // 设备轮询失败不改变连接状态，避免噪音
     } finally {
@@ -1471,6 +1509,685 @@
 
     renderGpio(dev.gpio);
     renderAdc(dev.adc);
+    renderAd200Lcd();
+  }
+
+  /* ------------------------------------------------------------------------
+   * AD200 Pro 机背 VA 段码屏（高精度矢量 SVG + RAM 0x20000408 实时解码）
+   * ---------------------------------------------------------------------- */
+
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const LCD_BITMAP_ADDR = 0x20000408;
+  const LCD_UI_ADDR = 0x20000150;
+  const POWER_STOPS = [512, 256, 128, 64, 32, 16, 8, 4, 2, 1];
+  const POWER_T01 = ['1/15380s', '1/13500s', '1/11800s', '1/9200s', '1/6800s', '1/4600s', '1/2800s', '1/1500s', '1/650s', '1/220s'];
+  const GROUPS = ['A', 'B', 'C', 'D', 'E'];
+  const CFN_DIGIT_MAP = {
+    0x50: 1, 0x35: 2, 0x71: 3, 0x72: 4, 0x63: 5, 0x67: 6, 0x51: 7, 0x77: 8,
+  };
+  const CFN_BITMAP_BASE = [
+    [0x40, 0x05, 0xF7, 0x8E, 0x80, 0x18, 0x00, 0x00, 0x50, 0x27, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00], // F1 BEEP
+    [0x40, 0x05, 0xF7, 0x8E, 0x80, 0x10, 0xC8, 0x00, 0x35, 0x27, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00], // F2 S1/S2
+    [0x40, 0x00, 0x02, 0xFA, 0xF0, 0x12, 0x40, 0x80, 0x71, 0x27, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00], // F3 STBY
+    [0x40, 0x05, 0xFF, 0x8E, 0x80, 0x14, 0x00, 0x00, 0x72, 0x27, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00], // F4 DELAY
+    [0xD8, 0x05, 0xF7, 0x8E, 0x80, 0x10, 0x40, 0x00, 0x63, 0x27, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00], // F5 MASK
+    [0x60, 0x05, 0xF7, 0x8E, 0x80, 0x10, 0x40, 0x00, 0x67, 0x27, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00], // F6 t0.1
+    [0x40, 0x00, 0x05, 0xFC, 0xB0, 0x10, 0x00, 0x00, 0x51, 0x27, 0x00, 0x00, 0x00, 0x00, 0x00, 0x08], // F7 ID
+    [0x40, 0x05, 0xF7, 0x8E, 0x80, 0x10, 0x40, 0x00, 0x77, 0x27, 0x00, 0x00, 0x00, 0x00, 0x40, 0x00], // F8 KEY/COLOR
+  ];
+  const CFN_LABELS = ['BEEP', 'S1/S2', 'STBY', 'DELAY', 'MASK', 't0.1', 'ID', 'KEY'];
+
+  // 7 段码段位顺序: a(上) b(右上) c(右下) d(下) e(左下) f(左上) g(中)
+  const SEG7_CHAR = {
+    ' ': 0x00,
+    '0': 0x3F, '1': 0x06, '2': 0x5B, '3': 0x4F, '4': 0x66,
+    '5': 0x6D, '6': 0x7D, '7': 0x07, '8': 0x7F, '9': 0x6F,
+    '-': 0x40, 'F': 0x71, 'O': 0x3F, 'n': 0x54, 'H': 0x76,
+    'L': 0x38, 'P': 0x73, 'E': 0x79, 'A': 0x77, 'C': 0x39,
+    'b': 0x7C, 'd': 0x5E, 'r': 0x50, 't': 0x78, 'S': 0x6D,
+  };
+
+  function createSvgEl(tag, attrs) {
+    const el = document.createElementNS(SVG_NS, tag);
+    Object.keys(attrs || {}).forEach(function (k) { el.setAttribute(k, String(attrs[k])); });
+    return el;
+  }
+
+  function buildSevenSegPoints(w, h, t) {
+    const g = Math.max(0.9, t * 0.22);
+    const halfH = h / 2;
+    const ht = t / 2;
+    function pts(list) {
+      return list.map(function (p) { return p[0].toFixed(1) + ',' + p[1].toFixed(1); }).join(' ');
+    }
+    return [
+      // a (top)
+      pts([[g + ht, 0], [w - g - ht, 0], [w - g - t, t], [g + t, t]]),
+      // b (top-right)
+      pts([[w, g + ht], [w, halfH - g], [w - ht, halfH - g + ht * 0.4], [w - t, halfH - g - ht * 0.6], [w - t, g + t], [w - ht, g + ht * 0.3]]),
+      // c (bottom-right)
+      pts([[w, halfH + g], [w, h - g - ht], [w - ht, h - g - ht * 0.3], [w - t, h - g - t], [w - t, halfH + g + ht * 0.6], [w - ht, halfH + g - ht * 0.4]]),
+      // d (bottom)
+      pts([[g + t, h - t], [w - g - t, h - t], [w - g - ht, h], [g + ht, h]]),
+      // e (bottom-left)
+      pts([[0, halfH + g], [ht, halfH + g - ht * 0.4], [t, halfH + g + ht * 0.6], [t, h - g - t], [ht, h - g - ht * 0.3], [0, h - g - ht]]),
+      // f (top-left)
+      pts([[0, g + ht], [ht, g + ht * 0.3], [t, g + t], [t, halfH - g - ht * 0.6], [ht, halfH - g + ht * 0.4], [0, halfH - g]]),
+      // g (middle)
+      pts([[g + ht, halfH], [g + t, halfH - ht], [w - g - t, halfH - ht], [w - g - ht, halfH], [w - g - t, halfH + ht], [g + t, halfH + ht]]),
+    ];
+  }
+
+  function mountDigit7(id, x, y, w, h, t, skewDeg) {
+    const group = $(id);
+    if (!group) return;
+    group.innerHTML = '';
+    const skew = skewDeg || -5.5;
+    group.setAttribute('transform', 'translate(' + x + ',' + y + ') skewX(' + skew + ')');
+    const segPolys = buildSevenSegPoints(w, h, t).map(function (points) {
+      const poly = createSvgEl('polygon', { points: points, class: 'seg' });
+      group.appendChild(poly);
+      return poly;
+    });
+    state.lcd.digits[id] = segPolys;
+  }
+
+  function setDigit7(id, ch) {
+    const polys = state.lcd.digits[id];
+    if (!polys) return;
+    const mask = SEG7_CHAR[ch] !== undefined ? SEG7_CHAR[ch] : 0;
+    for (let i = 0; i < 7; i += 1) {
+      polys[i].classList.toggle('on', !!((mask >>> i) & 1));
+    }
+  }
+
+  function setSegOn(id, on) {
+    const el = $(id);
+    if (el) el.classList.toggle('on', !!on);
+  }
+
+  function initAd200Lcd() {
+    if (!$('ad200LcdSvg')) return;
+    mountDigit7('digCh0', 60, 17, 9.5, 16.5, 2.1, -4);
+    mountDigit7('digCh1', 72, 17, 9.5, 16.5, 2.1, -4);
+    mountDigit7('digMain0', 120, 49, 41, 66, 7.2, -6);
+    mountDigit7('digMain1', 170, 49, 41, 66, 7.2, -6);
+    mountDigit7('digMain2', 220, 49, 41, 66, 7.2, -6);
+    mountDigit7('digDec', 289, 73, 25, 42, 4.7, -5.5);
+    mountDigit7('digSub0', 15, 137, 10.5, 19.5, 2.3, -4);
+    mountDigit7('digSub1', 29, 137, 10.5, 19.5, 2.3, -4);
+    mountDigit7('digId0', 294, 137, 10.5, 19.5, 2.3, -4);
+    mountDigit7('digId1', 308, 137, 10.5, 19.5, 2.3, -4);
+
+    // 数据源切换 & 背光切换
+    $('btnLcdSource').addEventListener('click', function () {
+      state.lcd.autoRamPending = false;
+      state.lcd.source = state.lcd.source === 'ram' ? 'sim' : 'ram';
+      if (state.lcd.source === 'ram' && state.connected) pollLcdRam();
+      renderAd200Lcd();
+    });
+    $('btnLcdBacklight').addEventListener('click', function () {
+      state.lcd.backlight = state.lcd.backlight === 'white' ? 'amber' : 'white';
+      renderAd200Lcd();
+    });
+
+    // 点击位图条跳转内存视图到 0x20000408
+    $('lcdBitmapHex').addEventListener('click', function () {
+      if (state.connected) {
+        loadMem(LCD_BITMAP_ADDR);
+        toast('内存视图已跳转到段码位图 0x20000408', 'ok');
+      } else {
+        toast('段码位图地址：RAM 0x20000408（16B） / settings[0..7] @ 0x20000418', 'ok');
+      }
+    });
+
+    // 快捷预设
+    document.querySelectorAll('[data-lcd-preset]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        applyLcdPreset(btn.getAttribute('data-lcd-preset'));
+      });
+    });
+
+    // 实体按键区
+    document.querySelectorAll('[data-hw-key]').forEach(function (btn) {
+      const key = btn.getAttribute('data-hw-key');
+      btn.addEventListener('click', function (e) {
+        btn.classList.add('pressed');
+        setTimeout(function () { btn.classList.remove('pressed'); }, 110);
+        handleHwKey(key, e);
+      });
+    });
+
+    // 正交拨轮
+    $('hwDialCcw').addEventListener('click', function () { stepHwDial(-1); });
+    $('hwDialCw').addEventListener('click', function () { stepHwDial(1); });
+    $('hwDialWheel').addEventListener('wheel', function (e) {
+      e.preventDefault();
+      stepHwDial(e.deltaY < 0 ? 1 : -1);
+    }, { passive: false });
+    $('hwDialWheel').addEventListener('keydown', function (e) {
+      if (e.key === 'ArrowUp' || e.key === 'ArrowRight') { e.preventDefault(); stepHwDial(1); }
+      else if (e.key === 'ArrowDown' || e.key === 'ArrowLeft') { e.preventDefault(); stepHwDial(-1); }
+    });
+    $('hwStepToggle').addEventListener('click', function () {
+      state.lcd.fullStop = !state.lcd.fullStop;
+      $('hwStepToggle').textContent = state.lcd.fullStop ? '1.0' : '0.1';
+      $('hwStepToggle').classList.toggle('full-stop', state.lcd.fullStop);
+      $('hwDialLabel').textContent = 'DIAL · ' + (state.lcd.fullStop ? '整档' : '0.1档');
+    });
+
+    renderAd200Lcd();
+  }
+
+  function applyLcdPreset(name) {
+    state.lcd.autoRamPending = false;
+    state.lcd.source = 'sim';
+    const sim = state.lcd.sim;
+    sim.powerOn = true;
+    sim.cfnEditing = false;
+    if (name === 'm512key') {
+      sim.cfnOpen = false;
+      sim.mode = 'M';
+      sim.powerIdx = 0; // 1/512.0
+      sim.rf = true;
+      sim.hss = true;
+      sim.keyOn = true;
+      sim.t01 = true;
+      sim.beep = true;
+      sim.ch = 1;
+      sim.gr = 1;
+      sim.id = 18;
+    } else if (name === 'f8on') {
+      sim.cfnOpen = true;
+      sim.cfnIndex = 7;
+      sim.keyOn = true;
+    } else if (name === 'f8off') {
+      sim.cfnOpen = true;
+      sim.cfnIndex = 7;
+      sim.keyOn = false;
+    } else if (name === 'ttlhss') {
+      sim.cfnOpen = false;
+      sim.mode = 'TTL';
+      sim.ttlEv = 3; // +0.3 EV
+      sim.rf = true;
+      sim.hss = true;
+      sim.keyOn = true;
+      sim.ch = 7;
+      sim.gr = 2;
+      sim.id = 42;
+    } else if (name === 'multi') {
+      sim.cfnOpen = false;
+      sim.mode = 'MULTI';
+      sim.powerIdx = 50; // 1/16.0
+      sim.multiHz = 10;
+      sim.multiTimes = 5;
+      sim.rf = true;
+      sim.hss = false;
+      sim.ch = 12;
+      sim.gr = 3;
+    }
+    document.querySelectorAll('[data-lcd-preset]').forEach(function (el) {
+      el.classList.toggle('active', el.getAttribute('data-lcd-preset') === name);
+    });
+    renderAd200Lcd();
+  }
+
+  function pulseBackendButton(btnName) {
+    if (!state.connected) return;
+    sendDeviceButton(btnName, true);
+    setTimeout(function () {
+      sendDeviceButton(btnName, false);
+      setTimeout(pollLcdRam, 120);
+    }, 85);
+  }
+
+  function triggerTestStrobe() {
+    const strobe = $('ad200Strobe');
+    if (strobe) {
+      strobe.classList.remove('flash');
+      void strobe.offsetWidth;
+      strobe.classList.add('flash');
+    }
+    // 模拟电容放/回电视觉反馈（仅在不干扰手动拖动时）
+    const capSlider = $('capSlider');
+    const curCap = state.device && state.device.capV !== null ? state.device.capV : toNum(capSlider ? capSlider.value : 330, 330);
+    if (curCap >= 150) {
+      const btnTest = $('hwBtnTest');
+      if (btnTest) {
+        btnTest.classList.remove('ready', 'charging');
+        btnTest.classList.add('low');
+      }
+      clearTimeout(state.lcd.flashCapTimer);
+      state.lcd.flashCapTimer = setTimeout(function () {
+        if (btnTest) { btnTest.classList.remove('low'); btnTest.classList.add('charging'); }
+        state.lcd.flashCapTimer = setTimeout(function () { renderRecycleLed(); }, 380);
+      }, 280);
+    }
+  }
+
+  function handleHwKey(key, ev) {
+    const sim = state.lcd.sim;
+    if (key === 'POWER') {
+      sim.powerOn = !sim.powerOn;
+      pulseBackendButton('POWER');
+      renderAd200Lcd();
+      return;
+    }
+    if (!sim.powerOn && state.lcd.source === 'sim') {
+      sim.powerOn = true;
+    }
+    if (key === 'TEST') {
+      triggerTestStrobe();
+      pulseBackendButton('TEST');
+      toast('TEST 试闪触发（' + (sim.mode === 'M' ? formatPowerStr(sim.powerIdx) : sim.mode) + '）', 'ok');
+      return;
+    }
+    if (key === 'MENU') {
+      sim.cfnOpen = !sim.cfnOpen;
+      sim.cfnEditing = false;
+      pulseBackendButton('MENU');
+    } else if (key === 'MODE') {
+      if (sim.cfnOpen) {
+        sim.cfnOpen = false;
+      } else {
+        const order = ['M', 'TTL', 'MULTI'];
+        sim.mode = order[(order.indexOf(sim.mode) + 1) % order.length];
+      }
+      pulseBackendButton('MENU');
+    } else if (key === 'GRCH') {
+      if (ev && ev.shiftKey) sim.ch = (sim.ch % 32) + 1;
+      else sim.gr = (sim.gr % 5) + 1;
+      pulseBackendButton('UP');
+    } else if (key === 'SET') {
+      if (sim.cfnOpen) {
+        toggleCfnSetting(sim, 1);
+      } else {
+        sim.hss = !sim.hss;
+      }
+      pulseBackendButton('SET');
+    }
+    renderAd200Lcd();
+  }
+
+  function toggleCfnSetting(sim, delta) {
+    switch (sim.cfnIndex) {
+      case 0: sim.beep = !sim.beep; break;
+      case 1: sim.s1s2 = (sim.s1s2 + (delta > 0 ? 1 : 2)) % 3; break;
+      case 2: sim.stby = !sim.stby; break;
+      case 3: sim.delay = !sim.delay; break;
+      case 4: sim.mask = !sim.mask; break;
+      case 5: sim.t01 = !sim.t01; break;
+      case 6: sim.id = (sim.id + (delta > 0 ? 1 : 99)) % 100; break;
+      case 7: sim.keyOn = !sim.keyOn; break;
+      default: break;
+    }
+  }
+
+  function stepHwDial(dir) {
+    state.lcd.dialAngle = (state.lcd.dialAngle + dir * 18) % 360;
+    const wheel = $('hwDialWheel');
+    if (wheel) wheel.style.backgroundPosition = (state.lcd.dialAngle * 0.5) + 'px 0';
+
+    const sim = state.lcd.sim;
+    if (sim.cfnOpen) {
+      sim.cfnIndex = (sim.cfnIndex + (dir > 0 ? 1 : 7)) % 8;
+    } else if (sim.mode === 'M' || sim.mode === 'MULTI') {
+      const step = state.lcd.fullStop ? 10 : 1;
+      sim.powerIdx = Math.max(0, Math.min(90, sim.powerIdx + dir * step));
+    } else if (sim.mode === 'TTL') {
+      const step = state.lcd.fullStop ? 10 : 3;
+      sim.ttlEv = Math.max(-30, Math.min(30, sim.ttlEv + dir * step));
+    }
+    pulseBackendButton(dir > 0 ? 'UP' : 'DOWN');
+    renderAd200Lcd();
+  }
+
+  function formatPowerStr(powerIdx) {
+    const idx = Math.max(0, Math.min(90, Math.round(powerIdx)));
+    const stopIdx = Math.floor(idx / 10);
+    const dec = idx % 10;
+    const denom = POWER_STOPS[stopIdx] || 1;
+    return '1/' + denom + (dec ? '.' + dec : '.0');
+  }
+
+  function synthesizeBitmap(view) {
+    if (view.cfnOpen) {
+      const base = (CFN_BITMAP_BASE[view.cfnIndex] || CFN_BITMAP_BASE[7]).slice();
+      // 根据实际开/关写入与实测 probe_display.log 一致的 ON/OFF 段码字节
+      let isOn = false;
+      if (view.cfnIndex === 0) isOn = view.beep;
+      else if (view.cfnIndex === 1) isOn = view.s1s2 > 0;
+      else if (view.cfnIndex === 2) isOn = view.stby;
+      else if (view.cfnIndex === 3) isOn = view.delay;
+      else if (view.cfnIndex === 4) isOn = view.mask;
+      else if (view.cfnIndex === 5) isOn = view.t01;
+      else if (view.cfnIndex === 6) isOn = view.id > 0;
+      else if (view.cfnIndex === 7) isOn = view.keyOn;
+      if (view.cfnIndex !== 6) {
+        if (isOn) { base[2] = 0xF5; base[3] = 0xE0; base[4] = 0x00; }
+        else { base[2] = 0xF7; base[3] = 0x8E; base[4] = 0x80; }
+      }
+      if (view.cfnIndex === 7 || view.keyOn) base[14] |= 0x40;
+      else base[14] &= ~0x40;
+      return base;
+    }
+    // 主屏模式合成 16B 位图（bit14.6 = COLOR/KEY, byte1 = 模式/标志, byte5..7 = 功率/组/频道）
+    const out = new Array(16).fill(0);
+    if (view.rf) out[0] |= 0x04;
+    if (view.hss) out[0] |= 0x10;
+    if (view.beep) out[5] |= 0x08;
+    if (view.mode === 'M') out[1] |= 0x01;
+    else if (view.mode === 'TTL') out[1] |= 0x02;
+    else out[1] |= 0x04;
+    out[2] = view.powerIdx & 0xFF;
+    out[6] = ((view.gr & 0x07) << 4) | (view.s1s2 & 0x03);
+    out[7] = view.ch & 0x3F;
+    if (view.id > 0) out[15] |= 0x08;
+    if (view.keyOn) out[14] |= 0x40; // COLOR / KEY bitpos=0x1C
+    return out;
+  }
+
+  function decodeRamToView(bm16, settings8, ui64) {
+    const hasBm = Array.isArray(bm16) && bm16.length >= 16;
+    const hasSet = Array.isArray(settings8) && settings8.length >= 8;
+    const hasUi = Array.isArray(ui64) && ui64.length >= 0x38;
+    const bm = hasBm ? bm16 : new Array(16).fill(0);
+    const s = hasSet ? settings8 : [1, 0, 0, 0, 0, 1, 0, 0];
+    const ui = hasUi ? ui64 : new Array(64).fill(0);
+
+    const bmNonZero = bm.some(function (b) { return b !== 0; });
+    const cfnFromBm = !!(bm[0] & 0x40) && bm[9] === 0x27 && CFN_DIGIT_MAP[bm[8]] !== undefined;
+    const cfnOpen = cfnFromBm || ui[0x12] === 1;
+    let cfnIndex = cfnFromBm ? (CFN_DIGIT_MAP[bm[8]] - 1) : (ui[0x14] & 0x07);
+    if (cfnIndex < 0 || cfnIndex > 7) cfnIndex = 0;
+
+    // 从位图字节 2..4 精准判定 ON / OFF（与 probe_display.log 一致）
+    const bmIsOn = bm[2] === 0xF5 && bm[3] === 0xE0;
+    const bmIsOff = bm[2] === 0xF7 && bm[3] === 0x8E;
+    const colorKeyBit = !!(bm[14] & 0x40);
+
+    const rawMode = ui[0x0D] & 0x03;
+    const mode = rawMode === 0 ? 'TTL' : (rawMode === 2 ? 'MULTI' : 'M');
+    const hss = !!(ui[0x0D] & 0x04) || !!(bm[0] & 0x10);
+    const rf = ui[0x15] !== 0 || !!(bm[0] & 0x04);
+    const gr = Math.max(1, Math.min(5, ui[0x16] || 1));
+    const ch = Math.max(1, Math.min(32, (ui[0x1C] || 0) + 1));
+    // 固件原厂 0x50=80=1/1, 0x00=0=1/256；扩展 1/512 时 0x00..0x5A（90=1/1, 0=1/512）或特殊值 0xFF=1/512
+    let powerIdx = 0;
+    const pByte = ui[0x34];
+    if (pByte === 0xFF || pByte === 0xFE) powerIdx = 0; // 1/512
+    else if (pByte <= 90) powerIdx = pByte;
+    else powerIdx = 10;
+
+    let keyOn = colorKeyBit || s[7] === 1;
+    if (cfnOpen && cfnIndex === 7) {
+      if (bmIsOn) keyOn = true;
+      else if (bmIsOff) keyOn = false;
+    }
+
+    return {
+      valid: bmNonZero || ui[0x0D] !== 0 || ui[0x15] !== 0 || s[7] !== 0,
+      powerOn: state.device && state.device.power === false ? false : true,
+      mode: mode,
+      powerIdx: powerIdx,
+      ttlEv: 0,
+      multiHz: 5,
+      multiTimes: 10,
+      rf: rf,
+      hss: hss,
+      ch: ch,
+      gr: gr,
+      s1s2: s[1] % 3,
+      beep: s[0] !== 0,
+      stby: s[2] !== 0,
+      delay: s[3] !== 0,
+      mask: s[4] !== 0,
+      t01: s[5] !== 0,
+      id: Math.min(99, s[6] || 0),
+      keyOn: keyOn,
+      colorKeyLit: colorKeyBit || keyOn,
+      cfnOpen: cfnOpen,
+      cfnIndex: cfnIndex,
+      cfnValOverride: bmIsOn ? 'ON' : (bmIsOff ? 'OFF' : null),
+      bitmap: bm,
+    };
+  }
+
+  async function pollLcdRam() {
+    if (!state.connected) return;
+    try {
+      const [rawBm, rawUi] = await Promise.all([
+        api('/api/mem?addr=' + hx(LCD_BITMAP_ADDR) + '&len=24', { timeout: 3000 }),
+        api('/api/mem?addr=' + hx(LCD_UI_ADDR) + '&len=64', { timeout: 3000 }),
+      ]);
+      const bmAll = normalizeMem(rawBm, LCD_BITMAP_ADDR).bytes;
+      const uiBytes = normalizeMem(rawUi, LCD_UI_ADDR).bytes;
+      state.lcd.ramBitmap = bmAll.slice(0, 16);
+      state.lcd.ramSettings = bmAll.slice(16, 24);
+      state.lcd.ramUi = uiBytes;
+
+      // 简单过滤掉未初始化 RAM 或全 0 情况
+      const decoded = decodeRamToView(state.lcd.ramBitmap, state.lcd.ramSettings, state.lcd.ramUi);
+      state.lcd.ramValid = decoded.valid;
+      if (state.lcd.autoRamPending && decoded.valid) {
+        state.lcd.source = 'ram';
+        state.lcd.autoRamPending = false;
+      }
+      renderAd200Lcd();
+    } catch (err) {
+      // RAM 读取不可用时静默保持交互预览
+    }
+  }
+
+  function computeBatteryBars() {
+    const slider = $('batterySlider');
+    const mv = state.device && state.device.batteryMv ? state.device.batteryMv : toInt(slider ? slider.value : 3700, 3700);
+    // 兼容单节锂电 (3.0~4.2V) 与 4 节电池包 (12.0~16.8V)
+    const pct = mv > 6000
+      ? (mv - 12400) / (16400 - 12400)
+      : (mv - 3100) / (4150 - 3100);
+    if (pct >= 0.78) return 4;
+    if (pct >= 0.52) return 3;
+    if (pct >= 0.26) return 2;
+    if (pct >= 0.06) return 1;
+    return 0;
+  }
+
+  function renderRecycleLed() {
+    const btn = $('hwBtnTest');
+    if (!btn) return;
+    const capSlider = $('capSlider');
+    const capV = state.device && state.device.capV !== null ? state.device.capV : toNum(capSlider ? capSlider.value : 330, 330);
+    btn.classList.remove('ready', 'charging', 'low');
+    if (capV >= 300) btn.classList.add('ready');
+    else if (capV >= 150) btn.classList.add('charging');
+    else btn.classList.add('low');
+  }
+
+  function renderAd200Lcd() {
+    const shell = $('ad200Shell');
+    if (!shell) return;
+
+    // 更新背光与数据源按钮
+    shell.classList.toggle('bl-white', state.lcd.backlight === 'white');
+    shell.classList.toggle('bl-amber', state.lcd.backlight === 'amber');
+    const btnBl = $('btnLcdBacklight');
+    if (btnBl) btnBl.textContent = state.lcd.backlight === 'white' ? '☀ 冷白' : '☀ 琥珀';
+    const btnSrc = $('btnLcdSource');
+    if (btnSrc) {
+      btnSrc.textContent = state.lcd.source === 'ram' ? '实时 RAM' : '交互预览';
+      btnSrc.classList.toggle('primary', state.lcd.source === 'ram');
+    }
+
+    let view;
+    let bitmap;
+    if (state.lcd.source === 'ram' && state.lcd.ramBitmap) {
+      view = decodeRamToView(state.lcd.ramBitmap, state.lcd.ramSettings, state.lcd.ramUi);
+      bitmap = view.bitmap;
+    } else {
+      const sim = state.lcd.sim;
+      view = Object.assign({}, sim, { colorKeyLit: sim.keyOn, cfnValOverride: null });
+      bitmap = synthesizeBitmap(view);
+    }
+
+    shell.classList.toggle('power-off', !view.powerOn);
+    const pwrBtn = $('hwBtnPower');
+    if (pwrBtn) pwrBtn.classList.toggle('on', !!view.powerOn);
+    renderRecycleLed();
+
+    // 电池 4 格
+    const bars = computeBatteryBars();
+    setSegOn('segBatFrame', true);
+    setSegOn('segBat1', bars >= 1);
+    setSegOn('segBat2', bars >= 2);
+    setSegOn('segBat3', bars >= 3);
+    setSegOn('segBat4', bars >= 4);
+
+    // 顶部无线/CH/GR/S1/S2/HSS/BEEP/COLOR(KEY)
+    const inCfn = !!view.cfnOpen;
+    setSegOn('segRf', !inCfn && view.rf);
+    setSegOn('segSlave', !inCfn && view.rf);
+    setSegOn('segChLabel', !inCfn && view.rf);
+    const chStr = String(Math.max(1, Math.min(32, view.ch || 1))).padStart(2, '0');
+    setDigit7('digCh0', !inCfn && view.rf ? chStr[0] : ' ');
+    setDigit7('digCh1', !inCfn && view.rf ? chStr[1] : ' ');
+
+    setSegOn('segGrLabel', !inCfn && view.rf);
+    setSegOn('segGrBox', !inCfn && view.rf);
+    const grChar = $('segGrChar');
+    if (grChar) grChar.textContent = GROUPS[(view.gr - 1) % 5] || 'A';
+
+    setSegOn('segS1', !inCfn && view.s1s2 === 1);
+    setSegOn('segS2', !inCfn && view.s1s2 === 2);
+    setSegOn('segHss', !inCfn && view.hss && view.mode !== 'MULTI');
+    setSegOn('segBeep', view.beep);
+    setSegOn('segColorKey', !!view.colorKeyLit);
+
+    // 左侧模式区
+    setSegOn('segModeM', !inCfn && view.mode === 'M');
+    setSegOn('segModeTtl', !inCfn && view.mode === 'TTL');
+    setSegOn('segModeMulti', !inCfn && view.mode === 'MULTI');
+    setSegOn('segCfn', inCfn);
+
+    // 底部子状态
+    setSegOn('segMask', view.mask);
+    setSegOn('segDelay', view.delay);
+    setSegOn('segStby', view.stby);
+    setSegOn('segT01', !inCfn && view.mode === 'M' && view.t01);
+    setSegOn('segHz', !inCfn && view.mode === 'MULTI');
+    setSegOn('segIdLabel', view.id > 0 || (inCfn && view.cfnIndex === 6));
+    if (view.id > 0) {
+      const idStr = String(view.id).padStart(2, '0');
+      setDigit7('digId0', idStr[0]);
+      setDigit7('digId1', idStr[1]);
+    } else {
+      setDigit7('digId0', '-');
+      setDigit7('digId1', '-');
+    }
+
+    // 主大号 7 段码 + 小数位 + 底部 F# 编码
+    let summary = '';
+    if (inCfn) {
+      setSegOn('segFrac1', false);
+      setSegOn('segFracSlash', false);
+      setSegOn('segTtlPlus', false);
+      setSegOn('segTtlMinus', false);
+      setSegOn('segDot', false);
+      setSegOn('segEv', false);
+      setSegOn('segPlusStep', false);
+      setSegOn('segUnit512', false);
+      setDigit7('digDec', ' ');
+
+      setDigit7('digSub0', 'F');
+      setDigit7('digSub1', String(view.cfnIndex + 1));
+
+      let valChars = 'OFF';
+      if (view.cfnIndex === 6) {
+        valChars = view.id > 0 ? (' ' + String(view.id).padStart(2, '0')) : 'OFF';
+      } else if (view.cfnIndex === 1) {
+        valChars = view.s1s2 === 1 ? ' S1' : (view.s1s2 === 2 ? ' S2' : 'OFF');
+      } else if (view.cfnValOverride) {
+        valChars = view.cfnValOverride === 'ON' ? ' On' : 'OFF';
+      } else {
+        const flags = [view.beep, view.s1s2 > 0, view.stby, view.delay, view.mask, view.t01, view.id > 0, view.keyOn];
+        valChars = flags[view.cfnIndex] ? ' On' : 'OFF';
+      }
+      setDigit7('digMain0', valChars[0]);
+      setDigit7('digMain1', valChars[1]);
+      setDigit7('digMain2', valChars[2]);
+      setSegOn('segSubReadout', true);
+      if ($('segSubText')) $('segSubText').textContent = 'F' + (view.cfnIndex + 1) + ' ' + (CFN_LABELS[view.cfnIndex] || '');
+      summary = 'C.Fn F' + (view.cfnIndex + 1) + ' (' + (CFN_LABELS[view.cfnIndex] || '') + ') = ' + valChars.trim() +
+        (view.colorKeyLit ? ' · COLOR(KEY) 亮' : '');
+    } else if (view.mode === 'TTL') {
+      setSegOn('segFrac1', false);
+      setSegOn('segFracSlash', false);
+      setSegOn('segUnit512', false);
+      setSegOn('segPlusStep', false);
+      setSegOn('segEv', true);
+      setSegOn('segDot', true);
+      setSegOn('segTtlPlus', view.ttlEv > 0);
+      setSegOn('segTtlMinus', view.ttlEv < 0);
+      const absEv = Math.abs(view.ttlEv || 0);
+      const whole = Math.floor(absEv / 10);
+      const frac = absEv % 10;
+      setDigit7('digMain0', ' ');
+      setDigit7('digMain1', ' ');
+      setDigit7('digMain2', String(whole));
+      setDigit7('digDec', String(frac));
+      setDigit7('digSub0', ' ');
+      setDigit7('digSub1', ' ');
+      setSegOn('segSubReadout', false);
+      const sign = view.ttlEv > 0 ? '+' : (view.ttlEv < 0 ? '-' : '');
+      summary = 'TTL ' + sign + whole + '.' + frac + ' EV · CH' + chStr + ' GR ' + (GROUPS[(view.gr - 1) % 5] || 'A') +
+        (view.hss ? ' · HSS' : '') + (view.colorKeyLit ? ' · KEY ON' : '');
+    } else {
+      // M 或 MULTI：支持 1/1 ~ 1/512 + 0.1 档小数步进
+      const idx = Math.max(0, Math.min(90, Math.round(view.powerIdx || 0)));
+      const stopIdx = Math.floor(idx / 10);
+      const dec = idx % 10;
+      const denom = POWER_STOPS[stopIdx] || 1;
+      const ds = String(denom).padStart(3, ' ');
+      setSegOn('segFrac1', true);
+      setSegOn('segFracSlash', true);
+      setSegOn('segTtlPlus', false);
+      setSegOn('segTtlMinus', false);
+      setSegOn('segEv', false);
+      setSegOn('segDot', true);
+      setSegOn('segPlusStep', dec > 0);
+      setSegOn('segUnit512', denom === 512);
+      setDigit7('digMain0', ds[0]);
+      setDigit7('digMain1', ds[1]);
+      setDigit7('digMain2', ds[2]);
+      setDigit7('digDec', String(dec));
+      setDigit7('digSub0', ' ');
+      setDigit7('digSub1', ' ');
+      setSegOn('segSubReadout', view.t01 || view.mode === 'MULTI');
+      if ($('segSubText')) {
+        $('segSubText').textContent = view.mode === 'MULTI'
+          ? (view.multiTimes + '× ' + view.multiHz + 'Hz')
+          : (POWER_T01[stopIdx] || '1/12000s');
+      }
+      summary = view.mode + ' · 1/' + denom + '.' + dec +
+        (denom === 512 ? ' [1/512解锁]' : '') +
+        ' · CH' + chStr + ' GR ' + (GROUPS[(view.gr - 1) % 5] || 'A') +
+        (view.colorKeyLit ? ' · KEY ON' : ' · KEY OFF');
+    }
+
+    const badge = $('lcdDecodeBadge');
+    if (badge) {
+      const prefix = state.lcd.source === 'ram'
+        ? (state.lcd.ramValid ? '[RAM] ' : '[RAM 等待主循环] ')
+        : '[预览] ';
+      badge.textContent = prefix + (view.powerOn ? summary : 'POWER OFF');
+    }
+    const hexEl = $('lcdBitmapHex');
+    if (hexEl) {
+      const hexBytes = (bitmap || []).slice(0, 16).map(function (b) {
+        return (b & 0xFF).toString(16).toUpperCase().padStart(2, '0');
+      }).join(' ');
+      hexEl.textContent = '0x20000408: ' + hexBytes;
+    }
   }
 
   function updateSliderLabels() {
@@ -1481,6 +2198,7 @@
     $('capVal').textContent = cap + ' V';
     const temp = toNum($('tempSlider').value, 25);
     $('tempVal').textContent = temp.toFixed(1) + ' °C';
+    renderRecycleLed();
   }
 
   function scheduleDevicePost(key, bodyFactory) {
@@ -2256,6 +2974,7 @@
     initRegTable();
     initGpioTable();
     initButtonPad();
+    initAd200Lcd();
     initTraceFilters();
     clearTraceDom();
     bindEvents();

@@ -5,10 +5,14 @@
 
 # ---------- 固件二进制（版权归权利人，禁止再分发）----------
 *.bin
+*.dfu
+*.fri
 *.hex
 *.s19
 *.elf
 *.map
+devices/*/firmware/*
+!devices/*/firmware/.gitkeep
 
 # ---------- 本机私有密钥 / 本地配置 ----------
 keypatch/KEY.txt

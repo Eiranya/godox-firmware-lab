@@ -1,0 +1,288 @@
+# -*- coding: utf-8 -*-
+"""Godox AD400Pro II V9.1.2（基于原厂 V1.21）—— 独立 KEY 菜单 + 3 层抗重放 + 全功能增强补丁模块。
+
+在菜单末尾独立新增第 16 行 **KEY模式 / KEY**（独立持久化字节 ``settings[+0x15]`` = RAM ``0x20000EAD``，
+100% 完整保留原厂 **Mask 蒙版** 功能）：
+* ``0 = 关 / Off``（出厂默认）-> 原厂公式 ``50024 // (ID + 1)``；
+* ``1 = 开 / On`` -> CC2500 同步字 = ``KEY ^ (ID & 0x7F)``；
+* ``2 = 抗重放 / AR-ON`` -> 3 层物理层+加密滚动码抗重放（SPECK-64/128 + 32-bit MAC + W=4096 + KeeLoq 重同步 + 红字 ATK 告警）。
+
+同步包含：版本号显示升级至 ``v9.1.2``、``1/1024`` 超低功率（动态缩放 ``FONT_39`` 防 4 位分母溢出 320px 屏宽）、
+途径 A 安全满放档 ``1.1/1``（支持 RF ``0xA9`` ``0xFE`` 遥控，绝不升压）、主屏独立 ``KEY/AR/ATK`` 状态徽标、
+LED 造型灯 ``持续 / 闪灭 / 闪光`` 三档循环。
+
+共用引擎：``keypatch/families/cm4_proii.py``（Cortex-M4 真实基址 ``0x0800C000``）。
+"""
+from __future__ import annotations
+
+import os
+import sys
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_KEYPATCH_DIR = os.path.dirname(_HERE)
+if _KEYPATCH_DIR not in sys.path:
+    sys.path.insert(0, _KEYPATCH_DIR)
+
+from families.cm4_proii import (  # noqa: E402
+    BASE,
+    MaskGate,
+    PROII_OPTIONS,
+    ProIIExtSpec,
+    ProIIStudioSpec,
+    ProIISyncFn,
+    apply_spec,
+    verify_spec,
+)
+
+DEVICE = {
+    "id": 'ad400proii',
+    "name": 'Godox AD400Pro II',
+    "kind": "flash",
+    "model": 'AD400Pro II',
+    "firmware_version": 'V9.1.2',
+    "image": "devices/ad400proii/firmware/AD400ProII_APP_v1.21.bin",
+    "base": BASE,
+    "sha256": '627081f7e06caa2a66120f9f0628823779b3197beb33c6118ca295f22f129112',
+    "out_name": 'AD400ProII_APP_v9.1.2_key{key:04X}.bin',
+    "container_name": 'AD400ProII_V9.1.2_key{key:04X}_container.bin',
+    "notes": (
+        "独立第 16 行菜单 KEY模式/KEY（RAM 0x20000EAD，EEPROM +0x1A 持久化，完整保留原厂 Mask 蒙版）："
+        "关(0) -> 原厂 50024/(ID+1)；开(1) -> SYNC=KEY^(ID&0x7F)；抗重放(2) -> 12B SPECK-64/128 滚动码 + 白化 + 24位私钥频偏 + ATK 告警。"
+        "版本号显示 v9.1.2；支持 1/1024 动态 FONT_39 防溢出显示、1.1/1 安全满放(含 RF 0xFE 遥控)、主屏独立 KEY/AR/ATK 徽标与 LED 闪光模式。"
+    ),
+    "options": PROII_OPTIONS,
+    "usage": {
+        "on": "菜单滚轮移至底部独立第 16 行 KEY模式/KEY，按 SET 键依次切换 关 -> 开 -> 抗重放 -> 关",
+        "tip": "不占用 Mask 蒙版、CH 与 ID；改值毫秒级即时重配 CC2500 且断电自动保存至 Flash",
+        "toggle": "第 16 行 KEY模式/KEY 一键循环 关(Off) / 开(On) / 抗重放(AR-ON)，按 SET 即时生效并清除 ATK 告警",
+        "on_state": "开: 同步字=KEY^(ID&0x7F)；抗重放: 额外开启 CC2500 白化+12B+私钥频偏+SPECK-64/128 滚动码验签",
+        "off_state": "恢复原厂同步字公式 50024/(ID+1) 与标准 4B 明文帧",
+        "indicator": "主屏状态栏独立渲染 金色 KEY / 青色 AR / 红色 ATK 告警徽标（保留 Mask 图标与前置色灯）；版本显示 v9.1.2",
+        "side_effect": "无（原厂 Mask 蒙版功能 100% 完整保留）",
+        "persistence": "是（独立保存至 EEPROM +0x1A，恢复出厂复位为 关/Off）",
+    },
+}
+
+SPEC = ProIIStudioSpec(
+    device_id='ad400proii',
+    model='AD400Pro II',
+    version='V9.1.2',
+    file_size=422012,
+    file_sha256='627081f7e06caa2a66120f9f0628823779b3197beb33c6118ca295f22f129112',
+    settings_addr=0x20000E98,
+    id_off=0x12,
+    mask_off=0x15,
+    cache_off=0x07,
+    rf_state_addr=0x200001A4,
+    sync1=ProIISyncFn(
+        label='RF1(Sub/外部模块)',
+        fn_va=0x0800F11C,
+        strobe_va=0x080193E0,
+        write_reg_va=0x080193F6,
+        delay_va=0x08019024,
+        orig_hex='70b504464cf2683636200af05bf933200af058f94ff47a75284609f075ff641cb6fbf4f4210a04200af057f9e1b205200af053f9142009f067ff33200af042f9284609f061ff3a200af03cf9bde8704034200af037b90000',
+    ),
+    sync2=ProIISyncFn(
+        label='RF2(内置2.4G CC2500)',
+        fn_va=0x0801D09C,
+        strobe_va=0x08029970,
+        write_reg_va=0x08029868,
+        delay_va=0x080295CC,
+        orig_hex='70b506464cf2683436200cf063fc33200cf060fc4ff47a7528460cf089fa761cb4fbf6f4210a04200cf0d0fbe1b205200cf0ccfb14200cf07bfa33200cf04afc28460cf075fa3a200cf044fcbde8704034200cf03fbc0000',
+    ),
+    poll_hook_va=0x0801A6A6,
+    poll_orig_4b=bytes.fromhex('a07cf179'),
+    poll_nop_va=None,
+    poll_nop_orig_2b=None,
+    mask_gates=(),
+    power_note="复用原厂 TTL101 出厂校准脉宽表安全解锁 1/1024，并支持途径 A 安全满放档 1.1/1（绝不升压）。",
+    ext=ProIIExtSpec(
+        reset_main_lit_va=0x0800C2AC,
+        dedup_fns=((0x08010C60, 0x20), (0x08014FC4, 0x16), (0x080181F0, 0x18), (0x08018458, 0x30), (0x0801A6CC, 0x2F)),
+        dedup_span=204,
+        dedup_ttl_cmp_va=0x0801A71E,
+        dedup_ttl_cmp_orig8=bytes.fromhex('2f2800d22f202f38'),
+        pulse_m_hooks=((0x0800F2EC, bytes.fromhex('02293dd032f81000')), (0x08017B52, bytes.fromhex('022938d032f81000')), (0x0801A6FE, bytes.fromhex('022926d032f81000'))),
+        pulse_tbl_reg=2,
+        pulse_is_bm=False,
+        sub_b6_sites=(),
+        m91_va=0x0803BCA0,
+        m91_lit_vas=(0x0802A294,),
+        ttl101_va=0x0803BF78,
+        color91_va=0x0803BD56,
+        extra_dedup_caves=(
+            (0x08035880, 0x080357E0, 160),
+            (0x080244C0, 0x08019024, 64),
+            (0x0802454C, 0x08019024, 64),
+            (0x08029A38, 0x08019024, 64),
+            (0x0802C912, 0x0802BEC0, 62),
+        ),
+        rev0_m91_lit_va=0x0802A290,
+        rev0_ttl101_va=0x0803C5F4,
+        scale_igbt_fn_va=0x0801A06C,
+        scale_igbt_clamp_va=0x0801A07A,
+        scale_igbt_orig_clamp=0x2134,
+        scale_igbt_od_clamp=0x36B0,
+        dur_fn_va=0x08010658,
+        dur_ldrh_va=0x08010684,
+        mpwr_ram=0x20000002,
+        mode_ram=0x2000002C,
+        rx_eep_5a_sites=(
+            (0x08018B28, bytes.fromhex('5a2a'), bytes.fromhex('642a')),
+            (0x08018B2C, bytes.fromhex('5a21'), bytes.fromhex('6421')),
+            (0x08019B66, bytes.fromhex('5a28'), bytes.fromhex('6528')),
+            (0x08019CFE, bytes.fromhex('5a2e'), bytes.fromhex('642e')),
+            (0x0801A404, bytes.fromhex('5a2a'), bytes.fromhex('642a')),
+            (0x0801A40A, bytes.fromhex('5a20'), bytes.fromhex('6420')),
+        ),
+        dial_kind='ad400',
+        dial_ccw_fine_va=0x080102BE,
+        dial_ccw_fine_orig=bytes.fromhex('35488078'),
+        dial_ccw_fine_done_va=0x08010424,
+        dial_cw_fine_va=0x0801455C,
+        dial_cw_fine_orig=bytes.fromhex('29488078'),
+        dial_cw_fine_done_va=0x080146CE,
+        fmtp_fn_va=0x08017730,
+        fmtp_hook_va=0x0801773E,
+        fmtp_orig8=bytes.fromhex('5a2839d8c0f15a00'),
+        fmtp_ret_va=0x080177B6,
+        font1_lit_va=0x0803A86C,
+        font1_orig_va=0x0805C004,
+        font27_va=0x08048FEC,
+        snprintf_va=0x0800C3B0,
+        lv_label_set_text_va=0x080308C0,
+        lv_obj_add_flag_va=0x08031084,
+        lv_obj_clear_flag_va=0x08031832,
+        home_mask_bl_va=0x0803A1F0,
+        home_mask_orig4=bytes.fromhex('fcf73fff'),
+        lv_label_create_va=0x08030024,
+        lv_set_text_font_va=0x08034712,
+        lv_set_text_color_va=0x080346FA,
+        lv_color_hex_va=0x0802BB62,
+        lv_obj_align_va=0x080311A8,
+        font_ascii_va=0x0805F0E0,
+        cfn_model_max_va=0x0803BB8A,
+        eep_model_cmp_va=0x08019E52,
+        eep_model_orig2=bytes.fromhex('022f'),
+        mmod_cn_va=0x0801D3C6,
+        mmod_cn_orig=bytes.fromhex('287970b197a2'),
+        mmod_cn_reg=5,
+        mmod_cn_str_flash=0x0801DB7E,
+        mmod_cn_str_inter=0x0801D628,
+        mmod_cn_str_cont=0x0801D630,
+        mmod_en_va=0x0801D3EC,
+        mmod_en_orig=bytes.fromhex('2879a0b191a2'),
+        mmod_en_str_inter=0x0801D638,
+        mmod_en_str_cont=0x0801D640,
+        mtask_fn_va=0x08017490,
+        mtask_gate_va=0x08017520,
+        mtask_gate_orig=bytes.fromhex('b8f80080b8f1000f70d1bcf1010f02d1b9f1010f6ad0'),
+        mtask_poff_va=0x0801760C,
+        mtask_cont_va=0x08017536,
+        mtask_is_bm=False,
+        mtask_prop_va=0x0801764E,
+        mtask_prop_orig4=bytes.fromhex('3f78c05d'),
+        trig_sites=(
+            (0x080115C2, bytes.fromhex('012804d103f0f7fe'), 0x080115D0),
+            (0x08020DD6, bytes.fromhex('012804d1f4f7edfa'), 0x08020DE4),
+            (0x0802175E, bytes.fromhex('012804d1f3f729fe'), 0x0802176C),
+            (0x08021914, bytes.fromhex('012804d1f3f74efd'), 0x08021922),
+        ),
+        poff_va=0x080153B8,
+        spwm_va=0x08015178,
+        supp_ram=0x200000A6,
+        mod_on_ram=0x20000009,
+        mod_state_ram=0x200000B0,
+        target_pct_off=8,
+        ct_ram=0x2000000A,
+        led_gpio_fn=0x08012DF2,
+        led_gpio_port=0x40020400,
+        led_gpio_pin=0x1000,
+        untouched_anchors=(
+            (0x08017BCE, bytes.fromhex('4ff4fa72098802f0'), 'HV 标称电压参考 0x1F4'),
+            (0x0800C515, bytes.fromhex('00000040'), 'TIM 外设基址锚点'),
+        ),
+        ch_off=0x11,
+        ver_vas=(0x0801CD20, 0x0801FD1C),
+        ver_orig8=b'v1.21\x00\x00\x00',
+        dup_clusters=((0x0802B848, 8, 48), (0x0802B9C8, 5, 52), (0x0802B10A, 9, 18), (0x0802B610, 2, 102)),
+        font_giant_va=0x0804C55C,
+        font_39_va=0x080676F0,
+        font_cn_va=0x08072520,
+        font_en_va=0x08064030,
+        lv_get_glyph_dsc_va=0x0802E84E,
+        lv_get_glyph_dsc_fmt_va=0x0802E8F2,
+        lv_get_bitmap_fmt_va=0x0802E818,
+        menu_sb=0x20015D7C,
+        menu_cur_ram=0x20000032,
+        menu_refresh_va=0x0801D154,
+        dial_max_va=0x08014326,
+        set_d0_va=0x0801CEC4,
+        set_d0_orig6=bytes.fromhex('84f83170e172'),
+        set_done_va=0x0801CFF6,
+        row14_va=0x0801FC98,
+        row14_orig12=bytes.fromhex('caf88060caf84040caf8c000'),
+        row15_y=780,
+        row_w=0x136,
+        row_h=0x30,
+        menu_parent_sp=0x24,
+        box_create_va=0x080181A4,
+        lbl_create_va=0x0802A1E8,
+        style_bg_col_va=0x080345D6,
+        style_bg_opa_va=0x08034610,
+        style_rad_va=0x080346E6,
+        style_b_opa_va=0x08034632,
+        style_b_col_va=0x0803461A,
+        style_b_w_va=0x0803463C,
+        scroll_to_view_va=0x08034206,
+        mc_bclr_va=0x0801FD78,
+        mtask_bclr_va=0x0800D92C,
+        mref_pop_va=0x0801DE9E,
+        mref_pop_orig6=bytes.fromhex('0ab0bde8f081'),
+        mtask_chk_va=0x0800D980,
+        mtask_chk_orig6=bytes.fromhex('0ab10ff0e7fb'),
+        mtask_chk_kind='cbz2',
+        eep_pack_va=0x0801A9BC,
+        eep_pack_orig4=bytes.fromhex('097d4176'),
+        eep_dirty_va=0x0800FA52,
+        eep_dirty_orig6=bytes.fromhex('117ef37c9942'),
+        eep_load_va=0x08019EC8,
+        eep_load_orig=bytes.fromhex('88f81450'),
+        eep_load_reg=1,
+        fac_rst_va=0x080105BE,
+        fac_rst_orig4=bytes.fromhex('c8740875'),
+        home_create_img_va=0x08037072,
+        href_hook_va=0x080387AE,
+        href_orig4=bytes.fromhex('49480078'),
+        href_x_off=8,
+        rf_a9_va=0x0801A3E0,
+        rf_a9_orig4=bytes.fromhex('ff2a09d0'),
+        rf_a9_ff_va=0x0801A3F8,
+        rf_leg_va=0x08019B62,
+        rf_leg_orig4=bytes.fromhex('c0b23870'),
+        rf1_poll_va=0x0800FDA6,
+        rf1_poll_orig4=bytes.fromhex('b07c2179'),
+        rf1_cache_off=4,
+        rf2_wb_va=0x08029988,
+        rf2_setch_va=0x0801D034,
+        rf2_ftbl_va=0x0803CBA4,
+        rf2_read_rx_va=0x080297BC,
+        rf2_rx_call_va=0x080197A6,
+        rf2_rx_buf=0x200001B8,
+        rf2_1a_va=0x0801979C,
+        rf2_1a_orig6=bytes.fromhex('38781a281fd0'),
+        rf2_1a_reg=7,
+        rf2_1a_blind_va=0x080197E2,
+    ),
+)
+
+KEY_FLAG_ADDR = SPEC.settings_addr + SPEC.mask_off
+KEY_FLAG_ON_VALUE = 1
+
+
+def apply(data: bytes, key: int, options: dict | None = None) -> tuple[bytes, list[dict]]:
+    return apply_spec(SPEC, DEVICE, data, key, options=options)
+
+
+def verify(patched: bytes, key: int, options: dict | None = None) -> list[tuple[bool, str]]:
+    return verify_spec(SPEC, DEVICE, patched, key, options=options)

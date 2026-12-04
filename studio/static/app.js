@@ -62,25 +62,38 @@
       ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
   }
 
-  function svg(paths, cls) {
+  function ico(name, size, cls) {
+    if (window.StudioIcons && typeof window.StudioIcons.svg === 'function') {
+      return window.StudioIcons.svg(name, size || 16, cls);
+    }
+    return '';
+  }
+
+  function svg(nameOrPaths, cls, size) {
+    if (ICON[nameOrPaths]) return ico(ICON[nameOrPaths], size || 16, cls);
+    if (window.StudioIcons && typeof window.StudioIcons.paths === 'function' && window.StudioIcons.paths(nameOrPaths)) {
+      return ico(nameOrPaths, size || 16, cls);
+    }
     return '<svg class="' + (cls || '') + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" ' +
-      'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + paths + '</svg>';
+      'stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + nameOrPaths + '</svg>';
   }
 
   var ICON = {
-    check: '<path d="m5 12.5 4.6 4.6L19 7.6"/>',
-    alert: '<circle cx="12" cy="12" r="9"/><path d="M12 8v4.5M12 16h.01"/>',
-    download: '<path d="M12 3.8v10.4"/><path d="m7.6 10.2 4.4 4.4 4.4-4.4"/><path d="M4.5 17.5v1.6A2 2 0 0 0 6.5 21h11a2 2 0 0 0 2-2v-1.6"/>',
-    zip: '<path d="M6 3.5h9l3.5 3.5v13.5H6z"/><path d="M12 3.5v4M10 7.5h4M10 11h4M10 14.5h4"/>',
-    refresh: '<path d="M20 11.2A8 8 0 1 0 17.8 17"/><path d="M20 4.5v6.7h-6.7"/>',
-    upload: '<path d="M12 20.5V10.1"/><path d="m7.6 14.1 4.4-4.4 4.4 4.4"/><path d="M4.5 6.5V4.9a2 2 0 0 1 2-2h11a2 2 0 0 1 2 2v1.6"/>',
-    copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M15 9V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h3"/>',
-    key: '<circle cx="8.4" cy="12" r="3.7"/><path d="M12.1 12h8.5M17.2 12v3.3M20.2 12v2.4"/>',
-    device: '<rect x="6" y="6" width="12" height="12" rx="2.5"/><path d="M9 2.6V5M15 2.6V5M9 19v2.4M15 19v2.4M2.6 9H5M2.6 15H5M19 9h2.4M19 15h2.4"/>',
-    clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5.2l3.2 2"/>',
-    flash: '<path d="M13 2.5 4.8 13.4h6.1l-1 8.1 8.3-11.1h-6.1l.9-7.9Z"/>',
-    trigger: '<path d="M4.5 5.5a10 10 0 0 0 0 13M19.5 5.5a10 10 0 0 1 0 13"/><path d="M8 8.5a6 6 0 0 0 0 7M16 8.5a6 6 0 0 1 0 7"/><circle cx="12" cy="12" r="1.6"/>',
-    book: '<path d="M4.5 5.2A2.7 2.7 0 0 1 7.2 2.5H20v16.2H7.2a2.7 2.7 0 0 0-2.7 2.7V5.2Z"/><path d="M4.5 18.6a2.7 2.7 0 0 1 2.7-2.7H20"/>'
+    check: 'check',
+    alert: 'alert',
+    download: 'download',
+    zip: 'zip',
+    refresh: 'refresh',
+    upload: 'upload',
+    copy: 'copy',
+    key: 'key',
+    device: 'cpu',
+    clock: 'clock',
+    flash: 'flash',
+    trigger: 'trigger',
+    book: 'book',
+    close: 'close',
+    cloudDownload: 'cloudDownload'
   };
 
   /* --------------------------------------------------------------- 状态 */
@@ -90,15 +103,22 @@
     devices: [],
     keyRules: null,
     selected: new Set(),
+    deviceFilter: 'all',
+    deviceQuery: '',
+    deviceOptions: {},
     key: { text: '', hex: '', decimal: null, sync1: '', sync0: '', valid: false, checking: false },
     keySeq: 0,
     health: null,
     generating: false,
+    fetchingFirmware: false,
+    fetchingDeviceIds: {},
+    fwStatus: null,
     build: null,
     history: [],
     historyExpanded: false,
     mockBuilds: [],
-    wizardStep: 1
+    wizardStep: 1,
+    activeView: 'studio'
   };
 
   var els = {};
@@ -153,12 +173,12 @@
     var wrap = document.createElement('div');
     wrap.className = 'toast toast-' + (kind || 'info');
     wrap.setAttribute('data-testid', 'toast');
-    var icon = kind === 'success' ? ICON.check : kind === 'error' ? ICON.alert : ICON.upload;
+    var icon = kind === 'success' ? 'checkCircle' : kind === 'error' ? 'alert' : 'info';
     wrap.innerHTML =
-      '<span class="toast-icon">' + svg(icon) + '</span>' +
+      '<span class="toast-icon">' + ico(icon, 16) + '</span>' +
       '<div class="toast-body"><strong>' + esc(title) + '</strong>' +
       (message ? '<p>' + esc(message) + '</p>' : '') + '</div>' +
-      '<button type="button" class="toast-close" aria-label="关闭提示">×</button>';
+      '<button type="button" class="toast-close" aria-label="关闭提示">' + ico('close', 13) + '</button>';
     wrap.querySelector('.toast-close').addEventListener('click', function () { remove(); });
     root.appendChild(wrap);
     var timer = setTimeout(remove, timeout || 6500);
@@ -174,7 +194,7 @@
   function openModal(html) {
     var root = els.modalRoot;
     root.innerHTML = '<div class="modal-backdrop" data-close="1"></div>' +
-      '<div class="modal-card" role="dialog" aria-modal="true"><button type="button" class="modal-close" aria-label="关闭">×</button>' +
+      '<div class="modal-card" role="dialog" aria-modal="true"><button type="button" class="modal-close" aria-label="关闭">' + ico('close', 14) + '</button>' +
       html + '</div>';
     root.classList.add('open');
     root.classList.add('show');
@@ -199,12 +219,20 @@
   function firmwareBadge(dev) {
     var fw = dev.firmware || {};
     if (!fw.present) {
-      return '<span class="device-status status-missing">' + svg(ICON.alert, 'dot') + '原厂固件缺失</span>';
+      if (fw.fetchable) {
+        return '<span class="device-status status-fetchable" title="' + esc(fw.official_url || '支持从神牛官网自动拉取并校验 SHA-256') + '">' +
+          ico('cloudDownload', 13, 'dot') + '官网可自动拉取</span>';
+      }
+      return '<span class="device-status status-missing">' + ico('alert', 13, 'dot') + '缺原厂固件</span>';
     }
     if (!fw.matches) {
-      return '<span class="device-status status-mismatch">' + svg(ICON.alert, 'dot') + 'sha256 不匹配</span>';
+      if (fw.fetchable) {
+        return '<span class="device-status status-fetchable" title="本地校验未通过，可从神牛官网自动重新拉取">' +
+          ico('cloudDownload', 13, 'dot') + '官网可自动拉取</span>';
+      }
+      return '<span class="device-status status-mismatch">' + ico('alert', 13, 'dot') + 'sha256 不匹配</span>';
     }
-    return '<span class="device-status status-ok">' + svg(ICON.check, 'dot') + '固件已就位 · sha256 OK</span>';
+    return '<span class="device-status status-ok">' + ico('checkCircle', 13, 'dot') + '固件就绪</span>';
   }
 
   /* 设备分组：引闪器在前，闪光灯在后 */
@@ -213,24 +241,98 @@
     { key: 'flash', label: '闪光灯', icon: 'flash', icoClass: 'ico-flash', kindClass: 'kind-flash' }
   ];
 
+  /* 补丁固件机内版本号推断：2 位段码/微型屏为 V9.1，其余为 V9.1.2 */
+  var TWO_DIGIT_VER_RE = /^(ad200$|ad200a$|ad200_v1$|ad300$|tt350|v350|x1t|x1r)/;
+  var SPEEDLITE_ID_RE = /^(v1|v480|v860|v350|tt685|tt350|it30|it32|luxmaster)/;
+  function patchedFwVersion(dev) {
+    if (dev && dev.patched_fw_version) return String(dev.patched_fw_version);
+    var id = String((dev && dev.id) || dev || '').toLowerCase();
+    return TWO_DIGIT_VER_RE.test(id) ? 'V9.1' : 'V9.1.2';
+  }
+  function isSpeedliteDev(dev) {
+    if (!dev || dev.kind === 'trigger' || dev.kind === 'receiver') return false;
+    return SPEEDLITE_ID_RE.test(String(dev.id || '').toLowerCase());
+  }
+
   /* 刷入后「密钥开关」对照：来自 keypatch/devices/*.py 的补丁语义 */
   var USAGE_SWITCH = {
-    x3c: { on: '长按拨轮 / M / C ≈1.5 秒 → 密钥模式（打开时密钥灯嘀响一声）', tip: '再长按关闭（静默）；按住 ≈20 秒关机；⚡ 保持原厂电源；RAM 开关重启回普通模式' },
-    x3s: { on: '长按拨轮 / M / C ≈1.5 秒 → 密钥模式', tip: 'RAM 开关：关机 / 换电池后需重新长按' },
-    x3pro: { on: '长按 PA6 ≈1.5 秒 → 密钥模式（无屏幕提示）', tip: 'RAM 开关：重启后回到普通模式，需要重新长按' },
-    x3pros: { on: 'ID 菜单设为 99 → 密钥模式', tip: '双发兼容普通灯；ID 0–98 为原厂单发' },
-    x2ts: { on: 'C.Fn 第 3 项 BEEP → ON', tip: 'OFF / 原厂档会回到 50024/(ID+1)' },
-    x2tc: { on: 'MENU → C.Fn → LIGHT（第 4 页）→ ON', tip: '改完约 2 秒自动保存；原厂文件即 G3 容器，直接用 G3 V2.0 刷' },
-    ad100: { on: 'C.Fn 第 7 项 KEY → ON', tip: '改值即时生效，掉电保存；ID 菜单恢复原厂含义' },
-    ad200: { on: 'C.Fn 第 8 项 F8 → ON', tip: '改值即时生效，无需重启' },
-    ad200proii_mask: { on: '菜单「蒙版」设为 4 → 重启生效（作者：夕梦）', tip: '蒙版设回 2 并重启回到原厂模式；切档后必须重新开关机' },
-    ad300: { on: 'C.Fn 第 8 项 F8 → ON', tip: '改值即时生效，无需重启' },
-    v1c: { on: 'C.Fn 第 3 页 LIGHT → ON（值 2）', tip: 'LIGHT 的 12sec / OFF 仍是原厂模式' },
-    v1s: { on: 'C.Fn 第 3 页 LIGHT → ON（值 2）', tip: 'ON 会掉电保存；恢复出厂后回到普通模式' },
-    v860iiic: { on: 'C.Fn 第 3 页 LIGHT → ON（值 2）', tip: 'LIGHT 的 12sec / OFF 仍是原厂模式' },
-    v860iiis: { on: 'C.Fn 第 3 页 LIGHT → ON（值 2）', tip: 'ON 会掉电保存；恢复出厂后回到普通模式' }
+    x3c: { on: '快捷面板 KEY 磁贴或长按拨轮 / M / C ≈1.5 秒 → 密钥模式（打开时密钥灯嘀响一声）', tip: '补丁版 V9.1.2 · 支持 16 分组 A-F/0-9、无线 ID 00–99 (KEY^ID) 与 1/1024..1.1/1；双发兼容普通灯' },
+    x3s: { on: '快捷面板 KEY 磁贴或长按拨轮 / M / C ≈1.5 秒 → 密钥模式', tip: '补丁版 V9.1.2 · 支持 16 分组 A-F/0-9、无线 ID 00–99 (KEY^ID) 与 1/1024..1.1/1' },
+    x3pro: { on: '菜单新增独立 KEY 项或长按拨轮 ≈1.5 秒 → 密钥模式', tip: '补丁版 V9.1.2 · 全 16 分组 A-F/0-9 · 无线 ID 00–99 · 1/1024..1.1/1' },
+    x3pros: { on: '菜单新增独立 KEY 项 → ON（原厂无线 ID 00–99 独立可用）', tip: '补丁版 V9.1.2 · 双发兼容普通灯 · 16 分组 A-F/0-9 · 1/1024..1.1/1' },
+    x2ts: { on: 'X2T-S (Z01 / CM4)：MENU → C.Fn 新增独立 KEY 项 → ON（原厂 BEEP 完整保留）', tip: '补丁版 V9.1.2 · 掉电保存 · 16 分组 A-F/0-9 · ID 00–99 · 1/1024..1.1/1' },
+    x2ts_v1: { on: 'X2T-S (标准版 / 非 Z01 · CM0)：MENU → C.Fn 新增独立 KEY 项 → ON', tip: '补丁版 V9.1.2 · 掉电保存 · 16 分组 A-F/0-9 · ID 00–99 · 1/1024..1.1/1' },
+    x2tc: { on: 'X2T-C (Z02)：MENU → C.Fn 新增独立 KEY 项 → ON（原厂 LIGHT 背光完整保留）', tip: '补丁版 V9.1.2 · 掉电保存 · 16 分组 A-F/0-9 · ID 00–99 · 1/1024..1.1/1' },
+    ad100: { on: 'C.Fn 新增独立 KEY 项 → ON', tip: '补丁版 V9.1.2 · 改值即时生效，掉电保存 · 16 分组 A-F/0-9 · ID 00–99 · 1/1024..1.1/1' },
+    ad200: { on: 'C.Fn 新增独立 KEY 项 → ON（原厂功能 100% 保留）', tip: '补丁版 V9.1 · 改值即时生效 · 16 分组 A-F/0-9 · ID 00–99 · 1/1024..1.1/1' },
+    ad200proii_mask: { on: '菜单新增独立 KEY 项 → ON（原厂蒙版 MASK 完整保留）', tip: '补丁版 V9.1.2 · 16 分组 A-F/0-9 · ID 00–99 · 1/1024..1.1/1' },
+    ad300: { on: 'C.Fn 新增独立 KEY 项 → ON（原厂功能 100% 保留）', tip: '补丁版 V9.1 · 改值即时生效 · 16 分组 A-F/0-9 · ID 00–99 · 1/1024..1.1/1' },
+    v1c: { on: 'C.Fn 新增独立 KEY 项 → ON（原厂 LIGHT 完整保留）', tip: '补丁版 V9.1.2 · 无线标识 TX/RX · C.Fn 屏蔽光控 · 正常/RX 双模式 1/1024..1.1/1 · 16 分组' },
+    v1s: { on: 'C.Fn 新增独立 KEY 项 → ON（原厂 LIGHT 完整保留）', tip: '补丁版 V9.1.2 · 无线标识 TX/RX · C.Fn 屏蔽光控 · 正常/RX 双模式 1/1024..1.1/1 · 16 分组' },
+    v860iiic: { on: 'C.Fn 新增独立 KEY 项 → ON（原厂 LIGHT 完整保留）', tip: '补丁版 V9.1.2 · 无线标识 TX/RX · C.Fn 屏蔽光控 · 正常/RX 双模式 1/1024..1.1/1 · 16 分组' },
+    v860iiis: { on: 'C.Fn 新增独立 KEY 项 → ON（原厂 LIGHT 完整保留）', tip: '补丁版 V9.1.2 · 无线标识 TX/RX · C.Fn 屏蔽光控 · 正常/RX 双模式 1/1024..1.1/1 · 16 分组' }
   };
-  var USAGE_DEFAULT = { on: '在设备菜单中找到「密钥 / 同步字」开关 → ON', tip: '菜单项名称以该设备实际固件为准' };
+  var USAGE_DEFAULT = { on: '在设备 C.Fn 菜单中将独立新增的 KEY 开关设为 ON（KEY 框内可独立切换抗重放 12B SPECK）', tip: '原厂菜单项 100% 保留；支持 16 分组 A-F/0-9、ID 00–99、1/1024..1.1/1 与 3 层 SPECK-64/128 抗重放' };
+
+  function getDeviceUsage(devOrId) {
+    var dev = (devOrId && typeof devOrId === 'object') ? devOrId : deviceById(devOrId);
+    var id = String((dev && dev.id) || devOrId || '').toLowerCase();
+    var u = dev && dev.usage;
+    if (u && typeof u === 'object') {
+      var onText = u.toggle || u.on || '';
+      var tipParts = [];
+      if (u.tip) tipParts.push(u.tip);
+      else {
+        if (u.indicator) tipParts.push('状态提示：' + u.indicator);
+        if (u.persistence) tipParts.push('掉电保存：' + u.persistence);
+        if (u.side_effect) tipParts.push(u.side_effect);
+      }
+      if (onText) return { on: onText, tip: tipParts.join(' · '), raw: u };
+    } else if (typeof u === 'string' && u.trim()) {
+      return { on: u.trim(), tip: '', raw: null };
+    }
+    var fb = USAGE_SWITCH[id] || USAGE_DEFAULT;
+    return { on: fb.on, tip: fb.tip || '', raw: null };
+  }
+
+  function normalizeDeviceOptions(dev) {
+    if (!dev || !dev.options) return [];
+    if (Array.isArray(dev.options)) {
+      return dev.options.filter(function (o) { return o && typeof o === 'object'; });
+    }
+    if (typeof dev.options === 'object') {
+      return Object.keys(dev.options).map(function (k) {
+        var v = dev.options[k];
+        if (v && typeof v === 'object') return Object.assign({ id: k }, v);
+        return { id: k, label: k, type: typeof v === 'boolean' ? 'bool' : 'text', default: v };
+      });
+    }
+    return [];
+  }
+
+  function deviceSeriesMatch(dev, filter) {
+    if (!filter || filter === 'all') return true;
+    var fw = dev.firmware || {};
+    if (filter === 'ready') return !!(fw.present && fw.matches);
+    var hay = (String(dev.id || '') + ' ' + String(dev.model || '') + ' ' + String(dev.name || '')).toLowerCase();
+    if (filter === 'x3') return /\bx3/.test(hay) || hay.indexOf('x3-') >= 0 || hay.indexOf('x3 ') >= 0;
+    if (filter === 'x2t') return /\bx2t|\bx1t/.test(hay);
+    if (filter === 'xpro') return /\bxpro|\bx-pro/.test(hay);
+    if (filter === 'ad') return /\bad\d|\bqt|\bsk|\bdp|\bms\d/.test(hay);
+    if (filter === 'v1') return /\bv1($|[^0-9])|\bv1[csnfop]|\bv100/.test(hay);
+    if (filter === 'v860') return /v860|v850/.test(hay);
+    if (filter === 'tt') return /\btt\d|\bv350|\bv480|\bit\d|\blux/.test(hay);
+    return true;
+  }
+
+  function matchesDeviceFilter(dev) {
+    if (!deviceSeriesMatch(dev, state.deviceFilter)) return false;
+    var q = String(state.deviceQuery || '').trim().toLowerCase();
+    if (!q) return true;
+    var hay = [dev.id, dev.model, dev.name, dev.firmware_version, dev.notes, dev.kind === 'trigger' ? '引闪器 trigger' : '闪光灯 flash']
+      .join(' ').toLowerCase();
+    return q.split(/\s+/).every(function (tok) { return hay.indexOf(tok) >= 0; });
+  }
 
   function deviceInGroup(dev, groupKey) {
     return groupKey === 'trigger' ? dev.kind === 'trigger' : dev.kind !== 'trigger';
@@ -239,12 +341,18 @@
   function deviceCardHtml(dev) {
     var fw = dev.firmware || {};
     var selected = state.selected.has(dev.id);
-    var needUpload = !fw.present || !fw.matches;
+    var isReady = !!(fw.present && fw.matches);
+    var isFetchable = !isReady && !!fw.fetchable;
+    var needUpload = !isReady && !isFetchable;
+    var isFetchingOne = !!state.fetchingDeviceIds[dev.id] || (state.fetchingFirmware && isFetchable);
     var kindClass = dev.kind === 'trigger' ? 'kind-trigger' : 'kind-flash';
     var icoClass = dev.kind === 'trigger' ? 'ico-trigger' : 'ico-flash';
     var ico = dev.kind === 'trigger' ? ICON.trigger : ICON.flash;
+    var devOpts = normalizeDeviceOptions(dev);
+    var pVer = patchedFwVersion(dev);
+    var spLit = isSpeedliteDev(dev);
     return '' +
-      '<article class="device-card' + (selected ? ' is-selected' : '') + (needUpload ? ' needs-firmware' : '') + '"' +
+      '<article class="device-card' + (selected ? ' is-selected' : '') + (needUpload ? ' needs-firmware' : '') + (isFetchable ? ' is-fetchable' : '') + '"' +
       ' data-testid="device-card" data-device-id="' + esc(dev.id) + '"' +
       ' role="checkbox" aria-checked="' + (selected ? 'true' : 'false') + '" tabindex="0">' +
         '<label class="device-check" title="选择此设备">' +
@@ -259,8 +367,18 @@
             '<div class="device-sub">' +
               '<span class="kind-tag ' + kindClass + '">' + deviceKindLabel(dev.kind) + '</span>' +
               (dev.firmware_version ? '<span class="device-ver mono">' + esc(dev.firmware_version) + '</span>' : '') +
+              '<span class="device-ver-patched mono" title="刷入补丁后的机内显示版本号">→ ' + esc(pVer) + '</span>' +
+              (devOpts.length ? '<span class="device-opt-tag" title="该设备支持 ' + devOpts.length + ' 项可选固件增强">+' + devOpts.length + ' 增强</span>' : '') +
             '</div>' +
           '</div>' +
+        '</div>' +
+        '<div class="device-cap-tags mono">' +
+          '<span class="device-cap-tag">16分组 A-F/0-9</span>' +
+          '<span class="device-cap-tag">ID锁 00–99</span>' +
+          '<span class="device-cap-tag">1/1024</span>' +
+          '<span class="device-cap-tag is-od">1.1/1</span>' +
+          '<span class="device-cap-tag is-ar" title="3 层 SPECK-64/128 抗重放 (12B 白化 · 640us · 频偏 · 独立开关)">抗重放 12B</span>' +
+          (spLit ? '<span class="device-cap-tag">TX/RX·屏蔽光控</span>' : '') +
         '</div>' +
         '<p class="device-notes" title="' + esc(dev.notes || dev.name) + '">' + esc(dev.notes || dev.name) + '</p>' +
         '<div class="device-foot">' +
@@ -271,10 +389,18 @@
           '<span class="sha" title="原厂固件 sha256">sha ' + esc(shortSha(fw.sha256 || dev.original_sha256, 10, 8)) + '</span>' +
           (dev.base ? '<span class="device-base">' + esc(dev.base) + '</span>' : '') +
         '</div>' +
-        (needUpload
-          ? '<button type="button" class="btn btn-ghost btn-xs device-upload" data-device-id="' + esc(dev.id) + '">' +
-            svg(ICON.upload) + '<span>上传原厂固件</span></button>'
-          : '') +
+        (isFetchable
+          ? '<div class="device-card-actions">' +
+              '<button type="button" class="btn btn-soft btn-amber btn-xs device-fetch-one" data-device-id="' + esc(dev.id) + '"' +
+                (isFetchingOne ? ' disabled' : '') + '>' +
+                svg(ICON.cloudDownload) + '<span>' + (isFetchingOne ? '拉取中…' : '立即拉取') + '</span></button>' +
+              '<button type="button" class="btn btn-ghost btn-xs device-upload" data-device-id="' + esc(dev.id) + '">' +
+                svg(ICON.upload) + '<span>手动上传</span></button>' +
+            '</div>'
+          : (needUpload
+            ? '<button type="button" class="btn btn-ghost btn-xs device-upload" data-device-id="' + esc(dev.id) + '">' +
+              svg(ICON.upload) + '<span>上传原厂固件</span></button>'
+            : '')) +
       '</article>';
   }
 
@@ -298,6 +424,13 @@
           if (box.checked) pulseCard(card);
         });
       }
+      var fetchBtn = card.querySelector('.device-fetch-one');
+      if (fetchBtn) {
+        fetchBtn.addEventListener('click', function (ev) {
+          ev.stopPropagation();
+          fetchSingleFirmware(id);
+        });
+      }
       var up = card.querySelector('.device-upload');
       if (up) {
         up.addEventListener('click', function (ev) {
@@ -307,13 +440,13 @@
       }
       // 拖拽上传（缺固件的卡片）
       card.addEventListener('dragover', function (ev) {
-        if (!card.classList.contains('needs-firmware')) return;
+        if (!card.classList.contains('needs-firmware') && !card.classList.contains('is-fetchable')) return;
         ev.preventDefault();
         card.classList.add('drop-target');
       });
       card.addEventListener('dragleave', function () { card.classList.remove('drop-target'); });
       card.addEventListener('drop', function (ev) {
-        if (!card.classList.contains('needs-firmware')) return;
+        if (!card.classList.contains('needs-firmware') && !card.classList.contains('is-fetchable')) return;
         ev.preventDefault();
         card.classList.remove('drop-target');
         var file = ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files[0];
@@ -331,12 +464,32 @@
       empty.innerHTML =
         '<span class="empty-icon">' + svg(ICON.device) + '</span>' +
         '<strong>未识别到设备</strong><p>请确认 <code>keypatch/devices/</code> 中有设备模块，然后刷新。</p>';
+      if (els.deviceFilterMeta) els.deviceFilterMeta.textContent = '';
+      updateSelectionUI();
+      return;
+    }
+    var visible = state.devices.filter(matchesDeviceFilter);
+    if (els.deviceFilterMeta) {
+      els.deviceFilterMeta.textContent = (visible.length === state.devices.length)
+        ? ('共 ' + state.devices.length + ' 台')
+        : ('匹配 ' + visible.length + ' / ' + state.devices.length + ' 台');
+    }
+    if (!visible.length) {
+      grid.innerHTML = '';
+      empty.classList.remove('hidden');
+      empty.innerHTML =
+        '<span class="empty-icon">' + svg(ICON.device) + '</span>' +
+        '<strong>没有匹配的设备</strong>' +
+        '<p>当前筛选条件未命中设备，可清空关键词或切回「全部」。</p>' +
+        '<button type="button" class="btn btn-soft btn-sm" id="btn-reset-device-filter">重置筛选</button>';
+      var rst = empty.querySelector('#btn-reset-device-filter');
+      if (rst) rst.addEventListener('click', resetDeviceFilter);
       updateSelectionUI();
       return;
     }
     empty.classList.add('hidden');
     grid.innerHTML = DEVICE_GROUPS.map(function (group) {
-      var list = state.devices.filter(function (dev) { return deviceInGroup(dev, group.key); });
+      var list = visible.filter(function (dev) { return deviceInGroup(dev, group.key); });
       if (!list.length) return '';
       return '' +
         '<section class="device-group" data-group="' + group.key + '" aria-label="' + group.label + '">' +
@@ -351,6 +504,19 @@
     }).join('');
     bindDeviceCards();
     updateSelectionUI();
+  }
+
+  function resetDeviceFilter() {
+    state.deviceFilter = 'all';
+    state.deviceQuery = '';
+    if (els.deviceSearch) els.deviceSearch.value = '';
+    if (els.deviceSearchClear) els.deviceSearchClear.classList.add('hidden');
+    if (els.deviceFilterChips) {
+      Array.prototype.forEach.call(els.deviceFilterChips.querySelectorAll('[data-filter]'), function (b) {
+        b.classList.toggle('is-active', b.getAttribute('data-filter') === 'all');
+      });
+    }
+    renderDevices();
   }
 
   function deviceById(id) {
@@ -386,8 +552,20 @@
       els.btnGenerate.disabled = !(n > 0 && state.key.valid) || state.generating;
     }
     if (els.generateHint) {
+      var autoFetchCnt = 0;
+      var manualMissingCnt = 0;
+      state.selected.forEach(function (id) {
+        var d = deviceById(id);
+        var fw = (d && d.firmware) || {};
+        if (!fw.matches) {
+          if (fw.fetchable) autoFetchCnt += 1;
+          else manualMissingCnt += 1;
+        }
+      });
       if (!n) els.generateHint.textContent = '请先勾选需要定制的设备。';
       else if (!state.key.valid) els.generateHint.textContent = '请输入合法的 16 位密钥（4 位十六进制）。';
+      else if (autoFetchCnt > 0) els.generateHint.textContent = '将生成 ' + n + ' 个固件文件（含 ' + autoFetchCnt + ' 台自动从官网拉取原厂固件）。';
+      else if (manualMissingCnt > 0) els.generateHint.textContent = '将生成 ' + n + ' 个固件文件（提示：有 ' + manualMissingCnt + ' 台缺失固件需手动上传）。';
       else els.generateHint.textContent = '将生成 ' + n + ' 个固件文件，可直接下载或打包。';
     }
     if (els.keyTarget) {
@@ -395,8 +573,157 @@
       els.keyTarget.classList.toggle('is-ready', n > 0);
     }
     updateGroupPicks();
+    renderDeviceOptions();
     syncWizardGates();
     syncFlowToWizard();
+  }
+
+  /* ---------- 动态渲染已选设备的增强选项（DEVICE["options"]） ---------- */
+  function optionIdOf(opt) {
+    return String(opt.id || opt.key || opt.name || '');
+  }
+
+  function optionDefaultOf(opt) {
+    if (opt.default !== undefined) return opt.default;
+    if (opt.type === 'bool' || opt.type === 'boolean') return false;
+    if (Array.isArray(opt.choices) && opt.choices.length) {
+      var first = opt.choices[0];
+      return (first && typeof first === 'object') ? first.value : first;
+    }
+    return false;
+  }
+
+  function getDeviceOptionValue(devId, opt) {
+    var oid = optionIdOf(opt);
+    var map = state.deviceOptions[devId];
+    if (map && Object.prototype.hasOwnProperty.call(map, oid)) return map[oid];
+    return optionDefaultOf(opt);
+  }
+
+  function setDeviceOptionValue(devId, optId, val) {
+    if (!state.deviceOptions[devId]) state.deviceOptions[devId] = {};
+    state.deviceOptions[devId][optId] = val;
+    updateOptionSummary();
+  }
+
+  function collectNonDefaultOptions() {
+    var out = {};
+    var count = 0;
+    Array.from(state.selected).forEach(function (devId) {
+      var dev = deviceById(devId);
+      var opts = normalizeDeviceOptions(dev);
+      if (!opts.length) return;
+      var changed = {};
+      var hasDiff = false;
+      opts.forEach(function (opt) {
+        var oid = optionIdOf(opt);
+        if (!oid) return;
+        var defVal = optionDefaultOf(opt);
+        var curVal = getDeviceOptionValue(devId, opt);
+        if (curVal !== defVal) {
+          changed[oid] = curVal;
+          hasDiff = true;
+          count += 1;
+        }
+      });
+      if (hasDiff) out[devId] = changed;
+    });
+    return count > 0 ? out : null;
+  }
+
+  function riskBadgeHtml(risk) {
+    var r = String(risk || '').toLowerCase();
+    if (!r || r === 'none') return '';
+    if (r === 'low' || r === 'safe') return '<span class="tag tag-green">低风险</span>';
+    if (r === 'high' || r === 'danger') return '<span class="tag tag-bad">高风险</span>';
+    if (r === 'experimental' || r === 'beta') return '<span class="tag tag-amber">实验性</span>';
+    return '<span class="tag tag-amber">' + esc(risk) + '</span>';
+  }
+
+  function formatOptDefault(opt) {
+    var d = optionDefaultOf(opt);
+    if (typeof d === 'boolean') return d ? '开' : '关';
+    return String(d);
+  }
+
+  function renderDeviceOptions() {
+    var root = els.deviceOptionsRoot;
+    if (!root) return;
+    var groups = [];
+    Array.from(state.selected).forEach(function (devId) {
+      var dev = deviceById(devId);
+      var opts = normalizeDeviceOptions(dev);
+      if (dev && opts.length) groups.push({ dev: dev, opts: opts });
+    });
+    if (!groups.length) {
+      root.classList.add('hidden');
+      root.innerHTML = '';
+      updateOptionSummary();
+      return;
+    }
+    root.classList.remove('hidden');
+    root.innerHTML =
+      '<div class="dev-options-head">' +
+        '<span class="dev-options-title">设备增强选项</span>' +
+        '<span class="dev-options-hint">默认与原厂一致</span>' +
+      '</div>' +
+      groups.map(function (g) {
+        var rows = g.opts.map(function (opt) {
+          var oid = optionIdOf(opt);
+          var label = opt.label || opt.title || opt.name || oid;
+          var desc = opt.description || opt.desc || opt.help || '';
+          var defVal = optionDefaultOf(opt);
+          var curVal = getDeviceOptionValue(g.dev.id, opt);
+          var isChoice = Array.isArray(opt.choices) && opt.choices.length > 0;
+          var isBool = !isChoice && (opt.type === 'bool' || opt.type === 'boolean' || typeof defVal === 'boolean');
+          var controlHtml = '';
+          if (isBool) {
+            controlHtml =
+              '<input type="checkbox" class="dev-opt-input" data-opt-dev="' + esc(g.dev.id) + '" data-opt-id="' + esc(oid) + '"' +
+                (curVal ? ' checked' : '') + '>' +
+              '<span class="switch" aria-hidden="true"></span>';
+          } else if (isChoice) {
+            controlHtml =
+              '<select class="dev-opt-select" data-opt-dev="' + esc(g.dev.id) + '" data-opt-id="' + esc(oid) + '">' +
+                opt.choices.map(function (c) {
+                  var cv = (c && typeof c === 'object') ? c.value : c;
+                  var cl = (c && typeof c === 'object') ? (c.label || c.value) : c;
+                  return '<option value="' + esc(cv) + '"' + (String(curVal) === String(cv) ? ' selected' : '') + '>' + esc(cl) + '</option>';
+                }).join('') +
+              '</select>';
+          } else {
+            controlHtml =
+              '<input type="text" class="dev-opt-text mono" data-opt-dev="' + esc(g.dev.id) + '" data-opt-id="' + esc(oid) + '" value="' + esc(curVal) + '">';
+          }
+          return '' +
+            '<label class="switch-row dev-opt-row">' +
+              '<span class="switch-copy">' +
+                '<span class="switch-title">' + esc(label) + ' ' + riskBadgeHtml(opt.risk) +
+                  ' <span class="dev-opt-def">默认:' + esc(formatOptDefault(opt)) + '</span></span>' +
+                (desc ? '<span class="switch-desc">' + esc(desc) + '</span>' : '') +
+              '</span>' +
+              controlHtml +
+            '</label>';
+        }).join('');
+        return '' +
+          '<div class="dev-options-card">' +
+            '<div class="dev-options-card-head">' +
+              '<strong>' + esc(g.dev.model || g.dev.name) + '</strong>' +
+              '<span class="mono">' + esc(g.dev.firmware_version || g.dev.id) + '</span>' +
+            '</div>' +
+            '<div class="switch-list">' + rows + '</div>' +
+          '</div>';
+      }).join('');
+
+    Array.prototype.forEach.call(root.querySelectorAll('[data-opt-dev]'), function (inp) {
+      inp.addEventListener('change', function () {
+        var did = inp.getAttribute('data-opt-dev');
+        var oid = inp.getAttribute('data-opt-id');
+        var val = inp.type === 'checkbox' ? !!inp.checked : inp.value;
+        setDeviceOptionValue(did, oid, val);
+      });
+    });
+    updateOptionSummary();
   }
 
   /* 设备分组头的「已选 x / y」计数 */
@@ -431,14 +758,14 @@
     setFlowStep(els.stepDevices, n > 0, n === 0);
     setFlowStep(els.stepKey, keyOk, n > 0 && !keyOk);
     setFlowStep(els.stepBuild, built, ready && !built);
-    if (els.stepDevicesNote) els.stepDevicesNote.textContent = n ? ('已选 ' + n + ' 台') : '勾选灯 / 引闪器';
+    if (els.stepDevicesNote) els.stepDevicesNote.textContent = n ? ('已选 ' + n + ' 台') : '待勾选';
     if (els.stepKeyNote) {
       els.stepKeyNote.textContent = keyOk
         ? ('0x' + String(state.key.hex || '').replace(/^0x/i, '').toUpperCase())
-        : '4 位十六进制';
+        : '4 位 HEX';
     }
     if (els.stepBuildNote) {
-      els.stepBuildNote.textContent = built ? '已生成，可下载' : (ready ? '可以生成了' : '下载并刷写');
+      els.stepBuildNote.textContent = built ? '可下载' : (ready ? '就绪' : '待生成');
     }
   }
 
@@ -780,6 +1107,127 @@
     reader.readAsArrayBuffer(file);
   }
 
+  /* --------------------------------------------------------- 自动拉取官网固件 */
+  function updateFwSyncStatus(overrideText, kind) {
+    var statusEl = els.fwSyncStatus;
+    var btn = els.btnAutoFetch;
+    var lbl = els.btnAutoFetchLabel;
+    var total = state.devices.length;
+    var ready = 0;
+    var fetchableMissing = 0;
+    state.devices.forEach(function (d) {
+      var fw = d.firmware || {};
+      if (fw.present && fw.matches) ready += 1;
+      else if (fw.fetchable) fetchableMissing += 1;
+    });
+    if (btn) btn.disabled = !!state.fetchingFirmware;
+    if (lbl) {
+      lbl.textContent = state.fetchingFirmware
+        ? '正在拉取…'
+        : (fetchableMissing > 0 ? ('拉取官方固件 (' + fetchableMissing + ')') : '拉取官方固件');
+    }
+    if (!statusEl) return;
+    if (!total && !overrideText) {
+      statusEl.classList.add('hidden');
+      return;
+    }
+    statusEl.classList.remove('hidden', 'is-ok', 'is-warn', 'is-busy');
+    if (overrideText) {
+      statusEl.textContent = overrideText;
+      statusEl.classList.add(kind === 'ok' ? 'is-ok' : (kind === 'busy' ? 'is-busy' : 'is-warn'));
+      return;
+    }
+    if (ready === total && total > 0) {
+      statusEl.textContent = '已就绪 ' + ready + '/' + total;
+      statusEl.classList.add('is-ok');
+    } else if (fetchableMissing > 0) {
+      statusEl.textContent = '已就绪 ' + ready + '/' + total + ' · 可自动拉取 ' + fetchableMissing;
+      statusEl.classList.add('is-warn');
+    } else {
+      statusEl.textContent = '已就绪 ' + ready + '/' + total;
+      statusEl.classList.add('is-warn');
+    }
+  }
+
+  function fetchSingleFirmware(deviceId) {
+    if (!deviceId || state.fetchingDeviceIds[deviceId] || state.fetchingFirmware) return;
+    state.fetchingDeviceIds[deviceId] = true;
+    renderDevices();
+    updateFwSyncStatus('正在从神牛官网拉取 ' + deviceId + '...', 'busy');
+    apiPost('/api/firmware/fetch', { devices: [deviceId], force: false }).then(function (res) {
+      delete state.fetchingDeviceIds[deviceId];
+      var okCnt = Number(res.downloaded || 0) + Number(res.already_ready || 0);
+      var failCnt = Number(res.failed || 0);
+      return loadDevices().then(function () {
+        if (failCnt > 0) {
+          toast('warning', '固件拉取未完全成功', deviceId + ' 拉取失败，可尝试手动上传 .bin。');
+        } else {
+          toast('success', '官方固件已就绪', deviceId + (okCnt ? ' 已校验 SHA-256 并写入本地。' : ' 已完成同步。'));
+        }
+      });
+    }).catch(function (err) {
+      delete state.fetchingDeviceIds[deviceId];
+      renderDevices();
+      updateFwSyncStatus();
+      toast('error', '拉取官方固件失败', err.message || '请稍后重试或手动上传 .bin');
+    });
+  }
+
+  function autoFetchFirmware() {
+    if (state.fetchingFirmware) return;
+    var missingCount = 0;
+    var fetchableMissing = 0;
+    state.devices.forEach(function (d) {
+      var fw = d.firmware || {};
+      if (!fw.present || !fw.matches) {
+        missingCount += 1;
+        if (fw.fetchable) fetchableMissing += 1;
+      }
+    });
+    if (missingCount === 0) {
+      state.fetchingFirmware = true;
+      updateFwSyncStatus('正在核对固件状态...', 'busy');
+      apiGet('/api/firmware/status').then(function (st) {
+        state.fetchingFirmware = false;
+        state.fwStatus = st;
+        var total = st.total != null ? st.total : state.devices.length;
+        var ready = st.ready != null ? st.ready : total;
+        updateFwSyncStatus('已就绪 ' + ready + '/' + total, ready === total ? 'ok' : 'warn');
+        toast('success', '固件已全部就绪', '已就绪 ' + ready + '/' + total + ' 台设备原厂固件。');
+      }).catch(function () {
+        state.fetchingFirmware = false;
+        updateFwSyncStatus();
+        toast('info', '固件状态同步完成', '当前 ' + state.devices.length + ' 台设备原厂固件均已就绪。');
+      });
+      return;
+    }
+
+    state.fetchingFirmware = true;
+    updateFwSyncStatus('正在从神牛官网拉取...', 'busy');
+    renderDevices();
+    apiPost('/api/firmware/fetch', { devices: 'missing', force: false }).then(function (res) {
+      state.fetchingFirmware = false;
+      var downloaded = Number(res.downloaded || 0);
+      var ready = res.ready != null ? res.ready : state.devices.length;
+      var total = res.total != null ? res.total : state.devices.length;
+      var failed = Number(res.failed || 0);
+      return loadDevices().then(function () {
+        updateFwSyncStatus('已就绪 ' + ready + '/' + total, failed === 0 && ready === total ? 'ok' : 'warn');
+        if (failed > 0) {
+          toast('warning', '部分官方固件拉取失败', '本次下载 ' + downloaded + ' 台，失败 ' + failed + ' 台。');
+        } else {
+          toast('success', '官方固件拉取完成', '新增下载 ' + downloaded + ' 台，当前就绪 ' + ready + '/' + total + '。');
+        }
+      });
+    }).catch(function (err) {
+      state.fetchingFirmware = false;
+      renderDevices();
+      updateFwSyncStatus();
+      var hint = fetchableMissing > 0 ? (err.message || '拉取失败') : '后端暂不支持自动拉取或暂无可拉取镜像';
+      toast('error', '拉取官方固件失败', hint);
+    });
+  }
+
   /* ------------------------------------------------------------- 生成 */
   function setGenerating(on) {
     state.generating = on;
@@ -792,7 +1240,7 @@
     syncWizardGates();
   }
 
-  function renderProgress() {
+  function renderProgress(hasAutoFetch) {
     if (!els.panelResult) return;
     els.panelResult.classList.remove('hidden');
     if (els.resultPill) els.resultPill.textContent = '生成中';
@@ -802,11 +1250,13 @@
         '<div class="progress-card">' +
           '<div class="progress-head">' +
             '<span class="spinner-lg spinning" aria-hidden="true"></span>' +
-            '<div><h3>正在生成固件…</h3><p class="progress-note">补丁、打包与离线验证在服务端完成，请稍候。</p></div>' +
+            '<div><h3>正在生成固件…</h3><p class="progress-note">' +
+              (hasAutoFetch ? '含缺失原厂固件自动从神牛官网拉取、SHA-256 校验、补丁与打包，请稍候。' : '补丁、打包与离线验证在服务端完成，请稍候。') +
+            '</p></div>' +
           '</div>' +
           '<ul class="progress-steps" id="progress-steps">' +
             '<li class="progress-step is-done" data-step="0"><span class="step-dot"></span>校验密钥</li>' +
-            '<li class="progress-step" data-step="1"><span class="step-dot"></span>读取原厂固件</li>' +
+            '<li class="progress-step" data-step="1"><span class="step-dot"></span>' + (hasAutoFetch ? '拉取并校验原厂固件' : '读取原厂固件') + '</li>' +
             '<li class="progress-step" data-step="2"><span class="step-dot"></span>原位打补丁</li>' +
             '<li class="progress-step" data-step="3"><span class="step-dot"></span>验证并导出</li>' +
           '</ul>' +
@@ -826,22 +1276,36 @@
     if (state.generating) return;
     if (!state.selected.size) { toast('warning', '还没有选择设备', '请至少勾选一台设备。'); return; }
     if (!state.key.valid) { toast('warning', '密钥不合法', '请输入合法的 4 位十六进制密钥。'); return; }
+    var hasAutoFetch = Array.from(state.selected).some(function (id) {
+      var d = deviceById(id);
+      var fw = (d && d.firmware) || {};
+      return !fw.matches && !!fw.fetchable;
+    });
     setGenerating(true);
-    renderProgress();
+    renderProgress(hasAutoFetch);
     gotoStep(3, { silent: true });
     var body = {
       key: state.key.hex,
       devices: Array.from(state.selected),
       verify: els.optVerify ? els.optVerify.checked : true,
-      container: els.optContainer ? els.optContainer.checked : false
+      container: els.optContainer ? els.optContainer.checked : false,
+      auto_fetch: true
     };
+    var activeOpts = collectNonDefaultOptions();
+    if (activeOpts) body.options = activeOpts;
     apiPost('/api/generate', body).then(function (data) {
       if (state._progressTimer) clearInterval(state._progressTimer);
+      var fetchedList = (data && data.fetched) || (data && data.build && data.build.fetched) || [];
       state.build = data.build;
+      if (fetchedList.length && state.build) state.build.fetched = fetchedList;
       renderBuild(data.build);
       loadHistory();
+      if (fetchedList.length) loadDevices().catch(function () {});
       gotoStep(3);
-      toast('success', '固件生成完成', data.build.files.length + ' 个文件，向下查看下载与刷写步骤。');
+      var msg = fetchedList.length
+        ? ('自动拉取 ' + fetchedList.length + ' 台官网原厂固件并生成 ' + data.build.files.length + ' 个文件。')
+        : (data.build.files.length + ' 个文件，向下查看下载与刷写步骤。');
+      toast('success', '固件生成完成', msg);
     }).catch(function (err) {
       if (state._progressTimer) clearInterval(state._progressTimer);
       renderGenerateError(err);
@@ -894,7 +1358,7 @@
     var dev = deviceById(file.device);
     var name = (dev && (dev.model || dev.name)) || file.name || file.device;
     var isTrigger = !!(dev && dev.kind === 'trigger');
-    var usage = USAGE_SWITCH[String(file.device || '').toLowerCase()] || USAGE_DEFAULT;
+    var usage = getDeviceUsage(dev || file.device);
     return '' +
       '<div class="usage-device">' +
         '<div class="usage-device-head">' +
@@ -919,35 +1383,20 @@
     return '' +
       '<section class="usage-guide" aria-labelledby="usage-title">' +
         '<header class="usage-head">' +
-          '<span class="usage-icon" aria-hidden="true">' + svg(ICON.book) + '</span>' +
+          '<span class="usage-icon" aria-hidden="true">' + ico('book', 16) + '</span>' +
           '<div class="usage-heading">' +
-            '<h3 id="usage-title">刷入后怎么用</h3>' +
-            '<p>本次生成的 ' + files.length + ' 台设备刷入后，按下面步骤开启密钥模式并验证。</p>' +
+            '<h3 id="usage-title">实机开关对照</h3>' +
+            '<div class="usage-flow-pills mono">' +
+              '<span>01 G3 刷入 .bin</span>' +
+              '<span>02 开启密钥开关</span>' +
+              '<span>03 同 CH 实拍</span>' +
+              '<span>04 原厂可回滚</span>' +
+            '</div>' +
           '</div>' +
         '</header>' +
-        '<ol class="usage-steps">' +
-          '<li><span class="usage-no" aria-hidden="true">1</span><div>' +
-            '<b>用官方 G3 升级软件刷入</b>' +
-            '<p>先保留同版本原厂固件用于回滚；刷完确认设备能正常开机、版本号正确。</p></div></li>' +
-          '<li><span class="usage-no" aria-hidden="true">2</span><div>' +
-            '<b>逐台开启密钥模式</b>' +
-            '<p>按下方对照表开启（C.Fn 项 / ID=99 / 长按按键）—— 灯与引闪器必须使用同一把密钥。</p></div></li>' +
-          '<li><span class="usage-no" aria-hidden="true">3</span><div>' +
-            '<b>对齐频道并实拍验证</b>' +
-            '<p>引闪器与灯设为同一 CH，按快门确认闪光；未刷写的原厂灯不应被这把密钥引闪。</p></div></li>' +
-          '<li><span class="usage-no" aria-hidden="true">4</span><div>' +
-            '<b>不同步时的排查顺序</b>' +
-            '<p>核对开关页数与值 → X3-S / X3 Pro 的开关是 RAM 版，重启后需重新长按 → 若 C.Fn 被「设置同步」覆盖，重新设为 ON。</p></div></li>' +
-          '<li><span class="usage-no" aria-hidden="true">5</span><div>' +
-            '<b>回滚到原厂</b>' +
-            '<p>刷回原厂固件，并把掉电保存的 C.Fn 开关改回原值，即可恢复普通模式。</p></div></li>' +
-        '</ol>' +
         '<div class="usage-switch">' +
-          '<span class="usage-label">各设备密钥开关 · 刷入后开启</span>' +
           '<div class="usage-devices">' + files.map(usageDeviceCard).join('') + '</div>' +
         '</div>' +
-        '<p class="usage-note">' + svg(ICON.alert, 'usage-note-icon') +
-          '<span>本教程由设备模块的补丁语义自动生成；固件版本不同时菜单项位置可能略有差异，以设备实际菜单为准。</span></p>' +
       '</section>';
   }
 
@@ -1073,13 +1522,23 @@
     els.resultRoot.innerHTML =
       '<div class="build-head">' +
         '<div class="build-head-main">' +
-          '<div class="build-title-row"><h3>生成完成</h3><span class="pill mono">' + esc(build.id) + '</span></div>' +
+          '<div class="build-title-row"><h3>生成完成</h3><span class="pill mono">' + esc(build.id) + '</span>' +
+            (build.fetched && build.fetched.length ? ('<span class="badge badge-green">' + ico('cloudDownload', 12) + '<span>自动拉取 ' + esc(build.fetched.length) + ' 台原厂固件</span></span>') : '') +
+          '</div>' +
           '<p class="build-meta">密钥 <b class="mono">' + esc(keyText) + '</b> · ' +
             esc(build.files.length) + ' 个文件 · <span class="build-time">' + esc(fmtDateTime(build.created)) + '</span></p>' +
+        '</div>' +
+        '<div class="build-head-tools">' +
+          '<button type="button" class="btn btn-soft btn-sm" id="btn-build-to-catalog">' + ico('shieldCheck', 14) + '<span>查看功能与影响</span></button>' +
         '</div>' +
       '</div>' +
       '<div class="file-list">' + filesHtml + '</div>' +
       renderUsageGuide(build);
+
+    var btnCatalog = els.resultRoot.querySelector('#btn-build-to-catalog');
+    if (btnCatalog) btnCatalog.addEventListener('click', function () {
+      setView('catalog');
+    });
 
     Array.prototype.forEach.call(els.resultRoot.querySelectorAll('.copy-btn'), function (btn) {
       btn.addEventListener('click', function () {
@@ -1250,6 +1709,7 @@
       renderKeyRules(state.keyRules);
       renderDevices();
       if (els.deviceCount) els.deviceCount.textContent = String(state.devices.length);
+      updateFwSyncStatus();
       setStatus('online', '服务已连接');
       setStatusMeta();
       state.loading = false;
@@ -1343,14 +1803,16 @@
     var next1 = document.querySelector('[data-wiz-next="1"]');
     if (next1) {
       next1.disabled = n === 0;
-      next1.textContent = n === 0 ? '请先选择设备' : ('下一步：设置密钥（已选 ' + n + ' 台）');
+      next1.innerHTML = n === 0
+        ? '<span>请先勾选设备</span>'
+        : ('<span>下一步：设置密钥（已选 ' + n + ' 台）</span>' + ico('arrowRight', 15));
     }
     var hint2 = $('wiz2-hint');
     if (hint2) {
-      if (state.generating) hint2.textContent = '正在生成，请稍候…';
-      else if (!keyOk) hint2.textContent = '填入合法的 4 位十六进制密钥后才能生成';
-      else if (n === 0) hint2.textContent = '还没有选择设备，请回到上一步勾选';
-      else hint2.textContent = '就绪：点击「生成并导出」开始打补丁';
+      if (state.generating) hint2.textContent = '正在生成…';
+      else if (!keyOk) hint2.textContent = '待输入合法 4 位十六进制密钥';
+      else if (n === 0) hint2.textContent = '待勾选设备';
+      else hint2.textContent = '就绪 · 点击「生成并导出」';
     }
   }
 
@@ -1396,16 +1858,53 @@
       toast('info', '已刷新', '重新检测服务连接与设备状态。');
     });
     if (els.btnSelectAll) els.btnSelectAll.addEventListener('click', function () {
-      state.devices.forEach(function (d) {
+      var list = state.devices.filter(matchesDeviceFilter);
+      list.forEach(function (d) {
         if (d.firmware && d.firmware.matches) state.selected.add(d.id);
       });
       renderDevices();
-      toast('info', '已全选', '仅勾选固件已就位的设备。');
+      toast('info', '已全选', '仅勾选当前视图中固件已就位的设备。');
     });
     if (els.btnClearSelect) els.btnClearSelect.addEventListener('click', function () {
       state.selected.clear();
       renderDevices();
     });
+    if (els.btnAutoFetch) els.btnAutoFetch.addEventListener('click', function () {
+      autoFetchFirmware();
+    });
+    if (els.deviceSearch) {
+      els.deviceSearch.addEventListener('input', function () {
+        state.deviceQuery = els.deviceSearch.value || '';
+        if (els.deviceSearchClear) els.deviceSearchClear.classList.toggle('hidden', !state.deviceQuery);
+        renderDevices();
+      });
+    }
+    if (els.deviceSearchClear) {
+      els.deviceSearchClear.addEventListener('click', function () {
+        state.deviceQuery = '';
+        if (els.deviceSearch) els.deviceSearch.value = '';
+        els.deviceSearchClear.classList.add('hidden');
+        renderDevices();
+      });
+    }
+    if (els.deviceFilterChips) {
+      els.deviceFilterChips.addEventListener('click', function (ev) {
+        var btn = ev.target && ev.target.closest ? ev.target.closest('[data-filter]') : null;
+        if (!btn) return;
+        state.deviceFilter = btn.getAttribute('data-filter') || 'all';
+        Array.prototype.forEach.call(els.deviceFilterChips.querySelectorAll('[data-filter]'), function (b) {
+          b.classList.toggle('is-active', b === btn);
+        });
+        renderDevices();
+      });
+    }
+    if (els.modeNav) {
+      els.modeNav.addEventListener('click', function (ev) {
+        var tab = ev.target && ev.target.closest ? ev.target.closest('[data-view]') : null;
+        if (!tab) return;
+        setView(tab.getAttribute('data-view'));
+      });
+    }
     if (els.keyInput) {
       els.keyInput.addEventListener('input', onKeyInput);
       els.keyInput.addEventListener('keydown', function (ev) {
@@ -1421,98 +1920,338 @@
       loadHistory();
       toast('info', '历史已刷新', '');
     });
+    var jumpHist = $('btn-jump-history');
+    if (jumpHist) jumpHist.addEventListener('click', function () {
+      var drawer = $('history-drawer');
+      if (drawer) drawer.open = true;
+    });
     document.addEventListener('keydown', function (ev) {
       if (ev.key === 'Escape') { closeModal(); return; }
       if (ev.key === 'Enter' && !isTypingTarget(document.activeElement) && !state.generating) {
-        if (state.selected.size > 0 && state.key.valid) { ev.preventDefault(); generate(); }
+        if (state.activeView === 'studio' && state.wizardStep === 2 && state.selected.size > 0 && state.key.valid) {
+          ev.preventDefault();
+          generate();
+        }
       }
     });
     updateOptionSummary();
   }
 
+  var catalogState = { query: '', filter: 'all', bound: false };
+
+  function fallbackFeatureSummary(dev) {
+    if (dev && dev.feature_summary && Array.isArray(dev.feature_summary.added_features)) {
+      return dev.feature_summary;
+    }
+    var usage = getDeviceUsage(dev) || {};
+    var side = (usage.side_effect || '').trim() || '无（采用独立新增菜单槽位，原厂全部功能 100% 保留）';
+    return {
+      added_features: [
+        { name: '独立 KEY 私有同步字 (KEY^ID)', effect: '防现场陌生引闪器误触，保留 CH+ID 双维度隔离，随时切回原厂。' },
+        { name: '三层抗重放 / 功率与分组增强 (V9.1.2)', effect: (dev && dev.notes) ? String(dev.notes) : '支持独立抗重放开关、16 分组与功率扩展。' }
+      ],
+      original_impact: side,
+      zero_impact: side.indexOf('无') === 0 || (side.indexOf('100% 保留') !== -1 && side.indexOf('禁用') === -1),
+      toggle: usage.toggle || '',
+      persistence: usage.persistence || ''
+    };
+  }
+
+  function bindCatalogControls() {
+    if (catalogState.bound) return;
+    catalogState.bound = true;
+    var searchEl = $('catalog-search');
+    var chipsEl = $('catalog-filter-chips');
+    var backBtn = $('btn-catalog-to-studio');
+    if (searchEl) {
+      searchEl.addEventListener('input', function () {
+        catalogState.query = (searchEl.value || '').trim().toLowerCase();
+        renderCatalog();
+      });
+    }
+    if (chipsEl) {
+      chipsEl.addEventListener('click', function (ev) {
+        var btn = ev.target.closest('[data-cfilter]');
+        if (!btn) return;
+        catalogState.filter = btn.getAttribute('data-cfilter') || 'all';
+        Array.prototype.forEach.call(chipsEl.querySelectorAll('[data-cfilter]'), function (el) {
+          el.classList.toggle('is-active', el === btn);
+        });
+        renderCatalog();
+      });
+    }
+    if (backBtn) {
+      backBtn.addEventListener('click', function () { setView('studio'); });
+    }
+  }
+
+  function renderCatalog() {
+    bindCatalogControls();
+    var root = $('catalog-root');
+    var statsEl = $('catalog-stats');
+    var countEl = $('catalog-count');
+    if (!root) return;
+
+    var all = state.devices || [];
+    var flashes = 0, triggers = 0, zeroCount = 0;
+    all.forEach(function (d) {
+      if (d.kind === 'flash') flashes += 1; else triggers += 1;
+      if (fallbackFeatureSummary(d).zero_impact) zeroCount += 1;
+    });
+    if (statsEl) {
+      statsEl.innerHTML =
+        '<div class="cat-stat"><span>全系支持</span><b>' + all.length + ' 款</b></div>' +
+        '<div class="cat-stat"><span>闪光灯</span><b>' + flashes + ' 款</b></div>' +
+        '<div class="cat-stat"><span>引闪器 / 接收器</span><b>' + triggers + ' 款</b></div>' +
+        '<div class="cat-stat is-ok"><span>原厂功能零占用</span><b>' + zeroCount + ' 款</b></div>';
+    }
+
+    var q = catalogState.query;
+    var f = catalogState.filter;
+    var list = all.filter(function (d) {
+      var fs = fallbackFeatureSummary(d);
+      if (f === 'flash' && d.kind !== 'flash') return false;
+      if (f === 'trigger' && d.kind === 'flash') return false;
+      if (f === 'zero' && !fs.zero_impact) return false;
+      if (f === 'caveat' && fs.zero_impact) return false;
+      if (!q) return true;
+      var hay = [
+        d.id, d.name, d.model, d.firmware_version, d.notes,
+        fs.original_impact, fs.toggle,
+        fs.added_features.map(function (x) { return x.name + ' ' + x.effect; }).join(' ')
+      ].join(' ').toLowerCase();
+      return hay.indexOf(q) !== -1;
+    });
+
+    if (countEl) countEl.textContent = list.length + ' / ' + all.length + ' 款';
+    if (!list.length) {
+      root.innerHTML = '<div class="empty">没有匹配当前筛选条件的设备。</div>';
+      return;
+    }
+
+    root.innerHTML = list.map(function (d) {
+      var fs = fallbackFeatureSummary(d);
+      var kindLabel = d.kind === 'flash' ? '闪光灯' : '引闪器 / 接收器';
+      var impactBadge = fs.zero_impact
+        ? '<span class="badge badge-green">原厂功能零占用</span>'
+        : '<span class="badge badge-amber">含硬件/功能说明</span>';
+      var featHtml = fs.added_features.map(function (item) {
+        return '<li><b>' + esc(item.name) + '</b><span>' + esc(item.effect) + '</span></li>';
+      }).join('');
+      return (
+        '<article class="cat-card">' +
+          '<header class="cat-card-head">' +
+            '<div class="cat-card-title">' +
+              '<h3>' + esc(d.name || d.id) + '</h3>' +
+              '<span class="pill mono">' + esc(d.id) + '</span>' +
+              '<span class="pill">' + esc(kindLabel) + '</span>' +
+              (d.firmware_version ? '<span class="pill mono">' + esc(d.firmware_version) + ' -> V9.1.2</span>' : '') +
+              impactBadge +
+            '</div>' +
+            '<button type="button" class="btn btn-soft btn-xs cat-pick-btn" data-pick-id="' + esc(d.id) + '">去定制此设备</button>' +
+          '</header>' +
+          '<div class="cat-card-grid">' +
+            '<div class="cat-col">' +
+              '<h4>新增功能与作用</h4>' +
+              '<ul class="cat-feat-list">' + featHtml + '</ul>' +
+            '</div>' +
+            '<div class="cat-col cat-col-impact">' +
+              '<h4>原始功能影响与机内开关</h4>' +
+              '<p class="cat-impact-text ' + (fs.zero_impact ? 'is-safe' : 'is-warn') + '">' + esc(fs.original_impact) + '</p>' +
+              (fs.toggle ? '<p class="cat-meta-line"><b>开关方式：</b>' + esc(fs.toggle) + '</p>' : '') +
+              (fs.persistence ? '<p class="cat-meta-line"><b>掉电记忆：</b>' + esc(fs.persistence) + '</p>' : '') +
+            '</div>' +
+          '</div>' +
+        '</article>'
+      );
+    }).join('');
+
+    Array.prototype.forEach.call(root.querySelectorAll('.cat-pick-btn'), function (btn) {
+      btn.addEventListener('click', function () {
+        var id = btn.getAttribute('data-pick-id');
+        if (id && deviceById(id)) {
+          state.selected.add(id);
+          renderDevices();
+          updateSelectionUI();
+        }
+        setView('studio');
+        gotoStep(1);
+        toast('success', '已选入定制清单', '已将 ' + id + ' 加入固件定制列表，可继续勾选或进入下一步。');
+      });
+    });
+  }
+
+  function setView(viewName) {
+    var next = (viewName === 'catalog') ? 'catalog' : 'studio';
+    state.activeView = next;
+    var views = { studio: $('view-studio'), catalog: $('view-catalog') };
+    Object.keys(views).forEach(function (k) {
+      if (views[k]) views[k].hidden = (k !== next);
+    });
+    if (els.modeNav) {
+      Array.prototype.forEach.call(els.modeNav.querySelectorAll('[data-view]'), function (tab) {
+        var on = tab.getAttribute('data-view') === next;
+        tab.classList.toggle('is-active', on);
+        tab.setAttribute('aria-selected', on ? 'true' : 'false');
+      });
+    }
+    if (next === 'catalog') {
+      renderCatalog();
+    }
+    try { window.scrollTo({ top: 0, behavior: 'smooth' }); } catch (e) { window.scrollTo(0, 0); }
+  }
+
+  function applyProfileToWizard(profile) {
+    if (!profile) return;
+    setView('studio');
+    if (Array.isArray(profile.devices) && profile.devices.length) {
+      state.selected.clear();
+      profile.devices.forEach(function (id) {
+        if (deviceById(id)) state.selected.add(id);
+      });
+      renderDevices();
+    }
+    var hex = normalizeKeyText(String(profile.key || '').replace(/^0x/i, ''));
+    if (hex.length === 4) {
+      gotoStep(2);
+      setKeyInputValue(hex);
+      validateKey();
+    } else {
+      gotoStep(1);
+    }
+    toast('success', '已应用方案「' + (profile.name || '未命名') + '」', '密钥 0x' + hex + '，已同步到固件定制向导。');
+  }
+
   function updateOptionSummary() {
     if (els.sumVerify) els.sumVerify.textContent = els.optVerify && els.optVerify.checked ? '开' : '关';
-    if (els.sumContainer) els.sumContainer.textContent = els.optContainer && els.optContainer.checked ? '开' : '关';
+    if (els.sumContainer) {
+      var nonDef = collectNonDefaultOptions();
+      var extraCount = 0;
+      if (nonDef) {
+        Object.keys(nonDef).forEach(function (did) { extraCount += Object.keys(nonDef[did]).length; });
+      }
+      els.sumContainer.textContent = (els.optContainer && els.optContainer.checked ? '开' : '关') +
+        (extraCount > 0 ? (' · 含 ' + extraCount + ' 项增强') : '');
+    }
   }
 
   /* ------------------------------------------------------------ 演示数据 */
   var MOCK_MODELS = [
     {
-      id: 'x3c', name: 'Godox X3-C', kind: 'trigger', model: 'X3-C', firmware_version: 'V1.38',
-      base: '0x08004800', notes: 'ID=99 密钥模式；KEY 帧 + ID99 双发；快捷面板 KEY/BCAST 磁贴',
+      id: 'x3c', name: 'Godox X3-C', kind: 'trigger', model: 'X3-C', firmware_version: 'V1.38', patched_fw_version: 'V9.1.2',
+      base: '0x08004800', notes: 'V9.1.2 · 快捷面板独立 KEY 磁贴 + 双发兼容 · 16 分组 A-F/0-9 · ID锁 00–99 (KEY^ID) · 1/1024..1.1/1',
       out_name: 'X3_C_v1.38_app_key{key:04X}.bin',
       original_sha256: '45fdd9522c432f4be60a470741d3e5c12a7ee629eb2b277aed5187639f85ef62',
       firmware: { present: true, size: 1021468, matches: true, path: 'devices/x3c/firmware/X3_C_v1.38_app.bin' }
     },
     {
-      id: 'x3pros', name: 'Godox X3 Pro (S)', kind: 'trigger', model: 'X3 Pro S', firmware_version: 'V1.11',
-      base: '0x08020000', notes: 'ID=99 密钥模式：KEY 帧 + ID99(0x01F4) 帧双发；ID 0..98 原厂单发（同步字 10 B 改写 + TX4/TX2 入口注入）',
+      id: 'x3pros', name: 'Godox X3 Pro (S)', kind: 'trigger', model: 'X3 Pro S', firmware_version: 'V1.11', patched_fw_version: 'V9.1.2',
+      base: '0x08020000', notes: 'V9.1.2 · 独立菜单 KEY 开关 + 双发兼容 · 16 分组 A-F/0-9 · ID锁 00–99 · 1/1024..1.1/1',
       out_name: 'X3pro_S_v1.11_app_key{key:04X}.bin',
       original_sha256: '4b3465cab7975749dd3d109aa1b6f60ee065402869aa88d7b007325def90e103',
       firmware: { present: true, size: 1931868, matches: true, path: 'devices/x3pros/firmware/X3pro_S_v1.11_app.bin' }
     },
     {
-      id: 'x3s', name: 'Godox X3-S', kind: 'trigger', model: 'X3-S', firmware_version: 'V1.25',
-      base: '0x08004800', notes: '机内开关（长按拨轮/M/C ≈1.5s）+ 双发：密钥模式先发 KEY 帧再发当前 ID 普通帧',
+      id: 'x3s', name: 'Godox X3-S', kind: 'trigger', model: 'X3-S', firmware_version: 'V1.25', patched_fw_version: 'V9.1.2',
+      base: '0x08004800', notes: 'V9.1.2 · 独立 KEY 磁贴 / 长按拨轮 + 双发兼容 · 16 分组 A-F/0-9 · ID锁 00–99 · 1/1024..1.1/1',
       out_name: 'X3_S_v1.25_app_key{key:04X}.bin',
       original_sha256: '3cd40ef3f91369d3147c538cf6745f9308d82e14ad94c9bad9c8f129e0753e4d',
       firmware: { present: true, size: 1012268, matches: true, path: 'devices/x3s/firmware/X3_S_v1.25_app.bin' }
     },
     {
-      id: 'x2ts', name: 'Godox X2T-S', kind: 'trigger', model: 'X2T-S', firmware_version: 'V1.4',
-      base: '0x08003000', notes: 'C.Fn 第 3 项 BEEP 密钥开关(C.Fn[2]=0x200203E2)：ON(1) -> SYNC=私有 KEY；OFF(0) -> 原厂 50024/(ID+1)。52 B 整函数改写(保留原厂 delay+SCAL 尾部) + C.Fn 加/减即时生效 hook（未用中断向量槽注入）',
+      id: 'x2ts', name: 'Godox X2T-S (Z01 / CM4)', kind: 'trigger', model: 'X2T-S Z01', firmware_version: 'V1.4', patched_fw_version: 'V9.1.2',
+      base: '0x08003000', notes: 'V9.1.2 · X2T-S Z01 (CM4) · C.Fn 新增独立 KEY 项（原厂 BEEP 100% 保留）· 16 分组 A-F/0-9 · ID锁 00–99 · 1/1024..1.1/1',
       out_name: 'X2T-S_V1.4_key{key:04X}.bin',
       original_sha256: '478476447ff8d55496180facf578662dcbf9a1af0cf21f79df048b7df0a76efc',
       firmware: { present: true, size: 58628, matches: true, path: 'devices/x2ts/firmware/X2T-S_V1.4.bin' }
     },
     {
-      id: 'x2tc', name: 'Godox X2T-C', kind: 'trigger', model: 'X2T-C', firmware_version: 'V1.01',
-      base: '0x08005000', notes: 'C.Fn 菜单 LIGHT 密钥开关（ON=密钥模式 / 12sec·OFF 原厂公式）；56 B 整函数改写 + 背光读者屏蔽 + 保存前重设同步字 hook；原厂文件即 G3 容器（输出保持容器）',
+      id: 'x2ts_v1', name: 'Godox X2T-S (标准版 / 非 Z01 · CM0)', kind: 'trigger', model: 'X2T-S', firmware_version: 'V1.4', patched_fw_version: 'V9.1.2',
+      base: '0x08003000', notes: 'V9.1.2 · X2T-S 标准版 (非 Z01 · CM0) · C.Fn 独立 KEY 项 · 16 分组 A-F/0-9 · ID锁 00–99 · 1/1024..1.1/1',
+      out_name: 'X2T-S_V1.4_noZ01_key{key:04X}.bin',
+      original_sha256: '5ef99293fb2182bd2b686e49b767b96384935efbd7a5a0323eae293d85f35c98',
+      firmware: { present: true, size: 62576, matches: true, path: 'devices/x2ts_v1/firmware/X2T-S_V1.4.bin' }
+    },
+    {
+      id: 'x2tc', name: 'Godox X2T-C (Z02)', kind: 'trigger', model: 'X2T-C Z02', firmware_version: 'V1.01', patched_fw_version: 'V9.1.2',
+      base: '0x08005000', notes: 'V9.1.2 · X2T-C Z02 · C.Fn 新增独立 KEY 项（原厂 LIGHT 背光 100% 保留）· 16 分组 A-F/0-9 · ID锁 00–99 · 1/1024..1.1/1',
       out_name: 'X2TC_Z02_V1.01_key{key:04X}.bin',
       original_sha256: 'd185e4101ad61422f2ac2bc9ee7ade1e6c245c6002361dfd50ed5f9e7b90210b',
       firmware: { present: true, size: 79748, matches: true, path: 'devices/x2tc/firmware/X2TC_Z02_V1.01.bin' }
     },
     {
-      id: 'ad100', name: 'Godox AD100 Pro', kind: 'flash', model: 'AD100 Pro', firmware_version: 'V1.2',
-      base: '0x08003000', notes: 'C.Fn 第 7 项 KEY 开关；ID 菜单恢复原厂含义',
+      id: 'ad100', name: 'Godox AD100 Pro', kind: 'flash', model: 'AD100 Pro', firmware_version: 'V1.2', patched_fw_version: 'V9.1.2',
+      base: '0x08003000', notes: 'V9.1.2 · C.Fn 独立 KEY 开关 · 16 分组 A-F/0-9 · ID锁 00–99 · 1/1024..1/1..1.1/1',
       out_name: 'AD100pro_V1.2_key{key:04X}.bin',
       original_sha256: '3a3d3b917615bb20339f6c355ebe66d8d94e8199509c1e820007542c1ebf4e7c',
       firmware: { present: true, size: 50248, matches: true, path: 'devices/ad100pro/firmware/AD100pro_V1.2.bin' }
     },
     {
-      id: 'ad200', name: 'Godox AD200 Pro', kind: 'flash', model: 'AD200 Pro', firmware_version: 'V1.60',
-      base: '0x08003000', notes: 'C.Fn 第 8 项 F8 开关（原厂菜单项语义复用）；ID 菜单恢复原厂含义',
+      id: 'ad200', name: 'Godox AD200 Pro', kind: 'flash', model: 'AD200 Pro', firmware_version: 'V1.60', patched_fw_version: 'V9.1',
+      base: '0x08003000', notes: 'V9.1 · C.Fn 独立 KEY 开关 · 16 分组 A-F/0-9 · ID锁 00–99 · 1/1024..1/1..1.1/1',
       out_name: 'AD200pro_V1.60_key{key:04X}.bin',
       original_sha256: 'fc0f77f1eb1c9f9d6f1f96d15daa5722ae33a57fceffe1da02739530dd798bd0',
       firmware: { present: true, size: 46380, matches: true, path: 'devices/ad200pro/firmware/AD200pro_V1.60.bin' }
     },
     {
-      id: 'v1c', name: 'Godox V1C', kind: 'flash', model: 'V1C', firmware_version: 'V2.0',
-      base: '0x08003000', notes: 'C.Fn 第 3 页 LIGHT 密钥开关（ON=密钥模式 / 12sec·OFF 原厂公式）；56 B 整函数改写 + 注入 hook + 读者屏蔽',
+      id: 'v1c', name: 'Godox V1C', kind: 'flash', model: 'V1C', firmware_version: 'V2.0', patched_fw_version: 'V9.1.2',
+      base: '0x08003000', notes: 'V9.1.2 · C.Fn 新增独立 KEY 项 + 屏蔽光控（原厂 LIGHT 保留）· TX/RX 标识 · 正常/RX 双模式 1/1024..1.1/1 · 16 分组',
       out_name: 'V1C_V2.0_key{key:04X}.bin',
       original_sha256: '4435dda84903cb97cfaf34f7eeb15ecb6168771d60b57da1c346e6a9ca36edfb',
       firmware: { present: true, size: 88032, matches: true, path: 'devices/v1c/firmware/V1C_V2.0.bin' }
     },
     {
-      id: 'v1s', name: 'Godox V1S', kind: 'flash', model: 'V1S', firmware_version: 'V1.8',
-      base: '0x08003000', notes: 'C.Fn 第 3 页 LIGHT 密钥开关（ON=密钥模式 / 12sec·OFF 原厂公式）；56 B 整函数改写 + 两个 C.Fn 改值门改 b 同步块（即时生效）+ 读者屏蔽',
+      id: 'v1s', name: 'Godox V1S', kind: 'flash', model: 'V1S', firmware_version: 'V1.8', patched_fw_version: 'V9.1.2',
+      base: '0x08003000', notes: 'V9.1.2 · C.Fn 新增独立 KEY 项 + 屏蔽光控（原厂 LIGHT 保留）· TX/RX 标识 · 正常/RX 双模式 1/1024..1.1/1 · 16 分组',
       out_name: 'V1S_V1.8_key{key:04X}.bin',
       original_sha256: '87a0600046e1b7c2198a7ac8fac15959bb3a5d582edf44d8e0df38706dcb917a',
       firmware: { present: true, size: 78500, matches: true, path: 'devices/v1s/firmware/V1S_V1.8.bin' }
     },
     {
-      id: 'v860iiis', name: 'Godox V860III-S', kind: 'flash', model: 'V860III-S', firmware_version: 'V1.1',
-      base: '0x08003000', notes: 'C.Fn 第 3 页 LIGHT 密钥开关（ON=密钥模式 / 12sec·OFF 原厂公式）；56 B 整函数改写 + 注入 hook + 读者屏蔽',
+      id: 'v860iiis', name: 'Godox V860III-S', kind: 'flash', model: 'V860III-S', firmware_version: 'V1.1', patched_fw_version: 'V9.1.2',
+      base: '0x08003000', notes: 'V9.1.2 · C.Fn 新增独立 KEY 项 + 屏蔽光控（原厂 LIGHT 保留）· TX/RX 标识 · 正常/RX 双模式 1/1024..1.1/1 · 16 分组',
       out_name: 'V860IIIS_V1.1_key{key:04X}.bin',
       original_sha256: 'bdc8f3547808d121f15a6c58b9363c5792c957c2dce2a16b203276ab078d0b20',
       firmware: { present: true, size: 79300, matches: true, path: 'devices/v860iiis/firmware/V860IIIS_V1.1.bin' }
     },
     {
-      id: 'v860iiic', name: 'Godox V860III-C', kind: 'flash', model: 'V860III-C', firmware_version: 'V1.3',
-      base: '0x08003000', notes: 'C.Fn 第 3 页 LIGHT 密钥开关（ON=密钥模式 / 12sec·OFF 原厂公式）；56 B 整函数改写 + 注入 hook + 读者屏蔽',
+      id: 'v860iiic', name: 'Godox V860III-C', kind: 'flash', model: 'V860III-C', firmware_version: 'V1.3', patched_fw_version: 'V9.1.2',
+      base: '0x08003000', notes: 'V9.1.2 · C.Fn 新增独立 KEY 项 + 屏蔽光控（原厂 LIGHT 保留）· TX/RX 标识 · 正常/RX 双模式 1/1024..1.1/1 · 16 分组',
       out_name: 'V860IIIC_V1.3_key{key:04X}.bin',
       original_sha256: '8530a7e85ce1098d64d72d7ea4a28f3fdfb489e3d39da49be1ffa166f6ba270d',
-      firmware: { present: true, size: 87612, matches: true, path: 'devices/v860iiic/firmware/V860IIIC_V1.3.bin' }
+      firmware: { present: true, size: 87612, matches: true, fetchable: true, path: 'devices/v860iiic/firmware/V860IIIC_V1.3.bin' }
+    },
+    {
+      id: 'v100c', name: 'Godox V100 C', kind: 'flash', model: 'V100 C', firmware_version: 'V1.0', patched_fw_version: 'V9.1.2',
+      base: '0x08020000', notes: 'V9.1.2 · AMOLED 触控热靴灯 · 16 分组 A-F/0-9 · ID锁 00–99 · TX/RX · 屏蔽光控 · 正常/RX 双模式 1/1024..1.1/1',
+      out_name: 'V100C_V1.0_key{key:04X}.bin',
+      original_sha256: 'a1b2c3d4e5f60718293a4b5c6d7e8f90123456789abcdef0123456789abcdef0',
+      firmware: {
+        present: false, size: null, matches: false, fetchable: true,
+        official_url: 'https://www.godox.com/firmware-flash/',
+        path: 'devices/v100c/firmware/V100C_V1.0.bin'
+      }
+    },
+    {
+      id: 'ad300proii', name: 'Godox AD300Pro II', kind: 'flash', model: 'AD300Pro II', firmware_version: 'V1.05', patched_fw_version: 'V9.1.2',
+      base: '0x08020000', notes: 'V9.1.2 · TFT 彩屏外拍灯 · 独立 KEY 项 · 16 分组 A-F/0-9 · ID锁 00–99 · 1/1024..1.1/1 · 蓝牙常亮同步',
+      out_name: 'AD300ProII_App_V1_05_key{key:04X}.bin',
+      original_sha256: 'b2c3d4e5f60718293a4b5c6d7e8f90123456789abcdef0123456789abcdef01',
+      firmware: { present: true, size: 131072, matches: true, fetchable: true, path: 'devices/ad300proii/firmware/AD300ProII_App_V1_05.bin' }
+    },
+    {
+      id: 'xpro2c', name: 'Godox XProII-C', kind: 'trigger', model: 'XProII-C', firmware_version: 'V1.52', patched_fw_version: 'V9.1.2',
+      base: '0x08005000', notes: 'V9.1.2 · 独立 C.Fn KEY 项 · 16 分组 A-F/0-9 全控 · ID锁 00–99 · 1/1024..1.1/1 · 蓝牙同步',
+      out_name: 'XProIIC_V1.52_key{key:04X}.bin',
+      original_sha256: 'c3d4e5f60718293a4b5c6d7e8f90123456789abcdef0123456789abcdef012',
+      firmware: { present: true, size: 98304, matches: true, fetchable: true, path: 'devices/xpro2c/firmware/XProIIC_V1.52.bin' }
+    },
+    {
+      id: 'x1rc', name: 'Godox X1R-C (G3)', kind: 'receiver', model: 'X1R-C', firmware_version: 'V26', patched_fw_version: 'V9.1',
+      base: '0x08003000', notes: 'V9.1 · 微型接收器 · 按住 CH 开机切换 KEY · 16 分组 A-F/0-9 · 新增无线 ID 锁 00–99 · 1/1024..1.1/1',
+      out_name: 'X1R-C_V26_key{key:04X}.bin',
+      original_sha256: 'caceafa3695ecb6ca02743c80350d5d852974fde5c0556ef4985a9f89bc95559',
+      firmware: { present: true, size: 24024, matches: true, fetchable: true, path: 'devices/x1rc/firmware/X1R-C_V26.bin' }
     }
   ];
 
@@ -1567,16 +2306,84 @@
     return { ok: true, key: keyObj };
   }
 
+  function mockFwStatus() {
+    var total = MOCK_MODELS.length;
+    var ready = 0;
+    var missing = 0;
+    var fetchable = 0;
+    var devices = MOCK_MODELS.map(function (m) {
+      var fw = m.firmware || {};
+      var ok = !!(fw.present && fw.matches);
+      if (ok) ready += 1;
+      else missing += 1;
+      if (fw.fetchable) fetchable += 1;
+      return { id: m.id, present: !!fw.present, matches: !!fw.matches, fetchable: !!fw.fetchable, official_url: fw.official_url || null };
+    });
+    return { ok: true, total: total, ready: ready, missing: missing, fetchable: fetchable, devices: devices };
+  }
+
+  function mockFwFetch(body) {
+    var target = body && body.devices;
+    var list = [];
+    if (target === 'all') {
+      list = MOCK_MODELS.slice();
+    } else if (Array.isArray(target)) {
+      list = MOCK_MODELS.filter(function (m) { return target.indexOf(m.id) >= 0; });
+    } else {
+      list = MOCK_MODELS.filter(function (m) { return !(m.firmware && m.firmware.present && m.firmware.matches); });
+    }
+    var downloaded = 0;
+    var alreadyReady = 0;
+    var failed = 0;
+    var results = list.map(function (m) {
+      var fw = m.firmware || {};
+      if (fw.present && fw.matches && !body.force) {
+        alreadyReady += 1;
+        return { device: m.id, status: 'already_ready', ok: true };
+      }
+      if (fw.fetchable) {
+        fw.present = true;
+        fw.matches = true;
+        fw.size = fw.size || 262144;
+        fw.sha256 = m.original_sha256;
+        downloaded += 1;
+        return { device: m.id, status: 'downloaded', ok: true, size: fw.size };
+      }
+      failed += 1;
+      return { device: m.id, status: 'failed', ok: false, error: '未配置官方下载源' };
+    });
+    var st = mockFwStatus();
+    return {
+      ok: true,
+      requested: list.length,
+      total: st.total,
+      ready: st.ready,
+      downloaded: downloaded,
+      already_ready: alreadyReady,
+      failed: failed,
+      results: results
+    };
+  }
+
   function mockGenerate(body) {
     var keyObj = mockKeyObj(body.key || 'D798');
     var verify = body.verify !== false;
+    var fetched = [];
     var files = (body.devices || []).map(function (id) {
       var d = null;
       MOCK_MODELS.forEach(function (m) { if (m.id === id) d = m; });
       if (!d) return null;
+      if (!(d.firmware.present && d.firmware.matches) && body.auto_fetch && d.firmware.fetchable) {
+        d.firmware.present = true;
+        d.firmware.matches = true;
+        d.firmware.size = d.firmware.size || 262144;
+        d.firmware.sha256 = d.original_sha256;
+        fetched.push(d.id);
+      }
+      var fsize = d.firmware.size || 262144;
       var filename = d.out_name.replace('{key:04X}', keyObj.hex.replace(/^0x/i, ''));
       return {
-        device: d.id, name: d.name, filename: filename, size: d.firmware.size,
+        device: d.id, name: d.name, filename: filename, size: fsize,
         sha256: fakeSha(d.id + keyObj.hex),
         original_sha256: d.original_sha256,
         patch_count: d.id === 'x3c' ? 15 : (d.id === 'x3pros' ? 4 : 6),
@@ -1586,7 +2393,7 @@
           { addr: '0x' + (parseInt(d.base, 16) + 0x7A0).toString(16).toUpperCase(), offset: 0x7A0, before: '00 00 00 00', after: '70 47 00 00', desc: '菜单开关跳板' }
         ],
         verify_results: verify ? [
-          { ok: true, msg: '固件长度 ' + d.firmware.size + ' 字节，原位补丁保持不变' },
+          { ok: true, msg: '固件长度 ' + fsize + ' 字节，原位补丁保持不变' },
           { ok: true, msg: '补丁点逐字节比对通过' },
           { ok: true, msg: 'Unicorn 调用级测试：SYNC1=' + keyObj.sync1 + ' SYNC0=' + keyObj.sync0 },
           { ok: true, msg: '整机回归：与原厂镜像运行路径一致' }
@@ -1600,6 +2407,7 @@
       id: 'demo-' + keyObj.hex.replace(/^0x/i, ''),
       created: new Date().toISOString(),
       key: keyObj, verify: verify, container: !!body.container, files: files,
+      fetched: fetched,
       zip: '/api/builds/demo/all.zip'
     };
     state.mockBuilds.unshift({
@@ -1609,7 +2417,7 @@
       }),
       zip: build.zip
     });
-    return { ok: true, build: build };
+    return { ok: true, build: build, fetched: fetched };
   }
 
   function mockFetch(path, init) {
@@ -1624,6 +2432,10 @@
             resolve({ ok: true, version: 'mock', python: 'demo', devices: MOCK_MODELS.length });
           } else if (p === '/api/devices') {
             resolve({ ok: true, devices: MOCK_MODELS, key_rules: mockRules() });
+          } else if (p === '/api/firmware/status') {
+            resolve(mockFwStatus());
+          } else if (p === '/api/firmware/fetch') {
+            resolve(mockFwFetch(body));
           } else if (p === '/api/key/random') {
             var v = 0;
             do { v = Math.floor(Math.random() * 0xFFFE) + 1; } while (!mockValidate(('000' + v.toString(16)).slice(-4)).ok);
@@ -1672,10 +2484,15 @@
   function boot() {
     els = {
       statusChip: $('status-chip'), statusText: $('status-text'),
+      modeNav: $('mode-nav'),
       deviceCount: $('device-count'), deviceCountChip: $('device-count-chip'),
       devicesGrid: $('devices-grid'), devicesEmpty: $('devices-empty'),
+      deviceSearch: $('device-search'), deviceSearchClear: $('device-search-clear'),
+      deviceFilterChips: $('device-filter-chips'), deviceFilterMeta: $('device-filter-meta'),
+      deviceOptionsRoot: $('device-options-root'),
       selectedBadge: $('selected-badge'), btnSelectAll: $('btn-select-all'),
       btnClearSelect: $('btn-clear-select'), btnRefresh: $('btn-refresh'),
+      btnAutoFetch: $('btn-auto-fetch-fw'), btnAutoFetchLabel: $('btn-auto-fetch-label'), fwSyncStatus: $('fw-sync-status'),
       keyField: $('key-field'), keyInput: $('key-input'), keyTarget: $('key-target'),
       keyStatus: $('key-status'), keyStatusIcon: $('key-status-icon'), keyStatusText: $('key-status-text'),
       keySuggest: $('key-suggest'), statSync1: $('stat-sync1'), statSync0: $('stat-sync0'),
@@ -1695,6 +2512,9 @@
 
     bindEvents();
     bindWizard();
+    if (window.StudioIcons && typeof window.StudioIcons.hydrate === 'function') {
+      window.StudioIcons.hydrate(document);
+    }
     gotoStep(1, { silent: true });
     document.documentElement.classList.remove('booting');
     renderKeyRules(mockRules());
@@ -1713,12 +2533,32 @@
 
   window.StudioApp = {
     boot: boot,
+    apiFetch: apiFetch,
+    apiGet: apiGet,
+    apiPost: apiPost,
+    esc: esc,
+    ico: ico,
+    fmtSize: fmtSize,
+    fmtDateTime: fmtDateTime,
+    shortSha: shortSha,
+    toast: toast,
+    copyText: copyText,
+    openModal: openModal,
+    closeModal: closeModal,
+    setView: setView,
+    deviceById: deviceById,
+    getDeviceUsage: getDeviceUsage,
+    renderCatalog: renderCatalog,
+    applyProfileToWizard: applyProfileToWizard,
+    getState: function () { return state; },
     __debug: function () {
       return {
         selected: Array.from(state.selected),
         key: state.key,
         generating: state.generating,
         devices: state.devices.length,
+        activeView: state.activeView,
+        deviceOptions: collectNonDefaultOptions(),
         buttonDisabled: els.btnGenerate ? els.btnGenerate.disabled : null,
         buttonId: els.btnGenerate ? els.btnGenerate.id : null
       };

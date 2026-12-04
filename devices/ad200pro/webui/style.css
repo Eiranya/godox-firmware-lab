@@ -232,7 +232,7 @@ kbd {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: 282px minmax(430px, 1fr) 346px;
+  grid-template-columns: 274px minmax(420px, 1fr) 378px;
   gap: 8px;
   padding: 8px;
 }
@@ -413,6 +413,376 @@ kbd {
   outline: none;
 }
 .mem-table tr.pc-row td.c-addr { color: var(--accent); }
+
+/* ---------------------------------------------------------------------------
+   右栏：AD200 Pro 机背 VA 段码屏 + 实体按键区
+   --------------------------------------------------------------------------- */
+
+.lcd-panel-body { padding: 7px 8px 8px; }
+
+.ad200-shell {
+  background: linear-gradient(180deg, #1b2129 0%, #12171e 52%, #0e1218 100%);
+  border: 1px solid #2c3745;
+  border-radius: 9px;
+  padding: 7px 8px 8px;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.07),
+    inset 0 -2px 6px rgba(0, 0, 0, 0.55),
+    0 4px 14px rgba(0, 0, 0, 0.45);
+}
+
+.ad200-bezel-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-bottom: 5px;
+  padding: 0 2px;
+  user-select: none;
+}
+.ad200-model {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.9px;
+  color: #cfd9e6;
+}
+.ad200-model span {
+  color: #ff6b6b;
+  font-style: italic;
+  margin-left: 1px;
+}
+.ad200-wireless-tag {
+  font-family: var(--mono);
+  font-size: 9px;
+  letter-spacing: 0.8px;
+  color: #6b7d93;
+}
+
+.ad200-glass {
+  position: relative;
+  border-radius: 6px;
+  padding: 3px;
+  background: #06090d;
+  border: 1.5px solid #2b3644;
+  box-shadow:
+    inset 0 2px 10px rgba(0, 0, 0, 0.85),
+    0 1px 0 rgba(255, 255, 255, 0.05);
+  overflow: hidden;
+}
+.ad200-glass::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.065) 0%, rgba(255, 255, 255, 0.01) 36%, transparent 56%);
+  pointer-events: none;
+  border-radius: 5px;
+}
+
+.ad200-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  font-family: var(--mono);
+  user-select: none;
+}
+
+/* VA 冷白背光主题 */
+.ad200-shell.bl-white .lcd-bg {
+  fill: #071521;
+}
+.ad200-shell.bl-white .lcd-divider {
+  stroke: rgba(145, 212, 248, 0.24);
+}
+.ad200-shell.bl-white .seg {
+  fill: #8ecae8;
+  stroke: #8ecae8;
+  opacity: 0.068;
+  transition: opacity 0.09s ease, filter 0.09s ease;
+}
+.ad200-shell.bl-white .seg text {
+  stroke: none;
+}
+.ad200-shell.bl-white .seg.on {
+  fill: #eaf8ff;
+  stroke: #eaf8ff;
+  opacity: 1;
+  filter: drop-shadow(0 0 2.6px rgba(120, 214, 255, 0.65));
+}
+.ad200-shell.bl-white .seg.seg-key.on {
+  fill: #ffe07d;
+  stroke: #ffe07d;
+  filter: drop-shadow(0 0 3.2px rgba(255, 200, 74, 0.78));
+}
+
+/* VA 琥珀背光主题 */
+.ad200-shell.bl-amber .lcd-bg {
+  fill: #1c1005;
+}
+.ad200-shell.bl-amber .lcd-divider {
+  stroke: rgba(255, 186, 86, 0.28);
+}
+.ad200-shell.bl-amber .seg {
+  fill: #e8a44a;
+  stroke: #e8a44a;
+  opacity: 0.078;
+  transition: opacity 0.09s ease, filter 0.09s ease;
+}
+.ad200-shell.bl-amber .seg text {
+  stroke: none;
+}
+.ad200-shell.bl-amber .seg.on {
+  fill: #ffd176;
+  stroke: #ffd176;
+  opacity: 1;
+  filter: drop-shadow(0 0 2.8px rgba(255, 173, 56, 0.7));
+}
+.ad200-shell.bl-amber .seg.seg-key.on {
+  fill: #fff2b2;
+  stroke: #fff2b2;
+  filter: drop-shadow(0 0 3.4px rgba(255, 224, 128, 0.85));
+}
+
+/* 关机状态 */
+.ad200-shell.power-off .lcd-bg {
+  fill: #090d12;
+}
+.ad200-shell.power-off .seg,
+.ad200-shell.power-off .seg.on {
+  opacity: 0.045;
+  filter: none;
+}
+.ad200-shell.power-off .lcd-divider {
+  stroke: rgba(120, 140, 160, 0.08);
+}
+
+/* 试闪闪光脉冲层 */
+.ad200-strobe {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(circle at 50% 45%, rgba(255, 255, 255, 0.92), rgba(160, 232, 255, 0.35) 55%, transparent 80%);
+  opacity: 0;
+  pointer-events: none;
+}
+.ad200-strobe.flash {
+  animation: ad200strobe 0.32s ease-out;
+}
+@keyframes ad200strobe {
+  0% { opacity: 0.95; }
+  30% { opacity: 0.45; }
+  100% { opacity: 0; }
+}
+
+/* 段码解码条 + RAM 位图 */
+.lcd-telemetry {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.lcd-decode-badge {
+  font-size: 10px;
+  color: #a9d6f8;
+  background: #0b131d;
+  border: 1px solid #203144;
+  border-radius: 4px;
+  padding: 2px 6px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.lcd-bitmap-hex {
+  appearance: none;
+  text-align: left;
+  font-size: 9.2px;
+  color: #7c95ae;
+  background: #0a1017;
+  border: 1px dashed #223040;
+  border-radius: 4px;
+  padding: 2px 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: border-color 0.12s, color 0.12s;
+}
+.lcd-bitmap-hex:hover {
+  border-color: var(--accent);
+  color: #c2e0ff;
+}
+
+/* 快捷预设条 */
+.lcd-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 5px;
+}
+.preset-pill {
+  appearance: none;
+  flex: 1 1 auto;
+  border: 1px solid #283648;
+  background: #131c27;
+  color: #9ab0c7;
+  border-radius: 4px;
+  padding: 2px 5px;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  cursor: pointer;
+  transition: border-color 0.12s, color 0.12s, background 0.12s;
+}
+.preset-pill:hover {
+  border-color: var(--accent);
+  color: #eaf5ff;
+  background: #1a2838;
+}
+.preset-pill.active {
+  border-color: #4c9aff;
+  color: #ffffff;
+  background: rgba(76, 154, 255, 0.2);
+}
+
+/* 实体质感按键区 */
+.ad200-hw-deck {
+  margin-top: 7px;
+  padding-top: 7px;
+  border-top: 1px solid #222d3a;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.hw-keys-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 4px;
+}
+.hw-key {
+  appearance: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  padding: 5px 2px 4px;
+  border-radius: 6px;
+  border: 1px solid #303e4f;
+  background: linear-gradient(180deg, #252e3a 0%, #171e27 100%);
+  color: #d6e2ef;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 2px 4px rgba(0, 0, 0, 0.45);
+  cursor: pointer;
+  user-select: none;
+  touch-action: none;
+  transition: transform 0.06s ease, border-color 0.12s ease, box-shadow 0.12s ease;
+}
+.hw-key:hover { border-color: #547296; color: #ffffff; }
+.hw-key:active, .hw-key.pressed {
+  transform: translateY(1px);
+  border-color: var(--accent);
+  background: linear-gradient(180deg, #1b3654 0%, #13253a 100%);
+  box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.65);
+}
+.hw-key .hk-top {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1.15;
+}
+.hw-key .hk-sub {
+  font-size: 8.5px;
+  color: #8296ac;
+  line-height: 1.1;
+}
+.hw-key-set {
+  border-color: #3a5270;
+  background: linear-gradient(180deg, #24364c 0%, #162332 100%);
+}
+.hw-key-pwr.on .hk-top { color: var(--green); text-shadow: 0 0 6px rgba(63, 185, 80, 0.6); }
+.hw-key-pwr:not(.on) .hk-top { color: var(--red); }
+
+/* TEST 键 + 回电指示环灯 */
+.hw-key-test {
+  border-radius: 14px;
+  padding: 3px 2px 4px;
+}
+.hw-test-ring {
+  width: 19px;
+  height: 19px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  border: 2px solid #4c5a6a;
+  background: #111821;
+  transition: border-color 0.18s ease, box-shadow 0.18s ease, color 0.18s ease;
+}
+.hw-key-test.ready .hw-test-ring {
+  border-color: #3fb950;
+  color: #8df5a0;
+  box-shadow: 0 0 8px rgba(63, 185, 80, 0.8), inset 0 0 4px rgba(63, 185, 80, 0.35);
+}
+.hw-key-test.charging .hw-test-ring {
+  border-color: #e3b341;
+  color: #ffe08a;
+  box-shadow: 0 0 8px rgba(227, 179, 65, 0.75);
+}
+.hw-key-test.low .hw-test-ring {
+  border-color: #f85149;
+  color: #ff9c97;
+  box-shadow: 0 0 8px rgba(248, 81, 73, 0.8);
+}
+
+/* 正交拨轮条 */
+.hw-dial-bar {
+  display: grid;
+  grid-template-columns: 58px minmax(0, 1fr) 58px 34px;
+  gap: 4px;
+  align-items: center;
+}
+.hw-dial-btn, .hw-step-btn {
+  appearance: none;
+  border: 1px solid #304054;
+  background: linear-gradient(180deg, #212c39, #151d27);
+  color: #c8d8ea;
+  border-radius: 5px;
+  padding: 4px 4px;
+  font-family: var(--mono);
+  font-size: 10px;
+  cursor: pointer;
+  user-select: none;
+  transition: border-color 0.12s, background 0.12s, color 0.12s;
+}
+.hw-dial-btn:hover, .hw-step-btn:hover { border-color: var(--accent); color: #fff; }
+.hw-dial-btn:active, .hw-step-btn:active { transform: translateY(1px); background: #1c3149; }
+.hw-step-btn.full-stop { border-color: var(--amber); color: #ffd479; }
+
+.hw-dial-wheel {
+  height: 24px;
+  border-radius: 12px;
+  border: 1px solid #324154;
+  background:
+    repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.07) 0 2px, transparent 2px 6px),
+    linear-gradient(180deg, #1f2833 0%, #11171f 55%, #1a232e 100%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: ns-resize;
+  outline: none;
+  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.65);
+  transition: border-color 0.12s, background-position 0.08s;
+}
+.hw-dial-wheel:hover, .hw-dial-wheel:focus {
+  border-color: var(--accent);
+}
+.dial-label {
+  font-size: 9.5px;
+  color: #a9c0d8;
+  background: rgba(11, 16, 23, 0.78);
+  padding: 0 6px;
+  border-radius: 8px;
+  pointer-events: none;
+}
 
 /* ---------------------------------------------------------------------------
    右栏：虚拟整机
@@ -679,7 +1049,7 @@ input[type="range"]::-moz-range-thumb {
    --------------------------------------------------------------------------- */
 
 @media (max-width: 1280px) {
-  #layout { grid-template-columns: 250px minmax(380px, 1fr) 312px; }
+  #layout { grid-template-columns: 248px minmax(360px, 1fr) 336px; }
   #bottom { grid-template-columns: minmax(0, 1fr) 340px; height: 220px; }
 }
 

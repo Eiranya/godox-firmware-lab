@@ -1,17 +1,19 @@
 # -*- coding: utf-8 -*-
-"""keypatch 总自检：生成三份成品固件 + 全部离线验证 + Lead 独立交叉验证。
+"""keypatch 总自检：给全部已就位固件打补丁 + 全部离线验证 + Lead 独立交叉验证。
 
 用法（在 <repo> 根目录下）::
 
     tools\\python\\python.exe keypatch\\selftest.py
-    tools\\python\\python.exe keypatch\\selftest.py --key 6B21
+    tools\\python\\python.exe keypatch\\selftest.py --key 6B21 --test-options
+    tools\\python\\python.exe keypatch\\selftest.py --strict
     tools\\python\\python.exe keypatch\\selftest.py --out %TEMP%\\kp_test
 
 检查项：
 1. 每台设备：原厂 sha256 / 长度校验、apply 成功、verify() 全 PASS、输出长度不变；
+   默认未放置原厂固件的设备打印 [SKIP] 不中断，传入 `--strict` 时记为 FAIL；
 2. 差异字节数报告（应与各设备补丁点一致，且不会新增长度）；
-3. Lead 独立 Unicorn 交叉验证（灯：ID=0→KEY、ID=1/37/99→原厂公式）。引闪器的
-   双发语义由 devices/x3c.py 的 verify() 覆盖。
+3. Lead 独立 Unicorn 交叉验证（灯：flag/ID 语义；引闪器双发语义由各设备 verify 覆盖）；
+4. 传入 `--test-options` 时，额外覆盖声明了 `DEVICE["options"]` 设备的非默认变体组合。
 """
 from __future__ import annotations
 
@@ -51,8 +53,8 @@ def lead_cross_check(device_id: str, patched: bytes, key: int) -> list[tuple[boo
         from call_harness import DEVICES, run
     except Exception as e:  # noqa: BLE001
         return [(False, "Lead harness 不可用: %s" % e)]
-    if device_id not in DEVICES or device_id in ("x3c", "x3pros"):
-        # X3-C / X3 Pro S 的密钥模式是双发语义，由设备模块 verify 覆盖；这里跳过
+    if device_id not in DEVICES or device_id in ("x3c", "x3s", "x3pro", "x3pros"):
+        # X3 系列引闪器的密钥模式是双发/长按语义，由设备模块 verify 覆盖；这里跳过
         return [(True, "（%s 的 Lead 交叉验证由设备模块 verify 覆盖）" % device_id)]
 
     out: list[tuple[bool, str]] = []
@@ -63,7 +65,7 @@ def lead_cross_check(device_id: str, patched: bytes, key: int) -> list[tuple[boo
         flag_addr = getattr(devs.load(device_id), "KEY_FLAG_ADDR", None)
     except Exception:  # noqa: BLE001
         flag_addr = None
-    if isinstance(flag_addr, int) and 0x20000000 <= flag_addr < 0x20010000:
+    if isinstance(flag_addr, int) and 0x20000000 <= flag_addr < 0x20040000:
         flag_addrs[device_id] = flag_addr
         try:
             on_value = int(getattr(devs.load(device_id), "KEY_FLAG_ON_VALUE", 1))
@@ -73,13 +75,14 @@ def lead_cross_check(device_id: str, patched: bytes, key: int) -> list[tuple[boo
         on_value = 1
     if device_id in flag_addrs:
         flag_addr = flag_addrs[device_id]
-        # flag=ON_VALUE 时任意 ID 都应写 KEY
+        # flag=ON_VALUE 时应写 KEY ^ ID（CH + ID 双区分，即使撞密钥仍可按 ID 隔离）
         res = run(device_id, patched, ids=(0, 1, 37, 99), key=key,
                   pre_ram={flag_addr: bytes([on_value & 0xFF])})
         for ident, r in res.items():
+            want = common.private_sync(key, ident)
             got = r[0] if isinstance(r[0], int) else -1
-            out.append((got == key, "flag=0x%02X(ON): ID=%-2d sync=0x%04X 期望 0x%04X"
-                        % (on_value, ident, got, key)))
+            out.append((got == want, "flag=0x%02X(ON): ID=%-2d sync=0x%04X 期望 0x%04X"
+                        % (on_value, ident, got, want)))
         # flag=0 时回到原厂公式（含 ID=0 -> 50024）
         res = run(device_id, patched, ids=(0, 1, 37, 99), key=key,
                   pre_ram={flag_addr: b"\x00"})
@@ -98,11 +101,61 @@ def lead_cross_check(device_id: str, patched: bytes, key: int) -> list[tuple[boo
     return out
 
 
+def _option_variants(info: dict) -> list[dict]:
+    """为声明了 DEVICE["options"] 的设备构造非默认选项测试用例。"""
+    specs = info.get("options") or []
+    if not specs:
+        return []
+    defaults = common.normalize_options(info, {})
+    variants: list[dict] = []
+    seen: set[tuple] = {tuple(sorted(defaults.items()))}
+
+    def _try_add(raw: dict) -> None:
+        try:
+            norm = common.normalize_options(info, raw)
+        except common.PatchError:
+            return
+        sig = tuple(sorted(norm.items()))
+        if sig not in seen:
+            seen.add(sig)
+            variants.append(norm)
+
+    # 1) 单项翻转（每个 bool 翻转，每个 enum 测全部非默认 choice）
+    for spec in specs:
+        oid = str(spec["id"])
+        otype = spec.get("type", "bool")
+        if otype == "bool":
+            cand = dict(defaults)
+            cand[oid] = not bool(defaults[oid])
+            _try_add(cand)
+        elif otype == "enum":
+            for item in (spec.get("choices") or []):
+                val = str(item["value"]) if isinstance(item, dict) else str(item)
+                if val != defaults[oid]:
+                    cand = dict(defaults)
+                    cand[oid] = val
+                    _try_add(cand)
+
+    # 2) 若有多个 bool 项，尝试同时全部开启（合法则测，互斥则自动跳过）
+    bool_ids = [str(s["id"]) for s in specs if s.get("type", "bool") == "bool"]
+    if len(bool_ids) >= 2:
+        cand = dict(defaults)
+        for bid in bool_ids:
+            cand[bid] = True
+        _try_add(cand)
+
+    return variants
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="keypatch 总自检")
     ap.add_argument("--key", default="6B21", help="测试用密钥（默认 6B21）")
     ap.add_argument("--out", default=None,
                     help="输出目录（默认临时目录，避免覆盖 keypatch/out 里的正式成品）")
+    ap.add_argument("--strict", action="store_true",
+                    help="严格模式：缺少原厂固件时记为 FAIL（默认 [SKIP] 不中断）")
+    ap.add_argument("--test-options", action="store_true",
+                    help="额外测试每个声明了 DEVICE['options'] 设备的非默认变体组合")
     args = ap.parse_args(argv)
 
     key = common.key_from_text(args.key)
@@ -118,6 +171,8 @@ def main(argv=None) -> int:
     print("=" * 80)
 
     fail = 0
+    passed_devs = 0
+    skipped_devs = 0
     for device_id in devs.DEVICE_IDS:
         try:
             mod = devs.load(device_id)
@@ -128,17 +183,29 @@ def main(argv=None) -> int:
         print("\n### %s" % device_id)
         if mod is None:
             print("  [SKIP] 模块未实现 %s" % (err or ""))
+            skipped_devs += 1
             continue
 
         info = mod.DEVICE
         src_path = resolve(info["image"])
+        if not os.path.isfile(src_path):
+            if args.strict:
+                print("  [FAIL] 原厂固件缺失（--strict）: %s" % src_path)
+                fail += 1
+            else:
+                print("  [SKIP] 原厂固件未放置: %s" % info["image"])
+                skipped_devs += 1
+            continue
+
         orig = common.read_file(src_path)
-        if sha(orig) != info["sha256"]:
+        if info.get("sha256") and sha(orig) != info["sha256"]:
             print("  [FAIL] 原厂固件 sha256 不匹配")
             fail += 1
             continue
-        patched, log = mod.apply(orig, key)
-        out_name = info.get("out_name", "%s_key{key:04X}.bin" % device_id).format(key=key)
+        norm_opts = common.normalize_options(info, {})
+        patched, log = common.call_with_options(mod.apply, orig, key, options=norm_opts or None)
+        out_tpl = info.get("out_name", "%s_key{key:04X}.bin" % device_id)
+        out_name = common.format_out_name(out_tpl, key, info, norm_opts)
         dst = os.path.join(out_dir, out_name)
         common.write_file(dst, patched)
 
@@ -153,7 +220,7 @@ def main(argv=None) -> int:
         ver = getattr(mod, "verify", None)
         if ver:
             try:
-                checks += list(ver(patched, key))
+                checks += list(common.call_with_options(ver, patched, key, options=norm_opts or None))
             except Exception as e:  # noqa: BLE001
                 checks.append((False, "verify() 抛异常: %s" % e))
         else:
@@ -171,15 +238,41 @@ def main(argv=None) -> int:
             print("    0x%08X  %-20s -> %-20s %s" %
                   (p.get("addr", 0), p.get("before", "?"), p.get("after", "?"),
                    p.get("desc", "")))
+
+        if args.test_options:
+            for vopts in _option_variants(info):
+                vlabel = ", ".join("%s=%s" % (k, v) for k, v in vopts.items())
+                print("  --- 选项变体 (%s) ---" % vlabel)
+                vchecks: list[tuple[bool, str]] = []
+                try:
+                    vpatched, _vlog = common.call_with_options(mod.apply, orig, key, options=vopts)
+                    vname = common.format_out_name(out_tpl, key, info, vopts)
+                    vdst = os.path.join(out_dir, vname)
+                    common.write_file(vdst, vpatched)
+                    vchecks.append((len(vpatched) == len(orig),
+                                    "变体长度不变 %d 字节 (%s)" % (len(vpatched), vname)))
+                    vchecks.append((vname != out_name,
+                                    "非默认变体文件名与默认不同 (%s)" % vname))
+                    if ver:
+                        vchecks += list(common.call_with_options(ver, vpatched, key, options=vopts))
+                except Exception as e:  # noqa: BLE001
+                    vchecks.append((False, "变体 (%s) 抛异常: %s" % (vlabel, e)))
+                for ok, msg in vchecks:
+                    print("    [%s] %s" % ("PASS" if ok else "FAIL", msg))
+                bad += [c for c in vchecks if not c[0]]
+
         if bad:
             fail += 1
             print("  >>> %s 失败 %d 项" % (device_id, len(bad)))
+        else:
+            passed_devs += 1
 
     print("\n" + "=" * 80)
     if fail:
-        print("总自检结论: FAIL（%d 台设备有问题）" % fail)
+        print("总自检结论: FAIL（%d 台通过, %d 台失败, %d 台跳过）"
+              % (passed_devs, fail, skipped_devs))
         return 1
-    print("总自检结论: ALL PASS")
+    print("总自检结论: ALL PASS（%d 台通过, %d 台跳过）" % (passed_devs, skipped_devs))
     print("提示：成品 bin 在 %s，用官方 G3 升级软件刷入；刷机步骤见 keypatch/README.md" % out_dir)
     return 0
 
