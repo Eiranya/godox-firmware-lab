@@ -23,8 +23,10 @@ jobs:
 
       - name: Syntax check (engine + studio)
         run: |
-          python -m compileall -q keypatch/keypatch.py keypatch/common.py keypatch/selftest.py keypatch/devices
-          test -f keypatch/container.py && python -m compileall -q keypatch/container.py
+          python -m compileall -q keypatch/keypatch.py keypatch/common.py keypatch/selftest.py keypatch/devices keypatch/families
+          for f in keypatch/container.py keypatch/dfuse.py keypatch/fri.py; do
+            test -f "$f" && python -m compileall -q "$f"
+          done
           python -m compileall -q studio
 
       - name: Device registry

@@ -1,54 +1,46 @@
-# 神牛 X3 Pro S 固件逆向档案（V1.11 · 私有密钥补丁 · ID=99 开关 + 兼容双发版）
+# 神牛 X3 Pro S 固件逆向档案（V1.11 · CH+ID双区分 + 常亮灯管理 + 触摸屏 KEY 开关 + 长按 PA6）
 
 > 目标固件：`X3pro_S_v1.11_app.bin`（**1,931,868 字节**，sha256 `4b3465ca…`）
 > 目标设备：神牛（Godox）**X3 Pro S** 无线引闪器（Sony 热靴版；Artery AT32F435/437 类
 > Cortex-M4F，2.4 GHz CC2500 兼容射频）
-> 本目录内容：X3 Pro S 的静态逆向证据、「ID → CC2500 同步字」补丁点分析、
-> **ID 菜单 ID=99 = 密钥开关**语义、兼容普通灯的双发设计、补丁点总表、离线验证设计与实机待办。
->
 > 本目录位于仓库 `devices/x3pros/`；仓库根的便携 Python 为 `tools\python\python.exe`
 > （含 capstone 5.0.7 / unicorn 2.1.4）。
 >
-> ⚠️ **状态：静态 + Unicorn 调用级（离线）；无整机模拟器、无实机验证。**
+> ⚠️ **状态：静态 + TouchGFX 字形/渲染 + Unicorn 2.1.4 调用级验证通过（双密钥 `0xD798` / `0x6B21` 默认 `keybtn, touch_ui=True, led_mgr=True, led_prog=True` `verify()` **145/145 PASS** / `id99` 86 项 / `notouch` 112 项 / `noled` 113 项 / `nolp` 137 项，0 FAIL）；无实机验证。**
 > 只研究你本人合法拥有的设备；刷机前务必确认官方 G3 能识别设备、手上有同版本原厂固件可回滚。
-> 原厂固件二进制**不随仓库分发**（`.gitignore` 已忽略 `*.bin`），见 [`firmware/README.md`](firmware/README.md)。
 
 ---
 
 ## 0. 一句话结论
 
-X3 Pro S 的「ID → 同步字」函数是 **`0x0802F0C0`**（**92 字节**，到下一函数 `0x0802F11C` 为止），
-它是**全镜像唯一**在运行期写 CC2500 `SYNC1/SYNC0`（寄存器 4/5）的地方
-（另一处是初始化表 `0x0802E9D0`/`0x0802E9E2`，写的是缺省值 `0xC3/0x68`，随后会被它覆盖）。
+X3 Pro S 的「ID → 同步字」函数是 **`0x0802F0C0`**（**92 字节**，到下一函数 `0x0802F11C` 为止）。
 
-**密钥开关复用设备自带的 ID 菜单**（不改 UI）：
-
-- **`ID = 99` → 密钥模式**：每帧**双发** —— 先用 `SYNC = 私有 KEY` 发一遍
-  （引闪已打补丁的密钥灯），再用 `SYNC = floor(50024/100) = 500 (0x01F4)` 发一遍
-  （引闪同频道、`ID=99` 的原厂灯，兼容普通灯）；发完把同步字恢复为 KEY。
-- **`ID = 0..98` → 普通模式**：完全原厂行为（`SYNC = 50024/(ID+1)`，单发）。
-
-补丁分 **3 类、4 个写入点**（原位改写 + 空闲闪存注入，**输出长度不变**）：
-
-1. 同步字函数 `0x0802F0C6` 处 **10 字节**改写为 `B.W inj_sync` + 3×NOP；
-   `inj_sync` 在 ID==99 时把 `r4` 置为 KEY，否则重放原厂 3 条指令后跳回 `0x0802F0D0`；
-2. 两个低层发送入口 `0x0802EE44`（TX4，4 字节帧）与 `0x0802EEAC`（TX2，2 字节短命令）
-   各 4 字节改写为 `B.W` 注入包装（密钥模式双发 / 普通模式原厂单发）；
-3. 注入代码写在主固件尾部空闲闪存 **`0x081CA000` 起 0x400 字节**（原厂全 `0xFF`）。
+**默认开启 CH+ID 双区分（`SYNC = KEY ^ (ID & 0x7F)`）、触摸屏开关 + 主屏金黄 `KEY` 徽标（`mode="keybtn", touch_ui=True`）、M 档功率拓展（`1/1024 ~ 1/1 ~ 1.1/1`）、常亮灯灯具管理（`led_mgr=True`）与 `x3pro_led_prog` 四合一专业引擎（`led_prog=True`）**：
+- **CH + ID 双区分**：`ID=0` 时等于原始 `KEY`（向后兼容），`ID=1..99` 时每个 ID 均对应独立硬件同步字 `KEY ^ (ID & 0x7F)`；`--opt mode=id99` 兼容档在 `ID=99` 时同样计算 `KEY ^ 99`（与 `common.private_sync(key, 99)` 一致）；
+- **触摸屏开关 + 主屏金黄 `KEY` 徽标（`touch_ui=True`）**：
+  - 设置菜单（`SetViewView`）中「引闪距离 / Trigger Dist」改名为 **「锁频模式 / KEY Mode」**，列表页 `0-30m -> KEY ON`（`SETTINGS[2]=1`）、`1-100m -> KEY OFF`（`SETTINGS[2]=0`，出厂默认关）；
+  - **主屏左上角 `CH 1..32` 实时切换为金黄色 `KEY 1..32`**（`Texts::getText(tid=638)` + `Screen1_1View::vt[47]` TopBar 尾跳 + `ModelListener::onDistChanged -> onTopBarChanged` 实时同步 + `Font[4]` 补全 `E/K/Y` 零豆腐块，`KEY_ON=0` 像素级还原白色 `CH 1..32`）；
+- **M 档功率范围安全拓展 `1/1024 ~ 1/1 ~ 1.1/1`（保留标准 `1/1` 不跳档）**：
+  - 旋钮（`PWR_ADJ=0x0802BDC4`）、ALL 组上限（`0x0802C034`）、触摸 `+/-`（`0x080829F0`）、`Model::setGroupParam`（`0x0807E060`）与 `Min.Power` 菜单（`'     512' -> '    1024'` @ `0x081C83EC`）全链路放开 **`1/1024`（`0x64`）** 与 **`1.1/1`（`0xFE`，独立于 `1/1=0x00` 之上）**；`GroupCard`（`gc_shift=0x58`）与主屏大字精准渲染且防负进度条；
+- **常亮灯管理 + 四合一 `led_prog` 专业引擎（`led_mgr=True, led_prog=True`，可选 `--opt led_prog=false` 输出 `_nolp` / `--opt led_mgr=false` 输出 `_noled`）**：
+  - 原厂设置末项 `闪光灯模式 / FlashLight Mode`（`0x080B7F54` / `0x080B80B4`）改名为 **「常亮灯管理 / LED Lamp Mgr」**，子页选项改为 **`LED常亮灯` / `闪光灯模式`**（英文 **`LED Lamp` / `Flash Mode`**）；
+  - 采用**零拷贝 32-bit `dataOffset` 字体扩展**重构 `Font[4/33/43]`，将密钥注入区从原 35.9 KiB 压缩至 **8,952 B**，严格收敛于 **`0x081CA000..0x081D0000`（24 KiB，`<= 0x081D0000`）**（因原厂数据截止 `0x081C9377`），与 `x3pro_led_prog`（`0x081D0000..0x081E7FFF`，3,124 B，40 处补丁）**100% 零字节重叠**，无缝叠加 **HYBRID 闪光同步空闲 0%↔拍摄恢复、1800K–10000K 全色温、16 步灯光编程与 `0xF0 0xB0..0xBA` 蓝牙协议**，同时 `Hook_RF_Send2B -> TX2` 与 `RF_PUMP`（`0x0802EF1C`）全自动走 `KEY^ID` 双发，并严守 `0x081EC000..EOF`（含 `0x081F4000` Sony 热靴子镜像）0 改动；
+- **触摸点击 / 长按 PA6 ≈1.5s 双向同步**：共同读写 **`SETTINGS[2]`（`0x2000176A`）** 并掉电持久化：
+  - `0 -> 1`（点击 `KEY ON`）：主屏切金黄 `KEY`，发 `[D5 00]`（使用 `KEY^ID`）提示音并双发 `KEY^ID` + 当前 ID 普通帧；
+  - `-> 0`（点击 `KEY OFF`）：静默关闭、主屏恢复白色 `CH` 并切回 `50024/(ID+1)`；
+- **满功率锁定**：旁路 `PA_POWER_FN`（`0x0802F11C`）的 `0x0802F128` 分支（`ac b1 -> 15 e0`），锁定 `PATABLE = 0xFF`（100% 满功率）；
+- 兼容选项：`--opt touch_ui=false`（`_notouch`）、`--opt led_mgr=false`（`_noled`）、`--opt led_prog=false`（`_nolp`）、`--opt mode=id99`（`_id99`，仍支持功率拓展与 `led_prog` HYBRID 联合双发）。
 
 | 项目 | 结论 |
 |---|---|
 | 固件 | `devices/x3pros/firmware/X3pro_S_v1.11_app.bin`，1,931,868 B（0x1D7A5C） |
 | sha256 | `4b3465cab7975749dd3d109aa1b6f60ee065402869aa88d7b007325def90e103` |
-| 镜像基址 | **`0x08020000`**（`file_offset = vaddr - 0x08020000`） |
-| 镜像范围 | `0x08020000–0x081F7A5C`（1,931,868 B） |
-| 向量表 | 初始 SP = **`0x20270000`**；Reset = **`0x0803139D`** → 处理函数 **`0x0803139C`** |
-| 补丁形态 | 同步字函数 10 B 分流改写 + 2 个发送入口 4 B `B.W` 注入 + `0x081CA000` 注入区 |
-| 开关语义 | **ID=99 → 密钥模式（KEY 帧 + ID99 普通帧双发）；ID=0..98 → 原厂单发** |
-| 输出命名 | `X3pro_S_v1.11_app_key{key:04X}.bin`；G3 容器备用件 `X3pro_S_v1.11_app_key{key:04X}_container.bin` |
-| 设备元数据 | id `x3pros`、name `Godox X3 Pro (X3 Pro trigger, S)`、kind `trigger`、model `X3 Pro S`、firmware_version `V1.11` |
-| 补丁模块 | [`keypatch/devices/x3pros.py`](../../keypatch/devices/x3pros.py)（S 版；行为设计与 C 版 `x3pro.py` 同源，地址常量不同） |
-| 验证状态 | 静态 + Unicorn 调用级（离线）；--verify **25 项 PASS / 0 FAIL**（含原厂自证），静态复核 37 项 PASS；整机模拟器**未建立**；实机**未验证** |
+| 镜像基址 / 范围 | **`0x08020000`** / `0x08020000–0x081F7A5C`（`0x081EC000..EOF` 含 `0x081F4000` Sony 热靴子镜像 0 改动） |
+| 开关与设置 | `SETTINGS=0x20001768`：`[+1]=ID`、`[+2]=KEY_ON`（`0x2000176A` 掉电记忆）；PA6/队列辅助 `0x20001096..0x2000109B` |
+| 主屏 KEY / 功率拓展 / UI / 字体 | `PA_POWER_FN=0x0802F11C`（`0x0802F128: ac b1 -> 15 e0`）；`UI_DIST_SET_FN=0x08088A98`（`Model::setSetting=0x0807E29C`）；`tid_ch=638` / `TopBar=0x0808678C`（`inv_bw=0x080869C8`） / `ModelListener=0x080B9484->0x08082475`；`RF_PUMP=0x0802EF1C`；`Font[4/33/43]`（`0x0803988C/88/5C`、`0x0803A194/90/56`、`0x0803A214/10/D6`）；功率 `PWR_ADJ=0x0802BDC4`、`sgp=0x0807E060`、`minp=0x0807EB9A`、`str_512=0x081C83EC`、`GroupCard=0x08078244`（`shift=0x58`）、`pm=0x080829F0`、`fmt=0x08083310` |
+| 注入区与防碰撞洞 | 密钥代码洞 `0x081CA000..0x081D0000` 实占 **8,952 B / 24,576 B**（严格 `<= 0x081D0000`）；`x3pro_led_prog` 独占 `0x081D0000` 起 **3,124 B**（40 处补丁，0 字节重叠）；输出长度不变，总差异 **11,466 B**（`id99` 10,482 B / `notouch` 10,678 B / `noled` 1,976 B / `nolp` 8,329 B） |
+| 补丁模块 | [`keypatch/devices/x3pros.py`](../../keypatch/devices/x3pros.py) + [`keypatch/families/x3pro_family.py`](../../keypatch/families/x3pro_family.py) + 只读叠加 [`keypatch/x3pro_led_prog.py`](../../keypatch/x3pro_led_prog.py) |
+| 验证状态 | 双密钥（`0xD798` / `0x6B21`）`verify()` **145/145 PASS**（默认）/ **86 PASS**（`id99`）/ **112 PASS**（`notouch`）/ **113 PASS**（`noled`）/ **137 PASS**（`nolp`），自动选项检测 100% PASS |
 
 ---
 
@@ -237,22 +229,24 @@ GPIO 恢复 → 清忙标志。
 
 ---
 
-## 4. 用户可见行为
+## 4. 用户可见行为（兼容模式 `--opt mode=id99` 对比默认 `keybtn`）
+
+> 默认 `mode="keybtn"` 不占用 `ID=99`（详见 §0，全 ID 0..99 均按 `SYNC = KEY ^ (ID & 0x7F)` 隔离）。以下说明仅针对显式指定 **`--opt mode=id99`** 的旧版兼容档：
 
 | ID 菜单 | 模式 | 每帧发射行为 | 同步字 |
 |---|---|---|---|
-| **99** | **密钥模式** | **双发**：`SYNC=KEY` 发一帧（引闪密钥灯）→ `SYNC=0x01F4` 再发一帧（引闪同频道 ID=99 的原厂灯）→ 恢复 `SYNC=KEY` | `KEY` 与 `0x01F4`（= `50024/(99+1)`） |
+| **99** | **密钥模式（`mode=id99`）** | **双发**：`SYNC=KEY^99` 发一帧（引闪密钥灯）→ `SYNC=0x01F4` 再发一帧（引闪同频道 ID=99 的原厂灯）→ 恢复 `SYNC=KEY^99` | `KEY^99` 与 `0x01F4`（= `50024/(99+1)`） |
 | **0..98** | 普通模式 | **原厂单发**（行为与未打补丁的固件一致） | `50024/(ID+1)` |
 
 要点：
 
 - **为什么 ID=99 要双发**：`ID=99` 的原厂同步字是 `floor(50024/100) = 500 (0x01F4)`。
-  密钥模式第一帧用私有 KEY（只有打过补丁的灯认），第二帧用 `0x01F4`（同频道、ID=99 的
+  密钥模式第一帧用私有 **`KEY ^ 99`（即 `common.private_sync(key, 99)`）**（与支持 CH+ID 双区分的灯端 `ID=99` 精确匹配），第二帧用 `0x01F4`（同频道、ID=99 的
   原厂灯认），因此**密钥灯与普通灯可以在同一套系统里一起闪**；
-- **恢复 `SYNC=KEY` 的意义**：双发结束后把同步字写回 KEY，异步队列/中断路径随后发出的帧
+- **恢复 `SYNC=KEY^99` 的意义**：双发结束后把同步字写回 `KEY^99`，异步队列/中断路径（含 `RF_PUMP`）随后发出的帧
   仍使用密钥同步字；
 - **普通模式（ID=0..98）没有任何额外发射**，连时序都保持原厂；
-- 菜单操作本身完全沿用原厂（ID 项、+1/+10 步进、上限 99），补丁**不新增/不修改任何 UI**。
+- `mode=id99` 下可独立搭配默认 `led_mgr=True`（常亮灯菜单改名与字形补全）或 `--opt led_mgr=false`（不改 UI/字体）。
 
 ---
 
@@ -273,10 +267,11 @@ GPIO 恢复 → 清忙标志。
 注入区里的 `inj_sync`（进入时 `r0 = ID`、`r2 = 1`、`r3 = ID`、`{r4,lr}` 已入栈）：
 
 ```asm
+; mode=id99（默认 keybtn 模式改为检查 KEY_ON != 0 并计算 r4 = KEY ^ (ID & 0x7F)）
 inj_sync:
     cmp   r0, #99            ; 密钥模式？
     bne   inj_sync_orig
-    movw  r4, #KEY           ; 是：r4 = 私有 KEY
+    movw  r4, #(KEY ^ 99)    ; 是：r4 = KEY ^ 99（common.private_sync(KEY, 99)）
     b.w   0x0802F0D0         ; 回到原厂：写 SYNC1/SYNC0 + SCAL/延时
 inj_sync_orig:
     movw  r4, #0xC368        ; 否：原厂 10 字节原样重放

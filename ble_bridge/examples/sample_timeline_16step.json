@@ -1,0 +1,47 @@
+{
+  "name": "三品牌16步创意灯光编程与快门同步方案（对齐 STM32U5 实机 0xB0..0xBA）",
+  "description": "演示神牛 Mesh + 智云 ZYBL + 斯丹德 SIS 协同 16 步灯光编程序列，并配置 X3 Pro HYBRID 快门常亮灯同步脉冲",
+  "global_config": {
+    "enable_timeline": true,
+    "enable_flash_sync": true,
+    "enable_uart_push": true,
+    "mute_xenon_in_led_only": false,
+    "brands": ["godox_24g", "godox_mesh", "zhiyun_zybl", "sidande_sis"],
+    "sync_mode": "HYBRID",
+    "flashlight_mode": 1
+  },
+  "flash_sync": {
+    "pulse_ms": 100,
+    "peak_dim": 100,
+    "peak_cct_k": 5600,
+    "base_dim": 10,
+    "base_cct_k": 3200,
+    "block_preflash": true,
+    "sync_gid": 10
+  },
+  "manual_test_fire": {
+    "enabled": true
+  },
+  "timeline": {
+    "loop_count": 2,
+    "auto_play": true,
+    "steps": [
+      { "step_idx": 0,  "dur_ms": 500,  "fade": false, "brands": ["godox_mesh", "zhiyun_zybl", "sidande_sis"], "gid": 10, "mode": "CCT", "dim": 20,  "cct_k": 2700 },
+      { "step_idx": 1,  "dur_ms": 800,  "fade": true,  "brands": ["godox_mesh", "zhiyun_zybl", "sidande_sis"], "gid": 10, "mode": "CCT", "dim": 60,  "cct_k": 3200 },
+      { "step_idx": 2,  "dur_ms": 800,  "fade": true,  "brands": ["godox_mesh", "zhiyun_zybl", "sidande_sis"], "gid": 10, "mode": "CCT", "dim": 100, "cct_k": 5600 },
+      { "step_idx": 3,  "dur_ms": 600,  "fade": true,  "brands": ["godox_mesh", "zhiyun_zybl", "sidande_sis"], "gid": 10, "mode": "CCT", "dim": 85,  "cct_k": 6500 },
+      { "step_idx": 4,  "dur_ms": 600,  "fade": true,  "brands": ["godox_mesh", "sidande_sis"],                "gid": 10, "mode": "CCT", "dim": 75,  "cct_k": 9000 },
+      { "step_idx": 5,  "dur_ms": 500,  "fade": true,  "brands": ["godox_mesh", "zhiyun_zybl", "sidande_sis"], "gid": 10, "mode": "HSI", "dim": 90,  "hue": 0,   "sat": 100 },
+      { "step_idx": 6,  "dur_ms": 500,  "fade": true,  "brands": ["godox_mesh", "zhiyun_zybl", "sidande_sis"], "gid": 10, "mode": "HSI", "dim": 90,  "hue": 60,  "sat": 100 },
+      { "step_idx": 7,  "dur_ms": 500,  "fade": true,  "brands": ["godox_mesh", "zhiyun_zybl", "sidande_sis"], "gid": 10, "mode": "HSI", "dim": 90,  "hue": 120, "sat": 100 },
+      { "step_idx": 8,  "dur_ms": 500,  "fade": true,  "brands": ["godox_mesh", "zhiyun_zybl", "sidande_sis"], "gid": 10, "mode": "HSI", "dim": 90,  "hue": 240, "sat": 100 },
+      { "step_idx": 9,  "dur_ms": 500,  "fade": true,  "brands": ["godox_mesh", "zhiyun_zybl", "sidande_sis"], "gid": 10, "mode": "HSI", "dim": 90,  "hue": 256, "sat": 100 },
+      { "step_idx": 10, "dur_ms": 500,  "fade": true,  "brands": ["godox_mesh", "zhiyun_zybl", "sidande_sis"], "gid": 10, "mode": "HSI", "dim": 90,  "hue": 300, "sat": 85 },
+      { "step_idx": 11, "dur_ms": 1000, "fade": false, "brands": ["godox_mesh", "sidande_sis"],                "gid": 10, "mode": "FX",  "dim": 100, "cct_k": 5600, "fx_grp": 1, "fx_sub": 1 },
+      { "step_idx": 12, "dur_ms": 1000, "fade": false, "brands": ["godox_mesh", "sidande_sis"],                "gid": 10, "mode": "FX",  "dim": 100, "cct_k": 6500, "fx_grp": 4, "fx_sub": 10 },
+      { "step_idx": 13, "dur_ms": 800,  "fade": false, "brands": ["godox_mesh", "zhiyun_zybl", "sidande_sis"], "gid": 10, "mode": "CCT", "dim": 100, "cct_k": 5600, "wait_shutter_trigger": true },
+      { "step_idx": 14, "dur_ms": 600,  "fade": true,  "brands": ["godox_mesh", "zhiyun_zybl", "sidande_sis"], "gid": 10, "mode": "CCT", "dim": 30,  "cct_k": 4300 },
+      { "step_idx": 15, "dur_ms": 500,  "fade": true,  "brands": ["godox_mesh", "zhiyun_zybl", "sidande_sis"], "gid": 10, "mode": "OFF", "dim": 0,   "cct_k": 5600 }
+    ]
+  }
+}

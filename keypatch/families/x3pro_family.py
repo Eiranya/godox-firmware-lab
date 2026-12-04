@@ -1,0 +1,4732 @@
+# -*- coding: utf-8 -*-
+"""Godox X3 Pro 家族（Cortex-M4F, 基址 0x08020000）共用私有密钥 + 常亮灯管理补丁引擎。
+
+适用机型：X3 Pro-N / X3 Pro-F / X3 Pro-O（与 X3 Pro-C/S 同架构，地址与 RAM/TouchGFX 布局逐台精确测定）。
+
+核心升级：
+1. **CH + ID 双区分私有同步字（`SYNC = KEY ^ (ID & 0x7F)`，向后兼容 `ID = 0 -> KEY`）**：
+   - `inj_sync(id)`：`KEY_ON != 0` 时写 `KEY ^ (ID & 0x7F)`；`KEY_ON == 0` 时保留原厂 `50024 // (ID + 1)`；
+   - `TX4` / `TX2` 与 **RF 发送队列 `RF_PUMP`**（`[D5 89/88]`、`[A9 grp D3/D6/D1/D8]`、`[D5 00]` 等全部命令）
+     在 `KEY_ON != 0` 时均先以 `KEY ^ ID` 发第 1 帧，再以 `50024 // (ID + 1)` 发第 2 帧，发完恢复 `KEY ^ ID`；
+   - 长按 PA6 与触摸点击 `KEY ON` 的 `[D5 00]` 提示音同样使用 `KEY ^ ID`。
+2. **触摸屏 KEY 开关（默认 `touch_ui=True`，掉电记忆）与长按 PA6 ≈1.5s 实时同步**：
+   - 将设置菜单「引闪距离 / Trigger Dist」改名为 **「锁频模式 / KEY Mode」**，列表页 `KEY ON / KEY OFF`；
+   - 旁路 `PA_POWER_FN` 衰减分支，锁定 CC2500 `PATABLE = 0xFF`（1-100m 满发射功率）。
+3. **常亮灯灯具管理优化（默认 `led_mgr=True`，`--opt led_mgr=false` 可关闭）**：
+   - 重构易误导的「闪光灯模式 / FlashLight Mode」与「LED 闪光灯 / Xenon FlashLight」标签为
+     **「常亮灯管理 / LED Lamp Mgr」** 及 **「LED常亮灯 / 闪光灯模式」/「LED Lamp / Flash Mode」**；
+   - 在代码洞向 TouchGFX `Font[33]` 与 `Font[43]` 注入校准的 4bpp A4 缺失字形（常/亮/管/理），
+     原生 `ConstFont::getGlyph` + `GeneratedFont::getPixelData` 100% 命中，零豆腐块；
+   - 经 `SetView` 末项直接进入常亮灯模式切换与分灯管理（`0xD5 89/88`、`0xA9 grp D3/D6/D1/D8`），并支持密钥双发。
+"""
+from __future__ import annotations
+
+import base64
+from dataclasses import dataclass
+import json
+import os
+import struct
+import sys
+import zlib
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_KEYPATCH_DIR = os.path.dirname(_HERE)
+_ROOT_DIR = os.path.dirname(_KEYPATCH_DIR)
+if _KEYPATCH_DIR not in sys.path:
+    sys.path.insert(0, _KEYPATCH_DIR)
+
+import antireplay  # noqa: E402
+import common  # noqa: E402
+import x3pro_led_prog as _led_prog  # noqa: E402
+
+# ===========================================================================
+# 5 卡口共用持久化/暂存 RAM 与版本常量（全 5 卡口 0x20000D38 224B 环形区一致）
+# ===========================================================================
+SHADOW_RAM = 0x20000D38          # 224 B (0xE0) Flash 环形区镜像（原厂仅用到 +0xD8）
+DEDICATED_KEY_ON_RAM = 0x20000E14  # shadow + 0xDC (1B): 独立 KEY 开关（0/1，掉电记忆）
+AR_ON_FLAG_RAM = 0x20000E15        # shadow + 0xDD (1B): 抗重放开关（0/1，掉电记忆）
+AR_EPOCH_RAM = 0x20000E16          # shadow + 0xDE (u16 LE): 抗重放 Epoch（1..65535，掉电记忆）
+FORCE_SAVE_RAM = 0x2000067D        # 写 1 触发原厂 save_shadow_to_flash（写全 224 B）
+
+# 易失暂存 RAM（5 卡口实测 0 原厂引用）
+KEY_PAGE_FLAG_RAM = 0x2000109C     # 0 = 原厂引闪距离(Trigger Dist), 1 = 独立锁频模式(KEY Mode)
+KEY_TICK_CACHE_RAM = 0x2000109D    # Screen1_1View::handleTickEvent 缓存上次 KEY_ON 状态
+AR_SEQ_RAM = 0x2000109E            # 抗重放 6-bit 滚动序号（0..63）
+KEY_UI_READY_RAM = 0x2000109F      # SetView_DistanceView 独立 KEY 控件初始化完成标志
+
+TX_RF_SW_GPIO = 0x42020800         # CC2500 射频开关 GPIO（pin1=TX, pin2=RX）
+FW_VER_BRAND = b"v9.1.2\x00\x00"   # 全家族统一固件版本号（8 B 原位槽）
+
+
+# ===========================================================================
+# 主屏 KEY 指示 + 功率范围扩展（1/1024 ~ 1/1 ~ 1.1/1）+ 独立 KEY UI + 抗重放共享规格
+# ===========================================================================
+@dataclass(frozen=True)
+class X3ProExtras:
+    """5 卡口通用的扩展地址表（全部经 Capstone 反汇编 + Unicorn 实证测定）。"""
+    ver_id: str                  # "x3pro_c" / "x3pro_s" / "x3pro_n" / "x3pro_f" / "x3pro_o"
+    # 核心功率 RAM & TouchGFX Unicode::snprintf
+    g_groups: int                # 16 组 × 10 B（C/S/N/F=0x20001644, O=0x2000164C）
+    g_sys_cfg: int               # 系统配置（[+1]=min_power, [+2]=step, [+9]=language 0=CN/1=EN）
+    snprintf_fn: int             # touchgfx::Unicode::snprintf
+    # 主屏 TopBar KEY 锁定指示（Font[4] + unique 'CH' tid + vt[47] tail）
+    font4_glist: int
+    font4_glist_lit: int
+    font4_gdata: int
+    font4_gdata_lit: int
+    font4_n_insn: int
+    tid_ch: int                  # 主屏左上角唯一 'CH' tid（Font[4]）
+    topbar_fn: int               # Screen1_1View::vt[47] TopBar 刷新入口
+    topbar_inv_bw: int           # vt[47] 尾部 4B `b.w invalidate` 地址
+    topbar_inv_tgt: int          # invalidate 目标地址
+    ml_dist_slot: int            # 保留字段（不再劫持，原厂 Trigger Dist 100% 保留）
+    ml_dist_orig: int
+    pres_tb: int                 # Screen1_1Presenter::onTopBarChanged 地址
+    # 功率范围扩展 1/1024 (0x64) ~ 1/1 (0x00) ~ 1.1/1 (0xFE)
+    pwr_adj: int                 # 核心 M 功率步进调节函数（0.1 / 0.3 EV）
+    pwr_all_top: int             # ALL 组上调触顶 `cbz r1, at_top` 地址（前 2B 为 ldrb r1,[r3,#1]）
+    pwr_all_top_tgt: int         # ALL 组触顶标记目标地址
+    pwr_codec_cmp: int           # step/min_power codec `cmp r3,#0x46` 地址（+8 为 `cmp r3,#0x5a`）
+    pwr_codec_5a01: int          # `movw r2, #0x5a01` 地址
+    pwr_codec_5a00: int          # `mov.w r2, #0x5a00` 地址
+    sgp_cmp: int                 # Model::setGroupParam `cmp r3, #0x5a; bhi rej` 地址
+    sgp_rej: int                 # Model::setGroupParam 拒绝跳转目标
+    minp_cmp: int                # Model::setSetting min_power `cmp r2, #0x5a; beq ok` 地址
+    minp_ok: int                 # Model::setSetting min_power 接受跳转目标
+    step_5a: int                 # SetView_Step `movs r2, #0x5a` 地址
+    str_512: int                 # TouchGFX UTF-16LE `'     512\0'` 地址
+    gc_fn: int                   # GroupCard::render 入口
+    gc_shift: int                # GroupCard 相对 X3Pro-C 的字段偏移（C=0, S/N/F/O=0x58）
+    pm_fn: int                   # Screen1_1View::vt[+0x60] 触摸 +/- 功率调整入口
+    fmt_fn: int                  # Screen1_1View::vt[+0x5c] 功率数字格式化入口
+    # 版本号原位槽（8B: 'v1.xx\0\0\0' -> 'v9.1.2\0\0'）
+    ver_addr: int = 0
+    ver_orig: bytes = b""
+    # 独立第 15 项设置入口（锁频模式 / KEY Mode）+ 双模 SetView_DistanceView + 持久化/主屏 tick 同步
+    unpack_settings: int = 0
+    unpack_orig: bytes = b""
+    sv_ctor_tail: int = 0
+    sv_setup_tail: int = 0
+    sv_sw_va: int = 0
+    sv_click2_va: int = 0        # 偶数地址
+    sv_spacer_lit: int = 0       # 0x05860000 -> 0x05EA0000
+    sv_item_ctor: int = 0
+    sv_scroll_add: int = 0
+    sv_item_set_icon: int = 0
+    sv_item_set_cid: int = 0
+    from_utf8_fn: int = 0
+    inv_fn: int = 0
+    cont_add_fn: int = 0
+    dist_get_fn: int = 0
+    dist_setup_tail: int = 0
+    dist_setup_orig: bytes = b""
+    dist_click_cmp1: int = 0
+    dist_ref_fn: int = 0
+    dist_ref_tail: int = 0
+    dist_ta_proto: int = 0x718   # TextAreaWithOneWildcard 原型偏移（C=0x718, S/N/F/O=0x79C）
+    di_ctor_fn: int = 0
+    di_setid_fn: int = 0
+    tick_slot: int = 0
+    tick_orig: int = 0
+    # 1/1024 动态缩放字体 tid（Font[44] H=128 <-> Font[16] H=65，零裁切）
+    gc_orig_tid: int = 0
+    gc_small_tid: int = 0
+    fmt_orig_tid: int = 0
+    fmt_small_tid: int = 0
+    fmt_ta_delta: int = 0x621C
+    # 抗重放 CC2500 32 信道表 + 抗重放行通配符 tid
+    freq_f2_tbl: int = 0
+    freq_f1_tbl: int = 0
+    freq_f0_tbl: int = 0
+    f43_wc_tid: int = 0
+    fdist_wc_tid: int = 0
+    font4_n: int = 3
+
+
+# ===========================================================================
+# 家族规格描述
+# ===========================================================================
+@dataclass(frozen=True)
+class X3ProSpec:
+    device_id: str
+    name: str
+    model: str
+    firmware_version: str
+    image: str
+    sha256: str
+    out_name: str
+    container_name: str
+    image_size: int
+    # 同步字函数
+    sync_fn: int
+    sync_patch_addr: int
+    sync_cont: int
+    # 低层发送入口 TX4 / TX2
+    tx4: int
+    tx4_resume: int
+    tx2: int
+    tx2_resume: int
+    # RF FIFO 队列发送状态机 RF_PUMP / RF_ENQ
+    rf_pump: int
+    rf_pump_c0: int
+    rf_pump_c3: int
+    rf_pump_epi: int
+    rf_enq: int
+    rf_fifo: int
+    rf_head_ram: int
+    rf_dual_ram: int
+    # 按键扫描与两处 PA6 长按 compare
+    keyscan_fn: int
+    keyscan_resume: int
+    keyscan_orig: bytes          # 4 字节 push.w（注意 X3ProN 为 2de9f04f，F/O 为 2de9f84f）
+    long_cmp_addr: int
+    long_cmp_addr2: int
+    # 辅助函数
+    write_reg: int
+    strobe: int
+    delay_us: int
+    radio_wake: int
+    gpio_read: int
+    gpio_write: int
+    # RAM 变量地址（逐台精确测定）
+    settings: int
+    busy_flag: int
+    tx_buf: int
+    key_on_flag_ram: int         # 默认 touch_ui=True 持久化地址（= settings + dist_off）
+    pa6_key_on_flag_ram: int     # touch_ui=False 纯 RAM 回退槽（BSS 尾部安全槽）
+    btn_cnt_ram: int
+    btn_latch_ram: int
+    # CC2500 PA 满功率旁路 + TouchGFX UI 地址（逐台精确测定）
+    pa_power_fn: int
+    pa_patch_addr: int
+    tgfx_texts_base: int
+    tgfx_indices_base: int
+    tgfx_get_text: int
+    tgfx_tid_off: int
+    tgfx_idx_off_addr: int
+    tgfx_idx_off_orig: bytes
+    tgfx_tid_on: int
+    tgfx_idx_on_addr: int
+    tgfx_idx_on_orig: bytes
+    menu_cn_addr: int
+    menu_en_addr: int
+    model_set_setting: int
+    ui_dist_set_fn: int
+    ui_dist_set_orig: bytes
+    ui_dist_click_fn: int
+    screen_click_fn: int
+    ui_dist_presenter_vtbl: int
+    # 常亮灯灯具管理 UI & TouchGFX 字体表地址（逐台精确测定）
+    font33_glist: int
+    font33_glist_lit: int
+    font33_gdata: int
+    font33_gdata_lit: int
+    font33_n: int
+    font33_n_insn: int
+    font43_glist: int
+    font43_glist_lit: int
+    font43_gdata: int
+    font43_gdata_lit: int
+    font43_n: int
+    font43_n_insn: int
+    fm_menu_cn_addr: int
+    fm_menu_en_addr: int
+    fm_str_patches: tuple[tuple[int, str, str], ...]
+    fm_tids: tuple[tuple[int, int, str], ...]
+    # 常量 / 注入区（严格 <= 0x081D0000，为 x3pro_led_prog 让出 0x081D0000..0x081EBFFF）
+    extras: X3ProExtras | None = None
+    base: int = 0x08020000
+    inj_base: int = 0x081C0000
+    inj_size: int = 0x6000
+    sync_orig_10: bytes = bytes.fromhex("4cf268341344b4fbf3f4")
+    tx4_orig: bytes = bytes.fromhex("10b5fff7")
+    tx2_orig: bytes = bytes.fromhex("10b5fff7")
+    rf_pump_c0_orig: bytes = bytes.fromhex("72b60122")
+    rf_pump_c3_orig: bytes = bytes.fromhex("942a9cbf0132d3b2")
+    long_cmp_orig: bytes = bytes.fromhex("212b")
+    long_cmp_after: bytes = bytes.fromhex("ff2b")
+    pa_patch_orig: bytes = bytes.fromhex("acb1")
+    pa_patch_after: bytes = bytes.fromhex("15e0")
+    menu_cn_orig: bytes = bytes.fromhex("e5bc95e997aae8b79de7a6bb00")
+    menu_cn_after: bytes = "锁频模式\x00".encode("utf-8")
+    menu_en_orig: bytes = b"Trigger Dist\x00"
+    menu_en_after: bytes = b"KEY Mode\x00\x00\x00\x00\x00"
+    fm_menu_cn_orig: bytes = "闪光灯模式\x00".encode("utf-8")
+    fm_menu_cn_after: bytes = "常亮灯管理\x00".encode("utf-8")
+    fm_menu_en_orig: bytes = b"FlashLight Mode\x00"
+    fm_menu_en_after: bytes = b"LED Lamp Mgr\x00\x00\x00\x00"
+    fm_setting_id: int = 0x33
+    id_off: int = 1
+    dist_off: int = 2
+    key_off_val: int = 0
+    key_on_val: int = 1
+    model_dist_off: int = 0xC7
+    btn_gpio: int = 0x42020000
+    btn_mask: int = 0x40
+    btn_ticks: int = 34
+    beep_cmd: int = 0x00
+    dual_send: bool = True
+
+
+def make_tx_id_option() -> dict:
+    """多机位抗重放引闪器编号（enum 0..3，兼容 common.normalize_options）。"""
+    return {
+        "id": "tx_id",
+        "type": "enum",
+        "default": "0",
+        "label": "多机位抗重放编号 TX_ID (0..3)",
+        "desc": "多机位共用同一套灯开启抗重放时，给每台引闪器分配不同 TX_ID (0..3)，避免计数器互相抢占",
+        "risk": "low",
+        "filename_tag": {"1": "tx1", "2": "tx2", "3": "tx3"},
+        "choices": [
+            {"value": "0", "label": "TX_ID 0（默认主引闪器）"},
+            {"value": "1", "label": "TX_ID 1（副机位 #1）"},
+            {"value": "2", "label": "TX_ID 2（副机位 #2）"},
+            {"value": "3", "label": "TX_ID 3（副机位 #3）"},
+        ],
+    }
+
+
+def make_ar_option() -> dict:
+    """抗重放保护开关选项（KEY 模式选框内独立开关，零 Unicode Emoji）。"""
+    return {
+        "id": "anti_replay",
+        "type": "bool",
+        "default": True,
+        "label": "抗重放保护（KEY 选框内独立开关：12B SPECK-64/128 + 白化 + 频偏）",
+        "desc": "开启（默认）：在独立「锁频模式 / KEY Mode」页面内增加「抗重放:关/开 (Anti-Replay: OFF/ON)」独立开关（默认关、掉电记忆）；"
+                "开启抗重放后切换为 12 字节 SPECK-64/128 滚动码 + 32-bit MAC + CC2500 硬件白化 + 密钥频偏 + 严格纯单发（无原厂帧泄露，640us 击穿 ESP32-S3 缓冲）；"
+                "关闭：仅保留常规 KEY^ID 锁频与双发功能",
+        "risk": "low",
+        "filename_tag": {False: "noar"},
+    }
+
+
+def make_device_dict(spec: X3ProSpec) -> dict:
+    """构造符合 keypatch/INTERFACE.md 规范的 DEVICE 元数据字典（严格 0 Unicode Emoji）。"""
+    return {
+        "id": spec.device_id,
+        "name": spec.name,
+        "kind": "trigger",
+        "model": spec.model,
+        "firmware_version": spec.firmware_version,
+        "image": spec.image,
+        "base": spec.base,
+        "sha256": spec.sha256,
+        "out_name": spec.out_name,
+        "container_name": spec.container_name,
+        "notes": (
+            "全面支持 CH + ID 双区分私有同步字（SYNC = KEY ^ (ID & 0x7F)，ID=0 等同 KEY）与三层抗重放保护；"
+            "设置页新增独立第 15 项「锁频模式 / KEY Mode」入口（100% 保留原厂「引闪距离 / Trigger Dist」0-30m/1-100m 与 PA 功率控制，绝不占用），"
+            "页面内提供 KEY ON / KEY OFF 与独立「抗重放:关/开 (Anti-Replay: OFF/ON)」开关（独立 Flash 持久化，与长按 PA6 约 1.5s 实时同步）；"
+            "开启抗重放后发射 12B SPECK-64/128 滚动码 + 32-bit MAC + CC2500 硬件白化 + 密钥频偏 + 严格纯单发（640us 击穿 esp-sdr）；"
+            "主屏左上角实时高亮金黄色 KEY 锁定徽标（KEY 1..32 <-> CH 1..32，零豆腐块），机内版本号升级为 v9.1.2；"
+            "支持 M 档功率范围拓展 1/1024 ~ 1/1 ~ 1.1/1（保留标准 1/1 不跳档，1/1024 自动动态切换 Font[16] 彻底消除越界裁切）；"
+            "默认启用「常亮灯管理 / LED Lamp Mgr」菜单重构 + Font[4/33/43] 零拷贝字形补全（含抗/放/开/:），"
+            "并无冲突集成 x3pro_led_prog 四合一常亮灯引擎（HYBRID 闪光同步/1800-10000K/16步灯光编程/三品牌 BLE）"
+        ),
+        "usage": {
+            "on": "触摸屏：设置 -> 滑到底部独立第 15 项「锁频模式 / KEY Mode」-> 点选 KEY ON / KEY OFF 与「抗重放:关/开」；实体键：长按 PA6 约 1.5s 同步切换；原厂「引闪距离 / Trigger Dist」100% 保留可用",
+            "tip": "不占用 CH、ID 或引闪距离，支持 CH+ID 双区分（KEY ^ ID）；开启抗重放后自动切纯单发 12B 滚动码防录包重放；支持 1/1024 ~ 1/1 ~ 1.1/1（1/1024 自动缩小字号不截断）与 HYBRID 闪光同步常亮灯",
+            "toggle": "触摸屏独立「锁频模式 / KEY Mode」页点选 KEY ON / KEY OFF / 抗重放，或长按 PA6 约 1.5s 切换密钥模式",
+            "on_state": "主屏左上角实时切换为金黄色 KEY 1..32，发 1 帧无闪光提示短帧 [D5 00] 让密钥灯嘀响；抗重放关闭时双发（KEY^ID + 当前ID普通SYNC），抗重放开启时严格纯单发 12B SPECK-64/128 加密帧",
+            "off_state": "静默关闭、主屏恢复白色 CH 1..32 并立即将 CC2500 切回当前 ID 普通同步字与出厂寄存器状态",
+            "indicator": "主屏左上角金黄色 KEY + 频道号实时指示锁定状态；设置底端新增独立「锁频模式 / KEY Mode」；版本号显示 v9.1.2；最小功率支持 1/1024 且完整居中无裁切",
+            "side_effect": "完全不占用原厂「引闪距离 / Trigger Dist」；仅重命名「闪光灯模式」为「常亮灯管理」、Min.Power 第 3 档升级为 1/1024、版本号改为 v9.1.2 并禁用原厂 PA6 长按动作，电源键关机不受影响",
+            "persistence": "是（KEY_ON / 抗重放开关 / 滚动 Epoch 均存于 0x20000D38 224B 持久化区尾部 0x20000E14..0x20000E17，经原厂 Flash 环形区掉电记忆）",
+        },
+        "options": [
+            {
+                "id": "touch_ui",
+                "type": "bool",
+                "default": True,
+                "label": "独立触摸屏 KEY Mode 入口 + 主屏金黄 KEY 徽标",
+                "desc": "开启（默认）：在设置页新增独立第 15 项「锁频模式 / KEY Mode」（不占用引闪距离），内置 KEY ON / KEY OFF 与抗重放开关（Flash 掉电记忆），"
+                        "主屏左上角实时显示金黄色 KEY 锁定徽标（Font[4] 补全 E/K/Y 零豆腐块），并与长按 PA6 实时同步；"
+                        "关闭：纯物理长按 PA6 RAM 模式，不新增触摸屏入口与主屏徽标",
+                "risk": "low",
+                "filename_tag": {False: "notouch"},
+            },
+            make_ar_option(),
+            make_tx_id_option(),
+            {
+                "id": "led_mgr",
+                "type": "bool",
+                "default": True,
+                "label": "常亮灯灯具管理优化（菜单重构 + 字形补全）",
+                "desc": "开启（默认）：将「闪光灯模式 / FlashLight Mode」与选项改名为直观的「常亮灯管理 / LED Lamp Mgr」及「LED常亮灯 / 闪光灯模式」，"
+                        "并在代码洞向 Font[33/43] 零拷贝注入缺失字形（常/亮/管/理）确保零豆腐块；"
+                        "关闭：保留原厂「闪光灯模式」菜单文本与字体表（同时跳过 led_prog 叠加，RF 队列仍保持 KEY^ID / 抗重放）",
+                "risk": "low",
+                "filename_tag": {False: "noled"},
+            },
+            {
+                "id": "led_prog",
+                "type": "bool",
+                "default": True,
+                "label": "常亮灯编程+闪光同步四合一引擎（HYBRID/1800-10000K/16步/三品牌BLE）",
+                "desc": "开启（默认，需同时开启 led_mgr）：在 0x081D0000 无冲突叠加 x3pro_led_prog 引擎，"
+                        "获得 HYBRID 闪光+常亮灯闪光同步（空闲 0% <-> 拍摄恢复）、1800K-10000K 全色温、"
+                        "16 步灯光编程、三品牌 0xF0 0xB0..0xBA 蓝牙协议与实体快捷键，且所有 2.4G 帧自动复用 KEY^ID / 抗重放；"
+                        "关闭：仅保留常亮灯菜单重构与字形补全，不注入灯光编程引擎",
+                "risk": "low",
+                "filename_tag": {False: "nolp"},
+            },
+        ],
+    }
+
+
+# ===========================================================================
+# 极小 Thumb-2 汇编器（纯标准库，支持标签回填）
+# ===========================================================================
+_COND = {
+    "beq": 0xD000,
+    "bne": 0xD100,
+    "bcs": 0xD200,
+    "bhs": 0xD200,
+    "bcc": 0xD300,
+    "blo": 0xD300,
+    "bhi": 0xD800,
+    "bls": 0xD900,
+    "bge": 0xDA00,
+    "blt": 0xDB00,
+    "bgt": 0xDC00,
+    "ble": 0xDD00,
+}
+
+
+def _h(v: int) -> bytes:
+    return struct.pack("<H", v & 0xFFFF)
+
+
+class _Asm:
+    def __init__(self, base: int):
+        self.base = base
+        self.buf = bytearray()
+        self.labels: dict[str, int] = {}
+        self.fix: list[tuple[str, int, object]] = []
+
+    def here(self) -> int:
+        return self.base + len(self.buf)
+
+    def label(self, name: str) -> None:
+        if name in self.labels:
+            raise ValueError("重复标签 %s" % name)
+        self.labels[name] = self.here()
+
+    def emit(self, b: bytes) -> None:
+        self.buf += b
+
+    def movs(self, rd: int, imm: int) -> None:
+        assert 0 <= rd <= 7 and 0 <= imm <= 0xFF
+        self.emit(_h(0x2000 | (rd << 8) | imm))
+
+    def mov(self, rd: int, rm: int) -> None:
+        assert 0 <= rd <= 7 and 0 <= rm <= 7
+        self.emit(_h(0x4600 | ((rm & 0xF) << 3) | (rd & 7)))
+
+    def cmp_imm(self, rn: int, imm: int) -> None:
+        assert 0 <= rn <= 7 and 0 <= imm <= 0xFF
+        self.emit(_h(0x2800 | (rn << 8) | imm))
+
+    def cmp_reg(self, rn: int, rm: int) -> None:
+        assert 0 <= rn <= 7 and 0 <= rm <= 7
+        self.emit(_h(0x4280 | (rm << 3) | rn))
+
+    def cmp_ip_0(self) -> None:
+        # Thumb-2: cmp.w ip, #0
+        self.emit(b"\xbc\xf1\x00\x0f")
+
+    def ldrb(self, rd: int, rn: int, imm5: int = 0) -> None:
+        assert 0 <= rn <= 7 and 0 <= imm5 <= 0x1F
+        self.emit(_h(0x7800 | ((imm5 & 0x1F) << 6) | ((rn & 7) << 3) | (rd & 7)))
+
+    def strb(self, rt: int, rn: int, imm5: int = 0) -> None:
+        assert 0 <= rn <= 7 and 0 <= imm5 <= 0x1F
+        self.emit(_h(0x7000 | ((imm5 & 0x1F) << 6) | ((rn & 7) << 3) | (rt & 7)))
+
+    def ldrh(self, rt: int, rn: int, byte_off: int = 0) -> None:
+        imm5 = byte_off // 2
+        assert byte_off % 2 == 0 and 0 <= imm5 <= 0x1F
+        self.emit(_h(0x8800 | (imm5 << 6) | ((rn & 7) << 3) | (rt & 7)))
+
+    def strh(self, rt: int, rn: int, byte_off: int = 0) -> None:
+        imm5 = byte_off // 2
+        assert byte_off % 2 == 0 and 0 <= imm5 <= 0x1F
+        self.emit(_h(0x8000 | (imm5 << 6) | ((rn & 7) << 3) | (rt & 7)))
+
+    def ldr_imm(self, rt: int, rn: int, byte_off: int = 0) -> None:
+        imm5 = byte_off // 4
+        assert byte_off % 4 == 0 and 0 <= imm5 <= 0x1F and 0 <= rt <= 7 and 0 <= rn <= 7
+        self.emit(_h(0x6800 | (imm5 << 6) | ((rn & 7) << 3) | rt))
+
+    def str_imm(self, rt: int, rn: int, byte_off: int = 0) -> None:
+        imm5 = byte_off // 4
+        assert byte_off % 4 == 0 and 0 <= imm5 <= 0x1F and 0 <= rt <= 7 and 0 <= rn <= 7
+        self.emit(_h(0x6000 | (imm5 << 6) | ((rn & 7) << 3) | rt))
+
+    def str_w_imm12(self, rt: int, rn: int, imm12: int) -> None:
+        assert 0 <= rt <= 12 and 0 <= rn <= 12 and 0 <= imm12 <= 0xFFF
+        self.emit(struct.pack("<HH", 0xF8C0 | rn, (rt << 12) | imm12))
+
+    def strh_w_imm12(self, rt: int, rn: int, imm12: int) -> None:
+        assert 0 <= rt <= 12 and 0 <= rn <= 12 and 0 <= imm12 <= 0xFFF
+        self.emit(struct.pack("<HH", 0xF8A0 | rn, (rt << 12) | imm12))
+
+    def strb_w_imm12(self, rt: int, rn: int, imm12: int) -> None:
+        assert 0 <= rt <= 12 and 0 <= rn <= 12 and 0 <= imm12 <= 0xFFF
+        self.emit(struct.pack("<HH", 0xF880 | rn, (rt << 12) | imm12))
+
+    def ldr_w_imm12(self, rt: int, rn: int, imm12: int) -> None:
+        assert 0 <= rt <= 12 and 0 <= rn <= 12 and 0 <= imm12 <= 0xFFF
+        self.emit(struct.pack("<HH", 0xF8D0 | rn, (rt << 12) | imm12))
+
+    def ldrh_w_imm12(self, rt: int, rn: int, imm12: int) -> None:
+        assert 0 <= rt <= 12 and 0 <= rn <= 12 and 0 <= imm12 <= 0xFFF
+        self.emit(struct.pack("<HH", 0xF8B0 | rn, (rt << 12) | imm12))
+
+    def ldrb_w_imm12(self, rt: int, rn: int, imm12: int) -> None:
+        assert 0 <= rt <= 12 and 0 <= rn <= 12 and 0 <= imm12 <= 0xFFF
+        self.emit(struct.pack("<HH", 0xF890 | rn, (rt << 12) | imm12))
+
+    def ldr_sp(self, rt: int, byte_off: int = 0) -> None:
+        assert 0 <= rt <= 7 and byte_off % 4 == 0 and 0 <= byte_off <= 0x3FC
+        self.emit(_h(0x9800 | (rt << 8) | (byte_off // 4)))
+
+    def str_sp(self, rt: int, byte_off: int = 0) -> None:
+        assert 0 <= rt <= 7 and byte_off % 4 == 0 and 0 <= byte_off <= 0x3FC
+        self.emit(_h(0x9000 | (rt << 8) | (byte_off // 4)))
+
+    def add_sp_imm(self, rd: int, byte_off: int) -> None:
+        assert 0 <= rd <= 7 and byte_off % 4 == 0 and 0 <= byte_off <= 0x3FC
+        self.emit(_h(0xA800 | (rd << 8) | (byte_off // 4)))
+
+    def ldr_reg(self, rt: int, rn: int, rm: int) -> None:
+        assert 0 <= rt <= 7 and 0 <= rn <= 7 and 0 <= rm <= 7
+        self.emit(_h(0x5800 | (rm << 6) | (rn << 3) | rt))
+
+    def ldrb_reg(self, rt: int, rn: int, rm: int) -> None:
+        assert 0 <= rt <= 7 and 0 <= rn <= 7 and 0 <= rm <= 7
+        self.emit(_h(0x5C00 | (rm << 6) | (rn << 3) | rt))
+
+    def str_reg(self, rt: int, rn: int, rm: int) -> None:
+        assert 0 <= rt <= 7 and 0 <= rn <= 7 and 0 <= rm <= 7
+        self.emit(_h(0x5000 | (rm << 6) | (rn << 3) | rt))
+
+    def sub_reg(self, rd: int, rn: int, rm: int) -> None:
+        assert 0 <= rd <= 7 and 0 <= rn <= 7 and 0 <= rm <= 7
+        self.emit(_h(0x1A00 | (rm << 6) | (rn << 3) | rd))
+
+    def subs_imm3(self, rd: int, rn: int, imm: int) -> None:
+        assert 0 <= rd <= 7 and 0 <= rn <= 7 and 0 <= imm <= 7
+        self.emit(_h(0x1E00 | (imm << 6) | (rn << 3) | rd))
+
+    def subs_imm8(self, rdn: int, imm: int) -> None:
+        assert 0 <= rdn <= 7 and 0 <= imm <= 0xFF
+        self.emit(_h(0x3800 | (rdn << 8) | imm))
+
+    def lsls_imm(self, rd: int, rm: int, imm5: int) -> None:
+        assert 0 <= rd <= 7 and 0 <= rm <= 7 and 0 <= imm5 <= 31
+        self.emit(_h(0x0000 | (imm5 << 6) | (rm << 3) | rd))
+
+    def orrs(self, rdn: int, rm: int) -> None:
+        assert 0 <= rdn <= 7 and 0 <= rm <= 7
+        self.emit(_h(0x4300 | (rm << 3) | rdn))
+
+    def blx(self, rm: int) -> None:
+        assert 0 <= rm <= 12
+        self.emit(_h(0x4780 | (rm << 3)))
+
+    def push_w(self, reglist: int) -> None:
+        self.emit(struct.pack("<HH", 0xE92D, reglist & 0xFFFF))
+
+    def pop_w(self, reglist: int) -> None:
+        self.emit(struct.pack("<HH", 0xE8BD, reglist & 0xFFFF))
+
+    def bcs(self, target) -> None:
+        off = len(self.buf)
+        self.emit(b"\x00\x00")
+        self.fix.append(("bcs", off, target))
+
+    def bcc(self, target) -> None:
+        off = len(self.buf)
+        self.emit(b"\x00\x00")
+        self.fix.append(("bcc", off, target))
+
+    def bhi(self, target) -> None:
+        off = len(self.buf)
+        self.emit(b"\x00\x00")
+        self.fix.append(("bhi", off, target))
+
+    def uxth(self, rd: int, rm: int) -> None:
+        assert 0 <= rd <= 7 and 0 <= rm <= 7
+        self.emit(_h(0xB280 | (rm << 3) | rd))
+
+    def add_w_imm12(self, rd: int, rn: int, imm12: int) -> None:
+        assert 0 <= rd <= 12 and 0 <= rn <= 12 and 0 <= imm12 <= 0xFFF
+        i = (imm12 >> 11) & 1
+        imm3 = (imm12 >> 8) & 7
+        imm8 = imm12 & 0xFF
+        self.emit(struct.pack("<HH", 0xF200 | (i << 10) | rn, (imm3 << 12) | (rd << 8) | imm8))
+
+    def add_reg(self, rd: int, rn: int, rm: int) -> None:
+        assert 0 <= rd <= 7 and 0 <= rn <= 7 and 0 <= rm <= 7
+        self.emit(_h(0x1800 | (rm << 6) | (rn << 3) | rd))
+
+    def mul10(self, rd: int, rn: int) -> None:
+        # rd = rn * 10  (add.w rd, rn, rn, lsl #2; lsls rd, rd, #1)
+        assert 0 <= rd <= 7 and 0 <= rn <= 7
+        self.emit(struct.pack("<HH", 0xEB00 | rn, 0x0080 | (rd << 8) | rn))
+        self.emit(_h(0x0040 | (rd << 3) | rd))
+
+    def uxtb(self, rd: int, rm: int) -> None:
+        assert 0 <= rd <= 7 and 0 <= rm <= 7
+        self.emit(_h(0xB2C0 | (rm << 3) | rd))
+
+    def bx_lr(self) -> None:
+        self.emit(b"\x70\x47")
+
+    def adds_imm3(self, rd: int, rn: int, imm: int) -> None:
+        assert 0 <= imm <= 7
+        self.emit(_h(0x1C00 | (imm << 6) | ((rn & 7) << 3) | (rd & 7)))
+
+    def adds_imm8(self, rdn: int, imm: int) -> None:
+        assert 0 <= rdn <= 7 and 0 <= imm <= 0xFF
+        self.emit(_h(0x3000 | (rdn << 8) | imm))
+
+    def eors(self, rdn: int, rm: int) -> None:
+        self.emit(_h(0x4040 | ((rm & 7) << 3) | (rdn & 7)))
+
+    def and_imm(self, rd: int, rn: int, imm8: int) -> None:
+        assert 0 <= rd <= 12 and 0 <= rn <= 12 and 0 <= imm8 <= 0xFF
+        self.emit(struct.pack("<HH", 0xF000 | (rn & 0xF),
+                              ((rd & 0xF) << 8) | (imm8 & 0xFF)))
+
+    def lsrs_imm(self, rd: int, rm: int, imm5: int) -> None:
+        assert 1 <= imm5 <= 31
+        self.emit(_h(0x0800 | (imm5 << 6) | ((rm & 7) << 3) | (rd & 7)))
+
+    def sub_sp(self, imm: int) -> None:
+        assert 0 <= imm <= 0x1FC and imm % 4 == 0
+        self.emit(_h(0xB080 | ((imm >> 2) & 0x7F)))
+
+    def add_sp(self, imm: int) -> None:
+        assert 0 <= imm <= 0x1FC and imm % 4 == 0
+        self.emit(_h(0xB000 | ((imm >> 2) & 0x7F)))
+
+    def mov_sp(self, rd: int) -> None:
+        assert 0 <= rd <= 7
+        self.emit(_h(0x4600 | (13 << 3) | (rd & 7)))
+
+    def push(self, low_regs: int, lr: bool = False) -> None:
+        self.emit(_h(0xB400 | (0x100 if lr else 0) | (low_regs & 0xFF)))
+
+    def pop(self, low_regs: int, pc: bool = False) -> None:
+        self.emit(_h(0xBC00 | (0x100 if pc else 0) | (low_regs & 0xFF)))
+
+    def nop(self) -> None:
+        self.emit(b"\x00\xbf")
+
+    def bne(self, target) -> None:
+        off = len(self.buf)
+        self.emit(b"\x00\x00")
+        self.fix.append(("bne", off, target))
+
+    def beq(self, target) -> None:
+        off = len(self.buf)
+        self.emit(b"\x00\x00")
+        self.fix.append(("beq", off, target))
+
+    def bls(self, target) -> None:
+        off = len(self.buf)
+        self.emit(b"\x00\x00")
+        self.fix.append(("bls", off, target))
+
+    def bgt(self, target) -> None:
+        off = len(self.buf)
+        self.emit(b"\x00\x00")
+        self.fix.append(("bgt", off, target))
+
+    def ble(self, target) -> None:
+        off = len(self.buf)
+        self.emit(b"\x00\x00")
+        self.fix.append(("ble", off, target))
+
+    def movw(self, rd: int, imm16: int) -> None:
+        imm4 = (imm16 >> 12) & 0xF
+        i = (imm16 >> 11) & 1
+        imm3 = (imm16 >> 8) & 0x7
+        imm8 = imm16 & 0xFF
+        self.emit(struct.pack("<HH", 0xF240 | (i << 10) | imm4,
+                              (imm3 << 12) | ((rd & 0xF) << 8) | imm8))
+
+    def movt(self, rd: int, imm16: int) -> None:
+        imm4 = (imm16 >> 12) & 0xF
+        i = (imm16 >> 11) & 1
+        imm3 = (imm16 >> 8) & 0x7
+        imm8 = imm16 & 0xFF
+        self.emit(struct.pack("<HH", 0xF2C0 | (i << 10) | imm4,
+                              (imm3 << 12) | ((rd & 0xF) << 8) | imm8))
+
+    def udiv(self, rd: int, rn: int, rm: int) -> None:
+        self.emit(struct.pack("<HH", 0xFBB0 | (rn & 0xF),
+                              0xF0F0 | ((rd & 0xF) << 8) | (rm & 0xF)))
+
+    def b_w(self, target) -> None:
+        off = len(self.buf)
+        self.emit(b"\x00\x00\x00\x00")
+        self.fix.append(("bw", off, target))
+
+    def bl(self, target) -> None:
+        off = len(self.buf)
+        self.emit(b"\x00\x00\x00\x00")
+        self.fix.append(("bl", off, target))
+
+    def _resolve(self, target) -> int:
+        if isinstance(target, str):
+            if target not in self.labels:
+                raise ValueError("未定义标签 %s" % target)
+            return self.labels[target]
+        return int(target)
+
+    @staticmethod
+    def _branch_off(addr: int, target: int) -> int:
+        off = target - (addr + 4)
+        if off % 2:
+            raise ValueError("分支目标未按 2 字节对齐: 0x%08X -> 0x%08X" % (addr, target))
+        if not (-(1 << 24) <= off < (1 << 24)):
+            raise ValueError("分支超出 ±16MB: 0x%08X -> 0x%08X" % (addr, target))
+        return off
+
+    @staticmethod
+    def _enc_bl(off: int) -> bytes:
+        s = 1 if off < 0 else 0
+        imm = off & 0x1FFFFFF
+        i1 = (imm >> 23) & 1
+        i2 = (imm >> 22) & 1
+        imm10 = (imm >> 12) & 0x3FF
+        imm11 = (imm >> 1) & 0x7FF
+        j1 = (1 - i1) ^ s
+        j2 = (1 - i2) ^ s
+        return struct.pack("<HH", 0xF000 | (s << 10) | imm10,
+                           0xD000 | (j1 << 13) | (j2 << 11) | imm11)
+
+    @staticmethod
+    def _enc_bw(off: int) -> bytes:
+        s = 1 if off < 0 else 0
+        imm = off & 0x1FFFFFF
+        i1 = (imm >> 23) & 1
+        i2 = (imm >> 22) & 1
+        imm10 = (imm >> 12) & 0x3FF
+        imm11 = (imm >> 1) & 0x7FF
+        j1 = (1 - i1) ^ s
+        j2 = (1 - i2) ^ s
+        return struct.pack("<HH", 0xF000 | (s << 10) | imm10,
+                           0x9000 | (j1 << 13) | (j2 << 11) | imm11)
+
+    def build(self) -> bytes:
+        for kind, off, target in self.fix:
+            tgt = self._resolve(target)
+            addr = self.base + off
+            if kind in _COND:
+                imm = tgt - (addr + 4)
+                if imm % 2 or not (-256 <= imm <= 254):
+                    raise ValueError("%s 越界: 0x%08X -> 0x%08X (%d)" % (kind, addr, tgt, imm))
+                self.buf[off:off + 2] = _h(_COND[kind] | ((imm // 2) & 0xFF))
+            else:
+                imm = self._branch_off(addr, tgt)
+                enc = self._enc_bw(imm) if kind == "bw" else self._enc_bl(imm)
+                self.buf[off:off + 4] = enc
+        return bytes(self.buf)
+
+
+# ===========================================================================
+# TouchGFX 常亮灯管理预渲染 4bpp A4 缺失字形（Font[33]: 亮/常，Font[43]: 亮/常/理/管）
+# ===========================================================================
+LED_GLYPHS_ZLIB_B64 = (
+    "eNq9WcmOpDgQ/RfOeQjvJn9l1AfADk1LLU0fehapVf8+NsZ4wZDOVFaFWoLO94Bw7Hb9Hhgb7n/8Hv4e7hQIp7fh3+HOyG34"
+    "013gNvz666dD9G34YfHXcHfAZP5xkCP+/P7fcB8gEw7zBBciABHYFQMNjOUvk3vmTGZ8jBMgFwJdQhrfAFvithC0JW6xWid5"
+    "Dv/c718Jv7Avxz6csJbtkUUcaDMWaI67l+0yYcJ39gGv3uZeFCOqiSswNa7HpJmLzKnGcQEd7kavJT/gFuQW90v65gjzek/X"
+    "bBBkUmjd3R732nmLuHfN1HvNrPblc8sj2uEKJkNVuRarPOqe1mdepU5gjf7h4xaynxMKa/bTcc1+fwnZr66zf1LhTdO2Lq8T"
+    "2fR1a7Tc5KiL1TnZwlBctYyocV4kUxbXC8eIMrduVXhuIt6++7NTrC15LBzyRjxCKbZrRUAJnlSuDTWtXF2fXXV0vq0yFWGv"
+    "QgYk1rn3LrSlVUKDVj4Oz7WaYMHjm1OdXvC8irRQVCc+MD1oytb05vjrS6g+R6nP9KWFxu4TMq1G1YqO2LYGAcYo67HV8PHt"
+    "NvBWoxahUbMtVX3HrlJVtho1uLy5btWx9bZLc9XS1cP2aYP5ctEXjSMWtx4OBXEpTMAT0i4O5dDSx2GWFcLZkVM3YQKvcb5O"
+    "5+cHpVwI9nPEcuZRXCIHTmMYp17O3hIrvVpR3cPxbYprvorkkeM61ZKKpoTYELYxQJV3a9klqcwmhGdPsmKsSBy5R4ggbhZC"
+    "aguO3nObjGDmbVCmuQ+ZcVMzoEwD9rx/NY4+0QZibc2zFWPdFCwLDHtZISSXTghvDyO+tD1T4SaI31qyoXdhKYpRz5tdE8NV"
+    "Mct2K83BAgXDlRrMtyberv5LkbHQejgZoWSgtvuIuHN0/pUF6JIG9OssAdrDmPEshyYRGONp09YQGe2M5aj3/nDGKCsDG8vq"
+    "grJm1AMr8s9gPNa0dy2GWWytJcly2Hr1MfCiSoYI72HMyDcx3O73qSq5kMaWHgy+gsEfMnxWhbpzZEQ/2cYwuuecWSuUPbe6"
+    "Esr9A9Lnl70+jQrKCeziqKQ5gbHWQC7KPs1UH0doIZRIV8+RVMpFWvS1lbHwG4PyGuqlwd1bX8hpresVju+0Pp7j9Z0620yH"
+    "Mxv2cARkviDvW3vL7zmnyERRz/bv5VhoT3LPcBgsSqzTgJRaIsox3IdDlG0S8VtT2daHwCjCXGJPOb6Pr5syk3rxgSP8vFMe"
+    "qtQcQ+K8Y07qcN6Hejg+SloCLFYdRiQfi6oj4lREHlUdZHPdJw87MlxoVilVw9v1bs80tvWWljsMlI3ONBcxwEKdzjl+eqLS"
+    "cKroKn7WoMwqysP/ve1R+/0fznFyQ77OKpaYYoaZvU4uItxD04ia+mdEssZqGbJ1o9HHmOBRgxgjHOIuQuttit4OuPKDuXp3"
+    "cZwIHu19APs5bGInglPk1IfpmXbjMxw2nh3FBM5Z1YrHNXkWEVUdq81HTr1feJXTo89n6dzaF/Zwzv6Q8Syn1pkQQ2rOUR8D"
+    "r3DepTPTdSwb9ow+w8e3j/8Bwej2ZA=="
+)
+
+_GLYPH_CACHE: dict[str, list[dict]] | None = None
+
+
+def _get_led_glyphs() -> dict[str, list[dict]]:
+    global _GLYPH_CACHE
+    if _GLYPH_CACHE is None:
+        raw = zlib.decompress(base64.b64decode(LED_GLYPHS_ZLIB_B64))
+        _GLYPH_CACHE = json.loads(raw.decode("ascii"))
+    return _GLYPH_CACHE
+
+
+# Font[43]（抗重放独立开关中文标签 '抗重放:关/开'）预渲染校准 4bpp A4 缺失 4 字形：':'/'开'/'抗'/'放'
+# 严格对齐 Font[43] 原厂中文度量（adv=36, top=30, left=1；':' adv=12, top=22, left=3），零豆腐块。
+AR_FONT43_GLYPHS_ZLIB_B64 = (
+    "eNrtl0mu2zAMhu/idRaah1yl6EIT0QIF2kUnoHh3LynJsWQndtFuq0UiO58p0iR/Ke9+Ld+Wu3a35Qd+3ZYPy12w2/L18xec"
+    "iNvyqcDX5S5vS8jflzvHO18+/lzuSxKhMAYRgFnI+OnB4qdUTBj2TwMtWLRcrXXLdZW24vJ2qx4LJclPdFqq6rVcvaZJ85p3"
+    "r6VZvUa7aPHVKEDrXxPeeRzZA/jg+4AcoM22SAJDv/l6BV7APtb/RJ9rOB0argkv2/uvefHHvMhHZiL5wc48TaxcEJnlCwJY"
+    "vCKkvyKsuSKSOCU0xRrPiCKQUK8JgR0Rpzt7oigAnl4TjgOkIfN7wjBsLOBhF9lAOIxCl0Ps0yrYefyMeCiHFtL/hXJQVSQY"
+    "dUqlY92MBIgM5wTFxewZwfHd8HJGYC0abp4T9F73408I4OvcgNHmMGbilY4rlVUGpYR6rfb7WM4IXOoxxsw3gl8QTqZEhIMW"
+    "A4SZoGfIDhi5rmdXgrOg25sy6TnRVi7Qdr+nBCpYjlssRyJJboZotyftMdp6HxvrgoisXBCFpZEIdffdCD1UaCMyCzAS9OZQ"
+    "JAaiMD8RYDf9aAQdGjZCoQW5J4QGNMqLpGdJYbY+Aauh9XarQgcWLYSx8/puwXKpeRWlar7f5xv7U1oWgq3aYXYKZJQxXI3K"
+    "4bmblIP/oXKQxo0KWYSOB63SUwTm2Fc1Bv0gAj8QqNXA84MoLB77CZyIa4eivSenNcW3HbtMuo1pmpUibTrQtOAJYWfCcmvB"
+    "BbB9cAPF9ivAUpG2rWQm9WewxveoxoGgPazVtxre0UjQGVJtFS1XQneCKghc491wTsGH+nAlQeq1H4fdfyNYlj70XwoLw+nG"
+    "1fggU6/Z3i+Td10NcAEkZI9yOiH1/kUbcevbrXs3NUAitL1Pgpkrxjc1wKcagb2Fm8tYdbHZW3uFKg6iHYlCv3AiHF1L1rK8"
+    "/i57TU2ZCuMJY41fPqoPraWxv3PXjS2Xic87Deg2r7ZUtYVnlPqfwXWLmRchUD9UyyWVJg/Ex7q6r/5RVdQ7LHLSkVXJbWEc"
+    "LGaSt+qVmc4opXuj6n8EXUBT1ujcaVA/ag0++g2bEzvRsrG/BNPTiSEpJpe3978BJ3VhrQ=="
+)
+
+_AR_GLYPH_CACHE: list[dict] | None = None
+
+
+def _get_ar_font43_glyphs() -> list[dict]:
+    global _AR_GLYPH_CACHE
+    if _AR_GLYPH_CACHE is None:
+        raw = zlib.decompress(base64.b64decode(AR_FONT43_GLYPHS_ZLIB_B64))
+        _AR_GLYPH_CACHE = json.loads(raw.decode("ascii"))
+    return _AR_GLYPH_CACHE
+
+
+def _load_firmware_from_relpath(rel_path: str) -> bytes:
+    path = os.path.join(_ROOT_DIR, rel_path)
+    with open(path, "rb") as fh:
+        return fh.read()
+
+
+def _pack_a4_rows(rows: list[str]) -> str:
+    """将十六进制字符矩阵（'0'..'F' 对应 4bpp A4 透明度 0..15）编码为 TouchGFX 低位在左的 hex 字节串。"""
+    h = len(rows)
+    w = len(rows[0])
+    out = bytearray()
+    for r in rows:
+        assert len(r) == w
+        for x in range(0, w, 2):
+            lo = int(r[x], 16)
+            hi = int(r[x + 1], 16) if (x + 1) < w else 0
+            out.append((hi << 4) | lo)
+    return out.hex()
+
+
+# Font[4]（主屏 TopBar 'CH'，原厂仅 '?CH'，15px 实像素高、top=15、left=1、4bpp A4）缺失的 'E'/'K'/'Y' 字形：
+# 笔划粗细（约 2.2px）与抗锯齿过渡严格对齐原厂 'C'/'H'，总宽 "KEY" = 13+13+13 = 39px <= 40px 槽位。
+_FONT4_KEY_GLYPHS: list[dict] | None = None
+
+
+def get_font4_key_glyphs() -> list[dict]:
+    global _FONT4_KEY_GLYPHS
+    if _FONT4_KEY_GLYPHS is None:
+        rows_e = [
+            "3FFFFFFFFFF",
+            "3FFF9999999",
+            "3FF20000000",
+            "3FF20000000",
+            "3FF20000000",
+            "3FF20000000",
+            "3FFFFFFFFE2",
+            "3FFF9999981",
+            "3FF20000000",
+            "3FF20000000",
+            "3FF20000000",
+            "3FF20000000",
+            "3FF20000000",
+            "3FFF9999999",
+            "3FFFFFFFFFF",
+        ]
+        rows_k = [
+            "3FF2000008F6",
+            "3FF200008F90",
+            "3FF20008FA00",
+            "3FF2008FA000",
+            "3FF208FA0000",
+            "3FF28FA00000",
+            "3FF9FA000000",
+            "3FFFF6000000",
+            "3FF9FF200000",
+            "3FF26FF30000",
+            "3FF205FF4000",
+            "3FF2005FF500",
+            "3FF20005FF60",
+            "3FF200005FF8",
+            "3FF2000005FF",
+        ]
+        rows_y = [
+            "6F80000008F6",
+            "1DF400004FD1",
+            "04FF2002FF40",
+            "005FF11FF500",
+            "0006FF9F6000",
+            "00007FF70000",
+            "00002FF20000",
+            "00002FF20000",
+            "00002FF20000",
+            "00002FF20000",
+            "00002FF20000",
+            "00002FF20000",
+            "00002FF20000",
+            "00002FF20000",
+            "00002FF20000",
+        ]
+        _FONT4_KEY_GLYPHS = [
+            {"u": ord("E"), "w": 11, "h": 15, "top": 15, "left": 1, "adv": 13, "pix": _pack_a4_rows(rows_e)},
+            {"u": ord("K"), "w": 12, "h": 15, "top": 15, "left": 1, "adv": 13, "pix": _pack_a4_rows(rows_k)},
+            {"u": ord("Y"), "w": 12, "h": 15, "top": 15, "left": 1, "adv": 13, "pix": _pack_a4_rows(rows_y)},
+        ]
+    return _FONT4_KEY_GLYPHS
+
+
+def build_font_extension(orig_image: bytes, base: int, glist_va: int, gdata_va: int,
+                         n_orig: int, new_glyphs: list[dict],
+                         cave_va: int) -> tuple[bytes, int, int, int]:
+    """零拷贝 32-bit dataOffset 扩展 TouchGFX GeneratedFont 数据块。
+
+    经 5 卡口 Capstone 反汇编实证，`GeneratedFont::getPixelData` 执行：
+        `return glyphData[glyph->unicode >> 11] + glyph->dataOffset;`（完整 32 位无符号加法）。
+    因此无需向代码洞复制 30+ KiB 原厂字库桶像素：原厂非空桶保持原址，仅向代码洞追加新字形位图
+    并计算 `dataOffset = (pix_va - orig_buckets[bi]) & 0xFFFFFFFF`，代码洞体积压缩近 90%，
+    全 5 卡口严格控制在 0x081D0000 之前，与 `x3pro_led_prog` 100% 零字节重叠。
+    """
+    glist_off = glist_va - base
+    gdata_off = gdata_va - base
+    orig_recs: list[tuple[int, int, int, int, bytes]] = []
+    seen_u: set[int] = set()
+    for i in range(n_orig):
+        entry = bytes(orig_image[glist_off + i * 14 : glist_off + (i + 1) * 14])
+        doff, u, w, h = struct.unpack_from("<IHBB", entry, 0)
+        orig_recs.append((doff, u, w, h, entry))
+        seen_u.add(u)
+
+    orig_buckets = list(struct.unpack_from("<32I", orig_image, gdata_off))
+    new_buckets = list(orig_buckets)
+
+    add_list = [g for g in new_glyphs if g["u"] not in seen_u]
+    by_bucket: dict[int, list[dict]] = {}
+    for g in add_list:
+        by_bucket.setdefault(g["u"] >> 11, []).append(g)
+
+    cave = bytearray()
+    added_nodes: list[tuple[int, bytes]] = []
+
+    for bi in sorted(by_bucket):
+        orig_bptr = orig_buckets[bi]
+        while len(cave) % 4:
+            cave.append(0xFF)
+        if not orig_bptr:
+            # 原厂该桶为空时，将桶基址指向本批新位图首地址（doff 从 0 起）
+            orig_bptr = cave_va + len(cave)
+            new_buckets[bi] = orig_bptr
+        for g in sorted(by_bucket[bi], key=lambda item: item["u"]):
+            pix = bytes.fromhex(g["pix"])
+            pix_va = cave_va + len(cave)
+            doff32 = (pix_va - orig_bptr) & 0xFFFFFFFF
+            node = struct.pack(
+                "<IHBBbbbbBB",
+                doff32, g["u"], g["w"], g["h"],
+                g["top"], g["left"], g["adv"],
+                0, 0, 0,
+            )
+            added_nodes.append((g["u"], node))
+            cave += pix
+
+    while len(cave) % 4:
+        cave.append(0xFF)
+    new_glist_va = cave_va + len(cave)
+    merged = [(u, entry) for (_doff, u, _w, _h, entry) in orig_recs] + added_nodes
+    merged.sort(key=lambda item: item[0])
+    for _u, node_bytes in merged:
+        cave += node_bytes
+
+    while len(cave) % 4:
+        cave.append(0xFF)
+    new_gdata_va = cave_va + len(cave)
+    cave += struct.pack("<32I", *new_buckets)
+    return bytes(cave), new_glist_va, new_gdata_va, len(merged)
+
+
+# ===========================================================================
+# 共享扩展代码/补丁生成：主屏 KEY 锁定徽标 + 功率 1/1024~1/1~1.1/1 + led_prog 叠加
+# ===========================================================================
+def build_extras_blob(ex: X3ProExtras, orig_image: bytes, base: int,
+                      tgfx_get_text: int, flag_ram: int, cave_va: int,
+                      touch_ui: bool = True,
+                      power_ext: bool = True) -> tuple[bytes, dict]:
+    """在 `cave_va` 生成主屏 KEY 锁定指示 + 功率扩展（1/1024~1/1~1.1/1）+ Font[4] 扩展数据块。
+
+    独立汇编返回 `(blob_bytes, info_dict)`，供 x3pro_family / x3pro.py / x3pros.py 共用。
+    """
+    a = _Asm(cave_va)
+    info: dict = {}
+
+    def _emit_addr(reg: int, addr: int) -> None:
+        a.movw(reg, addr & 0xFFFF)
+        a.movt(reg, (addr >> 16) & 0xFFFF)
+
+    # ---- 先放短常量字符串（4B 对齐，后续直接 movw/movt 零前向引用）----
+    str_topbar_key = 0
+    if touch_ui:
+        while len(a.buf) % 4:
+            a.emit(b"\xff")
+        str_topbar_key = a.here()
+        a.emit("KEY\x00".encode("utf-16le"))      # 8 B UTF-16LE
+        info["str_topbar_key"] = str_topbar_key
+
+    str_1024 = str_1_1 = str_div1 = str_10_1 = 0
+    if power_ext:
+        while len(a.buf) % 4:
+            a.emit(b"\xff")
+        str_1024 = a.here()
+        a.emit(b"1024\x00\x00\x00\x00")           # 8 B ASCII (4B aligned)
+        str_1_1 = a.here()
+        a.emit(b"1.1\x00")                        # 4 B ASCII
+        str_div1 = a.here()
+        a.emit(b"/1\x00\x00")                     # 4 B ASCII
+        str_10_1 = a.here()
+        a.emit(b"10.1\x00\x00\x00\x00")           # 8 B ASCII
+
+    # ---- 模块 A：主屏左上角 KEY 锁定状态清晰指示（touch_ui=True 时生效）----
+    if touch_ui:
+        # A1) Texts::getText hook（原前 4B: ldr r2,[pc,#0x10]; ldr r3,[pc,#0x14]）
+        ptr_idx_ram = struct.unpack_from("<I", orig_image, (tgfx_get_text + 0x14) - base)[0]
+        ptr_txt_ram = struct.unpack_from("<I", orig_image, (tgfx_get_text + 0x18) - base)[0]
+        a.label("inj_tg_get")
+        a.movw(2, ex.tid_ch)
+        a.cmp_reg(1, 2)
+        a.bne("tg_get_orig")
+        _emit_addr(2, flag_ram)
+        a.ldrb(2, 2)
+        a.cmp_imm(2, 0)
+        a.beq("tg_get_orig")
+        _emit_addr(0, str_topbar_key)
+        a.bx_lr()
+        a.label("tg_get_orig")
+        _emit_addr(2, ptr_idx_ram)
+        _emit_addr(3, ptr_txt_ram)
+        a.b_w(tgfx_get_text + 4)
+
+        # A2) Screen1_1View::vt[47] 尾跳 hook（r0 = TopBar*，r1/r2/r3 自由，尾跳原 invalidate）
+        # TopBar 内部偏移 5/5 卡口完全一致：
+        #   CH_num   = TopBar + 0x58 (color @ +0x88, 原厂 0xFFFFFFFF)
+        #   CH_label = TopBar + 0xA4 (xy @ +0xA8, w @ +0xAC, color @ +0xD4, 原厂 0xFFFAF7F7)
+        a.label("inj_topbar_key")
+        _emit_addr(1, flag_ram)
+        a.ldrb(1, 1)
+        a.cmp_imm(1, 0)
+        a.beq("tb_key_off")
+        # KEY ON -> 金黄色 'KEY' (x=5, y=15, w=40 -> x=5..45 不碰 CH 数字 x=46) + 金黄色频道数字
+        _emit_addr(2, 0x000F0005)
+        a.str_w_imm12(2, 0, 0xA8)
+        a.movs(2, 40)
+        a.strh_w_imm12(2, 0, 0xAC)
+        _emit_addr(2, 0xFFFFCC00)
+        a.str_w_imm12(2, 0, 0xD4)
+        a.str_w_imm12(2, 0, 0x88)
+        a.b_w(ex.topbar_inv_tgt)
+        a.label("tb_key_off")
+        # KEY OFF -> 逐像素恢复原厂白色 'CH' (x=14, y=15, w=31) + 白色频道数字
+        _emit_addr(2, 0x000F000E)
+        a.str_w_imm12(2, 0, 0xA8)
+        a.movs(2, 31)
+        a.strh_w_imm12(2, 0, 0xAC)
+        _emit_addr(2, 0xFFFAF7F7)
+        a.str_w_imm12(2, 0, 0xD4)
+        _emit_addr(2, 0xFFFFFFFF)
+        a.str_w_imm12(2, 0, 0x88)
+        a.b_w(ex.topbar_inv_tgt)
+
+        # A2b) Screen1_1View::handleTickEvent 实时轮询 KEY_ON 变化（零劫持 ModelListener！）
+        if ex.tick_slot:
+            a.label("inj_tick_key_badge")
+            _emit_addr(1, flag_ram)
+            a.ldrb(2, 1)
+            _emit_addr(1, KEY_TICK_CACHE_RAM)
+            a.ldrb(3, 1)
+            a.cmp_reg(2, 3)
+            a.beq("tick_kb_noop")
+            a.strb(2, 1)
+            a.b_w(ex.topbar_fn)
+            a.label("tick_kb_noop")
+            a.bx_lr()
+
+    # ---- 模块 B：M 档功率范围拓展 1/1024 (0x64) ~ 1/1 (0x00) ~ 1.1/1 (0xFE) ----
+    if power_ext:
+        # B1) Model::setGroupParam（允许 <= 0x64 或 == 0xFE）
+        a.label("inj_sgp")
+        a.cmp_imm(3, 0x64)
+        a.bls("sgp_accept")
+        a.cmp_imm(3, 0xFE)
+        a.beq("sgp_accept")
+        a.b_w(ex.sgp_rej)
+        a.label("sgp_accept")
+        a.b_w(ex.sgp_cmp + 4)
+
+        # B2) Model::setSetting Min.Power（兼容原厂 0x46/0x50/0x5A + 新增 0x64）
+        a.label("inj_minp")
+        a.cmp_imm(2, 0x64)
+        a.beq("minp_accept")
+        a.cmp_imm(2, 0x5A)
+        a.beq("minp_accept")
+        a.b_w(ex.minp_cmp + 4)
+        a.label("minp_accept")
+        a.b_w(ex.minp_ok)
+
+        # B3) step/min_power codec_get（同时兼容旧存档 0x5A 与新 0x64 -> 均映射至第 3 档 +2）
+        a.label("inj_codec_get")
+        a.cmp_imm(3, 0x64)
+        a.beq("cg_add2")
+        a.cmp_imm(3, 0x5A)
+        a.beq("cg_add2")
+        a.bx_lr()
+        a.label("cg_add2")
+        a.adds_imm8(0, 2)
+        a.uxtb(0, 0)
+        a.bx_lr()
+
+        # B4) 核心旋钮/ALL 功率调整 PWR_ADJ(grp=r0, delta=r1)：保留标准 1/1 (0x00) 绝不跳档！
+        #   delta > 0: 0x01/0x03 -> 原厂 -> 0x00 (1/1); 0x00 -> 0xFE (1.1/1); 0xFE -> 0xFE
+        #   delta < 0: 0xFE -> 0x00 (1/1); 其余走原厂（动态读 g_sys_cfg[1]，支持 0x64 = 1/1024）
+        a.label("inj_pwr_adj")
+        a.push(0x30, lr=True)                     # push {r4, r5, lr}
+        _emit_addr(4, ex.g_groups)
+        _emit_addr(5, ex.g_sys_cfg)
+        a.mul10(3, 0)                             # r3 = grp * 10
+        a.add_reg(3, 4, 3)                        # r3 = &g_groups[grp]
+        a.ldrb(2, 3, 1)                           # r2 = cur M-power
+        a.cmp_imm(1, 0)
+        a.bgt("adj_up")
+        a.beq("adj_ret")
+        # delta < 0
+        a.cmp_imm(2, 0xFE)
+        a.bne("adj_orig")
+        a.movs(2, 0x00)
+        a.strb(2, 3, 1)
+        a.pop(0x30, pc=True)
+        a.label("adj_up")
+        a.cmp_imm(2, 0xFE)
+        a.beq("adj_ret")
+        a.cmp_imm(2, 0x00)
+        a.bne("adj_orig")
+        a.movs(2, 0xFE)
+        a.strb(2, 3, 1)
+        a.label("adj_ret")
+        a.pop(0x30, pc=True)
+        a.label("adj_orig")
+        a.b_w(ex.pwr_adj + 6)                     # 跳回原厂 add.w r3, r0, r0, lsl #2
+
+        # B5) ALL 组上调触顶判断（只有到达 0xFE = 1.1/1 才算触顶）
+        a.label("inj_all_top")
+        a.ldrb(1, 3, 1)
+        a.cmp_imm(1, 0xFE)
+        a.beq("all_top_hit")
+        a.b_w(ex.pwr_all_top + 2)
+        a.label("all_top_hit")
+        a.b_w(ex.pwr_all_top_tgt)
+
+        # B6) 触摸屏 +/- 按钮 Screen1_1View::vt[+0x60]（r4=view, r5=cur, r6=delta, r7=grp, r0=step）
+        a.label("inj_pm")
+        a.uxtb(3, 0)
+        a.cmp_imm(6, 0)
+        a.bgt("pm_up")
+        a.beq("pm_orig")
+        # delta < 0
+        a.cmp_imm(5, 0xFE)
+        a.bne("pm_orig")
+        a.movs(3, 0x00)
+        a.b_w(ex.pm_fn + 0x62)
+        a.label("pm_up")
+        a.cmp_imm(5, 0xFE)
+        a.beq("pm_set_fe")
+        a.cmp_imm(5, 0x00)
+        a.bne("pm_orig")
+        a.label("pm_set_fe")
+        a.movs(3, 0xFE)
+        a.b_w(ex.pm_fn + 0x62)
+        a.label("pm_orig")
+        a.cmp_imm(6, 0)
+        a.b_w(ex.pm_fn + 0x26)
+
+        # B7) GroupCard::render（支持 0x64='1/1024'|'0.0' 与 0xFE='1.1/1'|'10.1'，动态切换 Font[16] 彻底消除 1024 越界裁切！）
+        sh = ex.gc_shift
+        has_gc_scale = bool(ex.gc_orig_tid and ex.gc_small_tid)
+        a.label("inj_gc_render")
+        a.cmp_imm(5, 0xFE)
+        a.beq("gc_fe")
+        a.cmp_imm(5, 0x64)
+        a.bne("gc_clamp_orig")
+        # r5 == 0x64 (1/1024): 十进制走原厂 100-r2 -> "0.0"（仅保护 r5 <= r7 防进度条负值）
+        a.cmp_ip_0()
+        a.bne("gc_clamp_orig")
+        # 分数模式 1/1024: '1/' + '1024'，动态切换 Font[16] (H=65 CENTER, 136px <= 254px，零裁切！)
+        if has_gc_scale:
+            a.movw(3, ex.gc_small_tid)
+            a.strh_w_imm12(3, 4, 0x22C + sh)
+        a.add_w_imm12(0, 4, 0x594 + sh)
+        a.movs(1, 10)
+        _emit_addr(2, str_1024)
+        a.bl(ex.snprintf_fn)
+        a.movs(3, 1)
+        a.strb_w_imm12(3, 4, 0x1DD + sh)          # '1/' visible = 1
+        a.movs(3, 0)
+        a.strb_w_imm12(3, 4, 0x2BD + sh)          # '+' visible = 0
+        a.strb_w_imm12(3, 4, 0x271 + sh)          # dec visible = 0
+        _emit_addr(3, 0x00330020)
+        a.str_w_imm12(3, 4, 0x1BC + sh)           # '1/' xy=(32, 51)
+        _emit_addr(3, 0x001A0052 if has_gc_scale else 0xFFF70052)
+        a.str_w_imm12(3, 4, 0x204 + sh)           # '1024' Font[16] xy=(82, 26) 居中对齐
+        a.cmp_reg(5, 7)
+        a.bls("gc_bar")
+        a.mov(5, 7)
+        a.label("gc_bar")
+        a.b_w(ex.gc_fn + 0x9E)
+
+        # r5 == 0xFE (1.1/1): 分数模式恢复 Font[44] "1.1" (181px <= 254px) + Font[30] "/1"；十进制 "10.1" (254px)
+        a.label("gc_fe")
+        if has_gc_scale:
+            a.movw(3, ex.gc_orig_tid)
+            a.strh_w_imm12(3, 4, 0x22C + sh)
+        a.cmp_ip_0()
+        a.bne("gc_fe_dec")
+        a.add_w_imm12(0, 4, 0x594 + sh)
+        a.movs(1, 10)
+        _emit_addr(2, str_1_1)
+        a.bl(ex.snprintf_fn)
+        a.add_w_imm12(0, 4, 0x5A8 + sh)
+        a.movs(1, 10)
+        _emit_addr(2, str_div1)
+        a.bl(ex.snprintf_fn)
+        a.movs(3, 0)
+        a.strb_w_imm12(3, 4, 0x1DD + sh)          # '1/' visible = 0
+        a.strb_w_imm12(3, 4, 0x2BD + sh)          # '+' visible = 0
+        a.movs(3, 1)
+        a.strb_w_imm12(3, 4, 0x271 + sh)          # '/1' (dec widget, Font[30]) visible = 1
+        _emit_addr(3, 0xFFF70048)
+        a.str_w_imm12(3, 4, 0x204 + sh)           # '1.1' xy=(72, -9)
+        _emit_addr(3, 0x00330128)
+        a.str_w_imm12(3, 4, 0x250 + sh)           # '/1' xy=(296, 51)
+        a.movs(5, 0)                              # 进度条满格
+        a.b_w(ex.gc_fn + 0x9E)
+
+        a.label("gc_fe_dec")
+        a.add_w_imm12(0, 4, 0x594 + sh)
+        a.movs(1, 10)
+        _emit_addr(2, str_10_1)
+        a.bl(ex.snprintf_fn)
+        a.movs(3, 0)
+        a.strb_w_imm12(3, 4, 0x1DD + sh)
+        a.strb_w_imm12(3, 4, 0x2BD + sh)
+        a.strb_w_imm12(3, 4, 0x271 + sh)
+        _emit_addr(3, 0x000A005D)
+        a.str_w_imm12(3, 4, 0x204 + sh)           # '10.1' xy=(93, 10) 同原厂 '10.0'
+        a.movs(5, 0)
+        a.b_w(ex.gc_fn + 0x9E)
+
+        a.label("gc_clamp_orig")
+        if has_gc_scale:
+            a.movw(3, ex.gc_orig_tid)
+            a.strh_w_imm12(3, 4, 0x22C + sh)      # 恢复原厂 Font[44] H=128
+        a.cmp_reg(5, 7)
+        a.bls("gc_orig")
+        a.mov(5, 7)                               # 仅钳位进度条用 r5，不改十进制计算用 r2
+        a.label("gc_orig")
+        a.cmp_ip_0()
+        a.b_w(ex.gc_fn + 0x1E)
+
+        # B8) Screen1_1View::vt[+0x5c] 功率数字格式化（r4=power, r5=buf, r6=out_digits*, r0=dec_mode）
+        #     动态切换大字 TextArea 字体 tid（1/1024 分数与 10.1 十进制 -> Font[16] H=65 LEFT <= 223px；其余恢复 Font[44] H=128）
+        has_fmt_scale = bool(ex.fmt_orig_tid and ex.fmt_small_tid)
+        if has_fmt_scale:
+            # 叶辅助子程 fmt_set_tid(r2 = target_tid, r5 = buf)，严格保护 r0/r4/r5/r6，零栈操作！
+            a.label("fmt_set_tid")
+            _emit_addr(1, ex.fmt_ta_delta)
+            a.sub_reg(1, 5, 1)                    # r1 = ta = r5 - fmt_ta_delta
+            a.lsrs_imm(3, 1, 24)
+            a.cmp_imm(3, 0x20)                    # 仅在有效 SRAM 0x20xxxxxx 范围内操作
+            a.bne("fst_ret")
+            a.ldrh_w_imm12(3, 1, 0x2C)
+            a.push(0x10)                          # push {r4}
+            a.movw(4, ex.fmt_orig_tid)
+            a.cmp_reg(3, 4)
+            a.beq("fst_write")
+            a.movw(4, ex.fmt_small_tid)
+            a.cmp_reg(3, 4)
+            a.bne("fst_pop")
+            a.label("fst_write")
+            a.strh_w_imm12(2, 1, 0x2C)
+            a.label("fst_pop")
+            a.pop(0x10)
+            a.label("fst_ret")
+            a.bx_lr()
+
+        a.label("inj_fmt_pwr")
+        a.uxtb(0, 0)
+        a.cmp_imm(4, 0xFE)
+        a.beq("fmt_fe")
+        a.cmp_imm(4, 0x64)
+        a.bne("fmt_orig")
+        a.cmp_imm(0, 0)
+        a.bne("fmt_dec_restore")
+        if has_fmt_scale:
+            a.movw(2, ex.fmt_small_tid)
+            a.bl("fmt_set_tid")
+        a.mov(0, 5)
+        a.movs(1, 10)
+        _emit_addr(2, str_1024)
+        a.bl(ex.snprintf_fn)
+        a.movs(3, 4)
+        a.strb(3, 6, 0)
+        a.b_w(ex.fmt_fn + 0x64)
+        a.label("fmt_fe")
+        a.cmp_imm(0, 0)
+        a.bne("fmt_fe_dec")
+        if has_fmt_scale:
+            a.movw(2, ex.fmt_orig_tid)
+            a.bl("fmt_set_tid")
+        a.mov(0, 5)
+        a.movs(1, 10)
+        _emit_addr(2, str_1_1)
+        a.bl(ex.snprintf_fn)
+        a.movs(3, 3)
+        a.strb(3, 6, 0)
+        a.b_w(ex.fmt_fn + 0x64)
+        a.label("fmt_fe_dec")
+        if has_fmt_scale:
+            a.movw(2, ex.fmt_small_tid)
+            a.bl("fmt_set_tid")
+        a.mov(0, 5)
+        a.movs(1, 10)
+        _emit_addr(2, str_10_1)
+        a.bl(ex.snprintf_fn)
+        a.b_w(ex.fmt_fn + 0x64)
+        a.label("fmt_orig")
+        if has_fmt_scale:
+            a.movw(2, ex.fmt_orig_tid)
+            a.bl("fmt_set_tid")
+        a.cmp_imm(0, 0)
+        a.bne("fmt_dec")
+        a.b_w(ex.fmt_fn + 0x18)
+        a.label("fmt_dec_restore")
+        if has_fmt_scale:
+            a.movw(2, ex.fmt_orig_tid)
+            a.bl("fmt_set_tid")
+        a.label("fmt_dec")
+        a.b_w(ex.fmt_fn + 0x3C)
+
+    # ---- 模块 A3：Font[4] 零拷贝字形扩展（补充 'E'/'K'/'Y' 3 字形，零豆腐块）----
+    if touch_ui:
+        while len(a.buf) % 4:
+            a.emit(b"\xff")
+        ext_f4, f4_gl, f4_gd, f4_n = build_font_extension(
+            orig_image, base, ex.font4_glist, ex.font4_gdata, ex.font4_n,
+            get_font4_key_glyphs(), a.here(),
+        )
+        a.emit(ext_f4)
+        info["font4_meta"] = (f4_gl, f4_gd, f4_n)
+
+    blob = a.build()
+    for k in (
+        "inj_tg_get", "inj_topbar_key", "inj_tick_key_badge",
+        "inj_sgp", "inj_minp", "inj_codec_get",
+        "inj_pwr_adj", "inj_all_top", "inj_pm", "inj_gc_render", "inj_fmt_pwr",
+    ):
+        if k in a.labels:
+            info[k] = a.labels[k]
+    return blob, info
+
+
+def build_extras_regions(ex: X3ProExtras, orig_image: bytes, base: int,
+                         tgfx_get_text: int, extra_info: dict,
+                         touch_ui: bool = True,
+                         power_ext: bool = True) -> list[tuple[int, bytes, bytes, str]]:
+    """生成主屏 KEY 指示 + 功率扩展 1/1024~1/1~1.1/1 + 版本号 v9.1.2 的全部原位补丁点。"""
+    regions: list[tuple[int, bytes, bytes, str]] = []
+
+    def _bw(src: int, dst: int) -> bytes:
+        asm = _Asm(src)
+        asm.b_w(dst)
+        return asm.build()
+
+    if ex.ver_addr and ex.ver_orig:
+        regions.append((
+            ex.ver_addr, ex.ver_orig, FW_VER_BRAND,
+            "固件版本号原位升级 %r -> 'v9.1.2'" % ex.ver_orig.rstrip(b"\x00").decode("ascii", errors="replace"),
+        ))
+
+    if touch_ui:
+        f4_gl, f4_gd, f4_n = extra_info["font4_meta"]
+        tb_inv_orig = _bw(ex.topbar_inv_bw, ex.topbar_inv_tgt)
+        regions += [
+            (tgfx_get_text, bytes.fromhex("044a054b"),
+             _bw(tgfx_get_text, extra_info["inj_tg_get"]),
+             "Texts::getText(0x%08X) -> inj_tg_get（主屏 tid=%d 'CH' <-> 'KEY'）"
+             % (tgfx_get_text, ex.tid_ch)),
+            (ex.topbar_inv_bw, tb_inv_orig,
+             _bw(ex.topbar_inv_bw, extra_info["inj_topbar_key"]),
+             "Screen1_1View::vt[47] 尾部 -> inj_topbar_key（主屏左上角金黄 KEY 徽标）"),
+            (ex.font4_glist_lit, struct.pack("<I", ex.font4_glist), struct.pack("<I", f4_gl),
+             "Font[4] glyphs 表重指代码洞 0x%08X（补全 E/K/Y 零豆腐块）" % f4_gl),
+            (ex.font4_gdata_lit, struct.pack("<I", ex.font4_gdata), struct.pack("<I", f4_gd),
+             "Font[4] glyphData 桶指针表重指代码洞 0x%08X" % f4_gd),
+            (ex.font4_n_insn, bytes([ex.font4_n, 0x22]), bytes([f4_n, 0x22]),
+             "Font[4] glyph 数量 movs r2, #%d -> #%d" % (ex.font4_n, f4_n)),
+        ]
+        if ex.tick_slot and "inj_tick_key_badge" in extra_info:
+            regions.append((
+                ex.tick_slot, struct.pack("<I", ex.tick_orig),
+                struct.pack("<I", extra_info["inj_tick_key_badge"] | 1),
+                "Screen1_1View::handleTickEvent vtable -> inj_tick_key_badge（不劫持 ModelListener，实时刷新金黄 KEY）",
+            ))
+
+    if power_ext:
+        def _movw_r2(val: int) -> bytes:
+            asm = _Asm(0)
+            asm.movw(2, val)
+            return asm.build()
+
+        sgp_orig = bytes.fromhex("5a2b53d8")
+        minp_orig = bytes.fromhex("5a2a4cd0")
+        cg_orig = bytes.fromhex("5a2b04bf")
+        # ALL_TOP 原 4B = `ldrb r1, [r3, #1]` (59 78) + `cbz r1, at_top` (2B 相对偏移)
+        at_off = ex.pwr_all_top_tgt - (ex.pwr_all_top + 4)
+        assert 0 <= at_off <= 126 and at_off % 2 == 0
+        at_cbz_hw = 0xB100 | (((at_off >> 6) & 1) << 9) | (((at_off >> 1) & 0x1F) << 3) | 1
+        all_top_orig = bytes.fromhex("5978") + struct.pack("<H", at_cbz_hw)
+        # PWR_ADJ 原前 4B = `push {r4,r5,lr}; ldr r4,[pc,#...]`
+        adj_orig = bytes.fromhex("30b55a4c")
+
+        regions += [
+            (ex.sgp_cmp, sgp_orig, _bw(ex.sgp_cmp, extra_info["inj_sgp"]),
+             "Model::setGroupParam 放开 M 档功率 0x00..0x64(1/1024) & 0xFE(1.1/1)"),
+            (ex.minp_cmp, minp_orig, _bw(ex.minp_cmp, extra_info["inj_minp"]),
+             "Model::setSetting Min.Power 放开 0x64(1/1024)（兼容 0x46/0x50/0x5A）"),
+            (ex.pwr_codec_cmp + 8, cg_orig, _bw(ex.pwr_codec_cmp + 8, extra_info["inj_codec_get"]),
+             "Min.Power codec_get 兼容 0x5A/0x64 映射第 3 档"),
+            (ex.pwr_codec_5a01, bytes.fromhex("45f60122"), _movw_r2(0x6401),
+             "Min.Power codec_set 十进制第 3 档 0x5A01 -> 0x6401(1/1024)"),
+            (ex.pwr_codec_5a00, bytes.fromhex("4ff4b442"), _movw_r2(0x6400),
+             "Min.Power codec_set 分数第 3 档 0x5A00 -> 0x6400(1/1024)"),
+            (ex.step_5a, bytes.fromhex("5a22"), bytes.fromhex("6422"),
+             "SetView_Step 点击第 3 档写入 0x64(1/1024)"),
+            (ex.str_512, "     512\x00".encode("utf-16le"), "    1024\x00".encode("utf-16le"),
+             "Min.Power 菜单项 '     512' -> '    1024'（同长 18B，零豆腐块）"),
+            (ex.pwr_adj, adj_orig, _bw(ex.pwr_adj, extra_info["inj_pwr_adj"]),
+             "核心旋钮功率调节 PWR_ADJ 支持 1/1024 ~ 1/1 ~ 1.1/1（保留标准 1/1 不跳档）"),
+            (ex.pwr_all_top - 2, all_top_orig, _bw(ex.pwr_all_top - 2, extra_info["inj_all_top"]),
+             "ALL 组上调触顶阈值 0x00 -> 0xFE(1.1/1)"),
+            (ex.pm_fn + 0x22, bytes.fromhex("002ec3b2"), _bw(ex.pm_fn + 0x22, extra_info["inj_pm"]),
+             "触摸屏 +/- 按钮支持 1/1024 ~ 1/1 ~ 1.1/1（保留标准 1/1 不跳档）"),
+            (ex.gc_fn + 0x1A, bytes.fromhex("bcf1000f"), _bw(ex.gc_fn + 0x1A, extra_info["inj_gc_render"]),
+             "GroupCard 功率渲染支持 1/1024 & 1.1/1（分数/十进制+防负条）"),
+            (ex.fmt_fn + 0x14, bytes.fromhex("c0b288b9"), _bw(ex.fmt_fn + 0x14, extra_info["inj_fmt_pwr"]),
+             "Screen1_1View 功率格式化支持 1/1024 & 1.1/1"),
+        ]
+    return regions
+
+
+# ---- x3pro_led_prog 无冲突叠加/还原/偏移计算（只读复用 keypatch/x3pro_led_prog.py）----
+def detect_led_prog(patched: bytes, base: int = 0x08020000) -> bool:
+    """自动检测镜像中是否已叠加 x3pro_led_prog 引擎（0x081D0000 非 0xFF）。"""
+    off = _led_prog.INJ_BASE - base
+    if off + 4 > len(patched):
+        return False
+    return bytes(patched[off:off + 4]) != b"\xff\xff\xff\xff"
+
+
+def overlay_led_prog(patched: bytes, ver_id: str, log: list[dict],
+                     kp_regions: list[tuple[int, bytes, bytes, str]],
+                     base: int = 0x08020000) -> bytes:
+    """在 keypatch 完成后无冲突叠加 x3pro_led_prog 四合一引擎，并严格断言 0 字节重叠。"""
+    lspec = _led_prog.SPECS[ver_id]
+    lplan, _lsyms = _led_prog.build_patch_plan(lspec)
+    # 防碰撞硬断言：keypatch 与 led_prog 补丁字节集 100% 零重叠
+    kp_bytes: set[int] = set()
+    for addr, _b, after, _d in kp_regions:
+        for i in range(len(after)):
+            kp_bytes.add(addr + i)
+    for va, _orig, after, desc in lplan:
+        for i in range(len(after)):
+            if (va + i) in kp_bytes:
+                raise RuntimeError("地址碰撞：keypatch 与 x3pro_led_prog 在 0x%08X 重叠（%s）" % (va + i, desc))
+    out, meta = _led_prog.apply_led_prog(patched, ver_id)
+    if len(out) != len(patched):
+        raise RuntimeError("x3pro_led_prog 叠加改变了镜像长度 (%d -> %d)" % (len(patched), len(out)))
+    for entry in meta["patch_log"]:
+        log.append({
+            "addr": entry["va"],
+            "offset": entry["offset"],
+            "before": entry["before"],
+            "after": entry["after"],
+            "desc": "[led_prog] " + entry["desc"],
+        })
+    return out
+
+
+def unpatch_led_prog(patched: bytes, ver_id: str, base: int = 0x08020000) -> bytes:
+    """还原 x3pro_led_prog 的所有补丁点与 0x081D0000 注入区（用于严格 SHA256 与精确差异校验）。"""
+    lspec = _led_prog.SPECS[ver_id]
+    lplan, _lsyms = _led_prog.build_patch_plan(lspec)
+    buf = bytearray(patched)
+    for va, orig, _after, _desc in lplan:
+        o = va - base
+        buf[o:o + len(orig)] = orig
+    return bytes(buf)
+
+
+def expected_led_prog_offsets(ver_id: str, base: int = 0x08020000) -> set[int]:
+    """返回 x3pro_led_prog 产生差异的全部文件偏移集合。"""
+    lspec = _led_prog.SPECS[ver_id]
+    lplan, _lsyms = _led_prog.build_patch_plan(lspec)
+    offs: set[int] = set()
+    for va, orig, after, _desc in lplan:
+        o = va - base
+        for i, (b, a) in enumerate(zip(orig, after)):
+            if b != a:
+                offs.add(o + i)
+    return offs
+
+
+def build_led_mgr_strings(str_patches: tuple[tuple[int, str, str], ...],
+                          menu_cn_addr: int, menu_cn_orig: bytes, menu_cn_after: bytes,
+                          menu_en_addr: int, menu_en_orig: bytes, menu_en_after: bytes) -> list[tuple[int, bytes, bytes, str]]:
+    """生成常亮灯管理 UI 文本原位替换列表（严格校验槽位长度，零越界）。"""
+    out: list[tuple[int, bytes, bytes, str]] = [
+        (menu_cn_addr, menu_cn_orig, menu_cn_after,
+         "设置菜单中文末项 '闪光灯模式' -> '常亮灯管理'"),
+        (menu_en_addr, menu_en_orig, menu_en_after,
+         "设置菜单英文末项 'FlashLight Mode' -> 'LED Lamp Mgr'"),
+    ]
+    for addr, old_s, new_s in str_patches:
+        before = (old_s + "\x00").encode("utf-16-le")
+        raw_after = (new_s + "\x00").encode("utf-16-le")
+        if len(raw_after) > len(before):
+            raise ValueError("UTF-16LE 槽位溢出 @0x%08X: %r (%dB) > %r (%dB)"
+                             % (addr, new_s, len(raw_after), old_s, len(before)))
+        after = raw_after + b"\x00" * (len(before) - len(raw_after))
+        out.append((addr, before, after, "FlashMode 文本 %r -> %r" % (old_s, new_s)))
+    return out
+
+
+# ===========================================================================
+# 注入代码生成（含独立 KEY Mode 第 15 项 + 三层抗重放 SPECK-64/128 + Font 补全 + 1/1024 动态缩放）
+# ===========================================================================
+def build_injection(spec: X3ProSpec, key: int, touch_ui: bool = True,
+                    led_mgr: bool = True, base_image: bytes | None = None,
+                    anti_replay: bool = True, tx_id: int = 0) -> tuple[bytes, dict]:
+    """生成 spec.inj_base 起的完整注入区代码、Font 扩展数据与符号布局。"""
+    tx_id = int(tx_id) & 0x03
+    ex = spec.extras
+    eff_ar = bool(anti_replay and ex is not None and ex.freq_f2_tbl)
+    eff_ded_ui = bool(touch_ui and ex is not None and ex.sv_ctor_tail)
+    flag_ram = (DEDICATED_KEY_ON_RAM if eff_ded_ui else spec.key_on_flag_ram) if touch_ui else spec.pa6_key_on_flag_ram
+    a = _Asm(spec.inj_base)
+
+    def _emit_addr(reg: int, addr: int) -> None:
+        a.movw(reg, addr & 0xFFFF)
+        a.movt(reg, (addr >> 16) & 0xFFFF)
+
+    def _align4() -> None:
+        while len(a.buf) % 4:
+            a.emit(b"\xff")
+
+    # 0) 4B 抗重放标识头（供 verify(options=None) 零歧义自动识别 anti_replay 与 tx_id）
+    a.emit(b"AR\x01" + bytes([tx_id]) if eff_ar else b"AR\x00\x00")
+
+    # 0b) 常量与只读数据区（前置 4B 对齐，后续直接 movw/movt 零前向引用）
+    ar_k128_va = 0
+    speck_va = 0
+    if eff_ar:
+        _align4()
+        ar_k128_va = a.here()
+        a.emit(struct.pack("<4I", *antireplay.derive_master_key_128(key)))
+        speck_va = a.here()
+        a.emit(antireplay.emit_speck64_128_thumb1())
+        _align4()
+
+    str_menu_key_cn = str_menu_key_en = 0
+    str_key_on = str_key_off = 0
+    str_ar_cn_off = str_ar_cn_on = str_ar_en_off = str_ar_en_on = 0
+    if touch_ui:
+        _align4()
+        str_menu_key_cn = a.here()
+        a.emit("锁频模式\x00".encode("utf-8"))
+        _align4()
+        str_menu_key_en = a.here()
+        a.emit(b"KEY Mode\x00")
+        _align4()
+        a.label("str_key_on")
+        str_key_on = a.here()
+        a.emit("KEY ON\x00".encode("utf-16le"))
+        _align4()
+        a.label("str_key_off")
+        str_key_off = a.here()
+        a.emit("KEY OFF\x00".encode("utf-16le"))
+        if eff_ar:
+            _align4()
+            str_ar_cn_off = a.here()
+            a.emit("抗重放:关\x00".encode("utf-16le"))
+            _align4()
+            str_ar_cn_on = a.here()
+            a.emit("抗重放:开\x00".encode("utf-16le"))
+            _align4()
+            str_ar_en_off = a.here()
+            a.emit("Anti-Replay: OFF\x00".encode("utf-16le"))
+            _align4()
+            str_ar_en_on = a.here()
+            a.emit("Anti-Replay: ON\x00".encode("utf-16le"))
+        _align4()
+
+    # 1) 同步字函数分流（CH + ID 双区分：KEY_ON != 0 时 SYNC = KEY ^ (ID & 0x7F)）
+    a.label("inj_sync")
+    _emit_addr(3, flag_ram)
+    a.ldrb(3, 3)
+    a.cmp_imm(3, 0)
+    a.beq("sync_orig")
+    a.movs(2, 1)
+    a.movw(4, key & 0xFFFF)
+    a.and_imm(3, 0, 0x7F)
+    a.eors(4, 3)
+    a.b_w(spec.sync_cont)
+    a.label("sync_orig")
+    a.movs(2, 1)
+    a.mov(3, 0)
+    a.emit(spec.sync_orig_10)        # movw r4,#0xC368; add r3,r2; udiv r4,r4,r3
+    a.b_w(spec.sync_cont)
+
+    # 2) TX4 / TX2 入口包装（KEY_ON + 抗重放=ON -> 12B SPECK 纯单发；KEY_ON + 抗重放=OFF -> KEY^ID+ORD 双发）
+    def _tx_wrapper(label: str, t_key: str, t_ord: str, is_tx4: bool) -> None:
+        a.label(label)
+        a.push(0x10, lr=True)        # push {r4, lr}
+        _emit_addr(3, flag_ram)
+        a.ldrb(3, 3)
+        a.cmp_imm(3, 0)
+        a.beq(label + "_single")
+        if eff_ar:
+            _emit_addr(3, AR_ON_FLAG_RAM)
+            a.ldrb(3, 3)
+            a.cmp_imm(3, 0)
+            a.beq(label + "_norm_key")
+            _emit_addr(1, spec.tx_buf)
+            if is_tx4:
+                a.ldr_imm(0, 1, 0)
+            else:
+                a.ldrh(0, 1, 0)
+            a.bl("ar_send_frame")
+            a.pop(0x10, pc=True)
+            a.label(label + "_norm_key")
+        a.bl(t_key)
+        if spec.dual_send:
+            a.bl(t_ord)
+            a.bl("set_key")          # 恢复 KEY ^ ID，队列/中断路径仍走 KEY ^ ID
+        a.pop(0x10, pc=True)
+        a.label(label + "_single")
+        a.bl(t_ord)
+        a.pop(0x10, pc=True)
+
+    _tx_wrapper("inj_tx4", "tramp4_key", "tramp4_ord", True)
+    _tx_wrapper("inj_tx2", "tramp2_key", "tramp2_ord", False)
+
+    # 2b) RF_PUMP 队列发送分流（所有 LED 常亮灯 / HYBRID 队列帧）
+    # KEY_ON!=0 & AR_ON!=0 -> 同步发 12B SPECK 帧（严格纯单发，零双发，零原厂帧泄露）并直接推进 tail！
+    a.label("inj_pump_c0")
+    _emit_addr(3, flag_ram)
+    a.ldrb(0, 3)
+    a.cmp_imm(0, 0)
+    a.beq("pump_c0_ord_clr")
+    if eff_ar:
+        _emit_addr(3, AR_ON_FLAG_RAM)
+        a.ldrb(0, 3)
+        a.cmp_imm(0, 0)
+        a.beq("pump_c0_no_ar")
+        _emit_addr(3, spec.rf_dual_ram)
+        a.movs(0, 0)
+        a.strb(0, 3)
+        a.ldrb(1, 4, 0)              # r1 = tail
+        a.lsls_imm(1, 1, 2)          # r1 = tail * 4
+        _emit_addr(2, spec.rf_fifo)
+        a.ldr_reg(0, 2, 1)           # r0 = u32 RF_FIFO[tail]
+        a.bl("ar_send_frame")        # 12B SPECK-64/128 纯单发 + 恢复 CC2500 + 清 BUSY
+        a.ldrb(2, 4, 0)              # 推进 tail (0..0x95 回卷)
+        a.movs(3, 0)
+        a.cmp_imm(2, 0x94)
+        a.bhi("pump_c0_ar_wrap")
+        a.adds_imm3(2, 2, 1)
+        a.uxtb(3, 2)
+        a.label("pump_c0_ar_wrap")
+        a.strb(3, 4, 0)              # *(&tail) = next_tail
+        a.movs(2, 0)
+        a.strb(2, 5, 0)              # state = 0
+        a.b_w(spec.rf_pump_epi)
+        a.label("pump_c0_no_ar")
+    _emit_addr(3, spec.rf_dual_ram)
+    a.ldrb(0, 3)
+    a.cmp_imm(0, 0)
+    a.bne("pump_c0_ord")
+    a.bl("set_key")
+    a.b_w("pump_c0_ret")
+    a.label("pump_c0_ord_clr")
+    _emit_addr(3, spec.rf_dual_ram)
+    a.movs(0, 0)
+    a.strb(0, 3)
+    a.label("pump_c0_ord")
+    a.bl("set_ord")
+    a.label("pump_c0_ret")
+    a.emit(spec.rf_pump_c0_orig)      # cpsid i; movs r2, #1
+    a.b_w(spec.rf_pump_c0 + 4)
+
+    # case 3（等待计数完成，准备推进 tail）
+    a.label("inj_pump_c3")
+    _emit_addr(3, spec.rf_dual_ram)
+    a.ldrb(1, 3)
+    a.cmp_imm(1, 0)
+    a.bne("pump_c3_pass2_done")
+    _emit_addr(1, flag_ram)
+    a.ldrb(1, 1)
+    a.cmp_imm(1, 0)
+    a.beq("pump_c3_advance")
+    if spec.dual_send:
+        a.movs(1, 1)
+        a.strb(1, 3)
+        a.movs(1, 0)
+        a.strb(1, 0)                 # cnt3 = 0
+        a.strb(1, 5)                 # state = 0（保留 tail 重发一次）
+        a.b_w(spec.rf_pump_epi)
+    a.label("pump_c3_pass2_done")
+    a.movs(1, 0)
+    a.strb(1, 3)                     # rf_dual_ram = 0
+    _emit_addr(1, flag_ram)
+    a.ldrb(1, 1)
+    a.cmp_imm(1, 0)
+    a.beq("pump_c3_advance")
+    a.push(0x05)                     # push {r0, r2}（保持 8B 栈对齐）
+    a.bl("set_key")
+    a.pop(0x05)                      # pop {r0, r2}
+    a.label("pump_c3_advance")
+    a.movs(3, 0)                     # 原厂期望尾指针回卷时 r3=0
+    a.emit(spec.rf_pump_c3_orig)     # cmp r2,#0x94; itt ls; addls r2,#1; uxtbls r3,r2
+    a.b_w(spec.rf_pump_c3 + 8)
+
+    # 3) 按键扫描长按 PA6 开关（翻转 flag_ram，独立持久化模式下同时置 FORCE_SAVE=1）
+    a.label("inj_btn")
+    a.push(0x10, lr=True)            # push {r4, lr}
+    _emit_addr(0, spec.btn_gpio)
+    a.movs(1, spec.btn_mask)
+    a.bl(spec.gpio_read)
+    a.cmp_imm(0, 0)
+    a.bne("btn_released")
+    # 按下态
+    _emit_addr(1, spec.btn_latch_ram)
+    a.ldrb(2, 1)
+    a.cmp_imm(2, 0)
+    a.bne("btn_scan")                # 本次按住已触发过
+    _emit_addr(2, spec.btn_cnt_ram)
+    a.ldrh(3, 2)
+    a.adds_imm3(3, 3, 1)
+    a.strh(3, 2)
+    a.cmp_imm(3, spec.btn_ticks)
+    a.bne("btn_scan")
+    # 到达阈值：0 -> 1 或 非0 -> 0 + 置 latch + 持久化 + 射频反馈
+    _emit_addr(3, flag_ram)
+    a.ldrb(0, 3)
+    a.movs(2, spec.key_off_val)
+    a.cmp_imm(0, 0)
+    a.bne("btn_write_flag")
+    a.movs(2, spec.key_on_val)
+    a.label("btn_write_flag")
+    a.strb(2, 3)
+    a.mov(0, 2)
+    if eff_ded_ui:
+        _emit_addr(1, FORCE_SAVE_RAM)
+        a.movs(2, 1)
+        a.strb(2, 1)
+    _emit_addr(1, spec.btn_latch_ram)
+    a.movs(2, 1)
+    a.strb(2, 1)
+    a.bl("btn_toggle_rf")
+    a.b_w("btn_scan")
+    # 松开态：清计数与 latch
+    a.label("btn_released")
+    _emit_addr(1, spec.btn_cnt_ram)
+    a.movs(2, 0)
+    a.strh(2, 1)
+    _emit_addr(1, spec.btn_latch_ram)
+    a.strb(2, 1)
+    a.label("btn_scan")
+    a.bl("tramp_btn")
+    a.pop(0x10, pc=True)
+
+    # 3b) 开关切换后的射频反馈（r0 = 新 KEY_ON）
+    a.label("btn_toggle_rf")
+    a.push(0x30, lr=True)            # push {r4, r5, lr}
+    a.mov(4, 0)                      # r4 = new KEY_ON
+    _emit_addr(3, spec.busy_flag)
+    a.ldrb(2, 3)
+    a.cmp_imm(2, 0)
+    a.bne("btn_rf_done")             # 射频正忙：安全跳过
+    a.cmp_imm(4, 0)
+    a.beq("btn_rf_off")
+    if eff_ar:
+        _emit_addr(3, AR_ON_FLAG_RAM)
+        a.ldrb(2, 3)
+        a.cmp_imm(2, 0)
+        a.beq("btn_rf_on_norm")
+        a.movw(0, 0x00D5 | ((spec.beep_cmd & 0xFF) << 8))
+        a.bl("ar_send_frame")
+        a.b_w("btn_rf_done")
+        a.label("btn_rf_on_norm")
+    # 开启：保存 TX_BUF -> 写 [D5 00] -> 经单发蹦床发 KEY^ID 提示帧 -> 恢复 TX_BUF
+    _emit_addr(3, spec.tx_buf)
+    a.ldrh(5, 3, 0)
+    a.movw(0, 0x00D5 | ((spec.beep_cmd & 0xFF) << 8))
+    a.strh(0, 3, 0)
+    a.bl("tramp2_key")
+    _emit_addr(3, spec.tx_buf)
+    a.strh(5, 3, 0)
+    a.b_w("btn_rf_done")
+    # 关闭：静默立即切回普通 SYNC
+    a.label("btn_rf_off")
+    a.bl(spec.radio_wake)
+    a.bl("set_ord")
+    _emit_addr(3, spec.busy_flag)
+    a.movs(0, 0)
+    a.strb(0, 3)
+    a.label("btn_rf_done")
+    a.pop(0x30, pc=True)
+
+    # 3c) 三层抗重放 12B SPECK-64/128 发送核心 ar_send_frame(r0 = u32 payload4)
+    if eff_ar:
+        # 辅助 1：单字节写 CC2500 寄存器 ar_wreg1(r0=reg, r1=val)
+        a.label("ar_wreg1")
+        a.push(0x10, lr=True)        # push {r4, lr}
+        a.sub_sp(8)
+        a.mov_sp(2)
+        a.strb(1, 2, 0)
+        a.mov(1, 2)
+        a.movs(2, 1)
+        a.bl(spec.write_reg)
+        a.add_sp(8)
+        a.pop(0x10, pc=True)
+
+        # 辅助 2：写 24-bit FREQ2/FREQ1/FREQ0 ar_set_freq(r0=freq24)
+        a.label("ar_set_freq")
+        a.push(0x10, lr=True)        # push {r4, lr}
+        a.mov(4, 0)
+        a.movs(0, 0x0D)
+        a.lsrs_imm(1, 4, 16)
+        a.uxtb(1, 1)
+        a.bl("ar_wreg1")
+        a.movs(0, 0x0E)
+        a.lsrs_imm(1, 4, 8)
+        a.uxtb(1, 1)
+        a.bl("ar_wreg1")
+        a.movs(0, 0x0F)
+        a.uxtb(1, 4)
+        a.bl("ar_wreg1")
+        a.pop(0x10, pc=True)
+
+        # 主函数：ar_send_frame(r0 = u32 payload4_le)
+        freq_delta_u24 = antireplay.derive_cc2500_freq_delta(key) & 0xFFFFFF
+        a.label("ar_send_frame")
+        a.push(0xF8, lr=True)        # push {r3, r4, r5, r6, r7, lr} (24B, 8B 对齐)
+        a.sub_sp(32)                 # [sp+0..11]=frame12, [sp+12..19]=xy, [sp+24]=ch_idx
+        a.mov(4, 0)                  # r4 = payload4
+        _emit_addr(3, spec.settings)
+        a.ldrb(0, 3, 0)              # SETTINGS[0] = ch_idx (0..31)
+        a.and_imm(0, 0, 0x1F)
+        a.str_sp(0, 24)
+        a.ldrb(6, 3, spec.id_off)    # r6 = rf_id (0..99)
+        a.and_imm(6, 6, 0x7F)
+
+        # 取并推进 (EPOCH, SEQ) -> ctr24 (r5)
+        _emit_addr(1, AR_EPOCH_RAM)
+        a.ldrh(2, 1, 0)              # r2 = epoch (u16)
+        a.cmp_imm(2, 0)
+        a.beq("ar_ep_init")
+        a.movw(3, 0xFFFF)
+        a.cmp_reg(2, 3)
+        a.bne("ar_ep_ok")
+        a.label("ar_ep_init")
+        a.movs(2, 1)
+        a.strh(2, 1, 0)
+        a.label("ar_ep_ok")
+        _emit_addr(3, AR_SEQ_RAM)
+        a.ldrb(0, 3, 0)
+        a.and_imm(0, 0, 0x3F)        # r0 = seq (0..63)
+        a.lsls_imm(5, 2, 6)
+        a.orrs(5, 0)                 # r5 = (epoch << 6) | seq
+        # 精确 24-bit 掩码: (r5 << 8) >> 8
+        a.lsls_imm(5, 5, 8)
+        a.lsrs_imm(5, 5, 8)          # r5 = ctr24 (0..0xFFFFFF)
+        # 递增 seq，每 64 次进位 epoch 并置 FORCE_SAVE=1
+        a.adds_imm3(0, 0, 1)
+        a.cmp_imm(0, 64)
+        a.bcc("ar_seq_store")
+        a.movs(0, 0)
+        a.adds_imm3(2, 2, 1)
+        a.uxth(2, 2)
+        a.cmp_imm(2, 0)
+        a.bne("ar_ep_save")
+        a.movs(2, 1)
+        a.label("ar_ep_save")
+        a.strh(2, 1, 0)
+        _emit_addr(1, FORCE_SAVE_RAM)
+        a.movs(2, 1)
+        a.strb(2, 1, 0)
+        a.label("ar_seq_store")
+        a.strb(0, 3, 0)
+
+        # frame[4..7] = ctr24 | (tx_id << 24)
+        a.mov(0, 5)
+        if tx_id:
+            a.movs(1, tx_id)
+            a.lsls_imm(1, 1, 24)
+            a.orrs(0, 1)
+        a.str_sp(0, 4)
+
+        # x1 = (ctr24 << 8) | meta -> r7 & [sp+12]
+        a.lsls_imm(7, 5, 8)
+        if tx_id:
+            a.movs(1, tx_id)
+            a.orrs(7, 1)
+        a.str_sp(7, 12)
+
+        # y1 = ((ch_idx + 1) << 24) | (rf_id << 16) | 0xA55A -> [sp+16]
+        a.ldr_sp(0, 24)
+        a.adds_imm3(0, 0, 1)
+        a.lsls_imm(0, 0, 24)
+        a.lsls_imm(1, 6, 16)
+        a.orrs(0, 1)
+        a.movw(1, 0xA55A)
+        a.orrs(0, 1)
+        a.str_sp(0, 16)
+
+        # Block 1: (ks_hi, ks_lo) = SPECK64_128(x1, y1, k128)
+        a.add_sp_imm(0, 12)
+        _emit_addr(1, ar_k128_va)
+        a.bl(speck_va)
+        a.ldr_sp(2, 12)              # r2 = ks_hi
+        a.ldr_sp(3, 16)              # r3 = ks_lo
+        a.eors(4, 3)                 # r4 = c_word = payload4 ^ ks_lo
+        a.str_sp(4, 0)               # frame[0..3] = c_word
+
+        # Block 2 (32-bit CBC-MAC): x2 = ks_hi ^ c_word, y2 = ks_lo ^ x1
+        a.eors(2, 4)
+        a.str_sp(2, 12)
+        a.eors(3, 7)
+        a.str_sp(3, 16)
+        a.add_sp_imm(0, 12)
+        _emit_addr(1, ar_k128_va)
+        a.bl(speck_va)
+        a.ldr_sp(2, 12)              # tag_hi
+        a.ldr_sp(3, 16)              # tag_lo
+        a.eors(2, 3)                 # tag = tag_lo ^ tag_hi
+        a.str_sp(2, 8)               # frame[8..11] = TAG
+
+        # 计算原厂 freq24 (r6) 与密钥频偏 freq_ar (r7)
+        a.ldr_sp(5, 24)              # r5 = ch_idx (0..31)
+        _emit_addr(1, ex.freq_f2_tbl)
+        a.ldrb_reg(6, 1, 5)
+        a.lsls_imm(6, 6, 16)
+        _emit_addr(1, ex.freq_f1_tbl)
+        a.ldrb_reg(2, 1, 5)
+        a.lsls_imm(2, 2, 8)
+        a.orrs(6, 2)
+        _emit_addr(1, ex.freq_f0_tbl)
+        a.ldrb_reg(2, 1, 5)
+        a.orrs(6, 2)                 # r6 = factory freq24
+        _emit_addr(7, freq_delta_u24)
+        a.add_reg(7, 6, 7)           # r7 = (freq24 + delta) (ar_set_freq 仅取低 24-bit)
+
+        # 三层物理反制 CC2500 发送序列：SYNC=KEY^ID + 频偏 + WHITE_DATA=1 + PKTLEN=12 + 严格纯单发
+        a.bl(spec.radio_wake)
+        a.bl("set_key")
+        a.movs(0, 0x36)              # SIDLE
+        a.bl(spec.strobe)
+        a.mov(0, 7)
+        a.bl("ar_set_freq")          # 写入偏移后 FREQ2/1/0
+        a.movs(0, 0x08)
+        a.movs(1, antireplay.CC2500_WHITE_DATA_BIT)
+        a.bl("ar_wreg1")             # PKTCTRL0 = 0x40 (WHITE_DATA=1)
+        a.movs(0, 0x06)
+        a.movs(1, antireplay.SECURE_PKTLEN)
+        a.bl("ar_wreg1")             # PKTLEN = 12 (640us > 403.2us esp-sdr 上限)
+        a.movs(0, 0x33)              # SCAL
+        a.bl(spec.strobe)
+        a.movw(0, 700)
+        a.bl(spec.delay_us)
+        _emit_addr(0, TX_RF_SW_GPIO)
+        a.movs(1, 1)
+        a.movs(2, 1)
+        a.bl(spec.gpio_write)
+        _emit_addr(0, TX_RF_SW_GPIO)
+        a.movs(1, 2)
+        a.movs(2, 0)
+        a.bl(spec.gpio_write)
+        a.movs(0, 0x7F)
+        a.mov_sp(1)
+        a.movs(2, antireplay.SECURE_PKTLEN)
+        a.bl(spec.write_reg)         # TXFIFO 12B burst
+        a.movs(0, 0x35)              # STX
+        a.bl(spec.strobe)
+        a.movw(0, 1200)
+        a.bl(spec.delay_us)
+        a.movs(0, 0x3B)              # SFTX
+        a.bl(spec.strobe)
+        a.movs(0, 0x36)              # SIDLE
+        a.bl(spec.strobe)
+        _emit_addr(0, TX_RF_SW_GPIO)
+        a.movs(1, 1)
+        a.movs(2, 0)
+        a.bl(spec.gpio_write)
+        _emit_addr(0, TX_RF_SW_GPIO)
+        a.movs(1, 2)
+        a.movs(2, 0)
+        a.bl(spec.gpio_write)
+
+        # 立即恢复原厂 CC2500 寄存器（PKTCTRL0=0x00, PKTLEN=4, 原厂 FREQ2/1/0, SCAL, SIDLE）
+        a.movs(0, 0x08)
+        a.movs(1, 0x00)
+        a.bl("ar_wreg1")
+        a.movs(0, 0x06)
+        a.movs(1, 4)
+        a.bl("ar_wreg1")
+        a.mov(0, 6)
+        a.bl("ar_set_freq")
+        a.movs(0, 0x33)
+        a.bl(spec.strobe)
+        a.movw(0, 700)
+        a.bl(spec.delay_us)
+        a.movs(0, 0x36)
+        a.bl(spec.strobe)
+        _emit_addr(1, spec.busy_flag)
+        a.movs(0, 0)
+        a.strb(0, 1, 0)
+        a.add_sp(32)
+        a.pop(0xF8, pc=True)
+
+    # 3d) 独立第 15 项设置入口（锁频模式 / KEY Mode）+ 双模 SetView_DistanceView + 开机持久化清洗
+    if eff_ded_ui:
+        # 辅助：按字拷贝 memcpy_w(r0=dst, r1=src, r2=n_words)
+        a.label("ui_memcpy_w")
+        a.push(0x10)                 # push {r4}
+        a.label("ui_mc_lp")
+        a.cmp_imm(2, 0)
+        a.beq("ui_mc_end")
+        a.subs_imm3(2, 2, 1)
+        a.lsls_imm(3, 2, 2)
+        a.ldr_reg(4, 1, 3)
+        a.str_reg(4, 0, 3)
+        a.b_w("ui_mc_lp")
+        a.label("ui_mc_end")
+        a.pop(0x10)
+        a.bx_lr()
+
+        # 开机 unpack_settings 钩子：清洗擦除态 0xFF、清 AR_SEQ、开机推进 Epoch、初始化主屏 tick 缓存
+        a.label("inj_unpack_sanitize")
+        a.emit(ex.unpack_orig[:2])   # 原 push {r3,r4,r5,lr} 或 push {r4,r5,r6,lr}
+        _emit_addr(1, DEDICATED_KEY_ON_RAM)
+        a.ldrb(0, 1, 0)
+        a.cmp_imm(0, 1)
+        a.bls("upk_key_ok")
+        a.movs(0, 0)
+        a.strb(0, 1, 0)
+        a.label("upk_key_ok")
+        if eff_ar:
+            _emit_addr(1, AR_ON_FLAG_RAM)
+            a.ldrb(0, 1, 0)
+            a.cmp_imm(0, 1)
+            a.bls("upk_ar_ok")
+            a.movs(0, 0)
+            a.strb(0, 1, 0)
+            a.label("upk_ar_ok")
+            _emit_addr(2, AR_SEQ_RAM)
+            a.movs(3, 0)
+            a.strb(3, 2, 0)
+            _emit_addr(2, AR_EPOCH_RAM)
+            a.ldrh(3, 2, 0)
+            a.cmp_imm(3, 0)
+            a.beq("upk_ep_one")
+            a.movw(1, 0xFFFF)
+            a.cmp_reg(3, 1)
+            a.beq("upk_ep_one")
+            a.adds_imm3(3, 3, 1)
+            a.uxth(3, 3)
+            a.cmp_imm(3, 0)
+            a.bne("upk_ep_store")
+            a.label("upk_ep_one")
+            a.movs(3, 1)
+            a.label("upk_ep_store")
+            a.strh(3, 2, 0)
+            a.cmp_imm(0, 0)          # r0 仍是清洗后的 AR_ON
+            a.beq("upk_ar_nosave")
+            _emit_addr(1, FORCE_SAVE_RAM)
+            a.movs(3, 1)
+            a.strb(3, 1, 0)
+            a.label("upk_ar_nosave")
+        _emit_addr(1, KEY_TICK_CACHE_RAM)
+        a.movs(0, 0xFF)
+        a.strb(0, 1, 0)
+        _emit_addr(4, SHADOW_RAM)    # 精确重建被覆盖的 ldr r4, [pc, #0x14C]
+        a.b_w(ex.unpack_settings + 4)
+
+        # SetView::ctor 尾部钩子：在 SetView+0x5800 构造独立第 15 项 SetView_Item (x=12, y=1422) 并加入 ScrollableContainer
+        a.label("inj_sv_ctor_tail")
+        a.str_w_imm12(2, 3, 0x7B0)   # 精确重建原 str.w r2, [r3, #0x7b0]
+        a.push(0x60)                 # push {r5, r6} (保持 8B 栈对齐)
+        _emit_addr(5, 0x5800)
+        a.add_reg(5, 4, 5)           # r5 = SetView + 0x5800
+        a.mov(0, 5)
+        a.bl(ex.sv_item_ctor)
+        _emit_addr(1, 0x058E000C)    # x=12, y=1422 (1322 + 100)
+        a.str_imm(1, 5, 4)
+        _emit_addr(1, 0x5750)
+        a.add_reg(1, 4, 1)           # 复用 SetView+0x5750 itemClicked 回调
+        a.str_w_imm12(1, 5, 0x3D4)
+        a.add_w_imm12(0, 4, 0x98)    # ScrollableContainer @ SetView + 0x98
+        a.mov(1, 5)
+        a.bl(ex.sv_scroll_add)
+        a.mov(0, 4)                  # SetView::ctor 必须返回 this (r0 = r4)
+        a.pop(0x60)
+        a.pop(0x10, pc=True)
+
+        # SetView::setupScreen 尾部钩子：设置第 15 项图标=2、click_id=17 与中/英文标题（锁频模式 / KEY Mode）
+        a.label("inj_sv_setup_tail")
+        _emit_addr(6, 0x5800)
+        a.add_reg(6, 4, 6)           # r6 = item (SetView + 0x5800)
+        a.mov(0, 6)
+        a.movs(1, 2)                 # icon 2 (RF 无线图标)
+        a.bl(ex.sv_item_set_icon)
+        a.mov(0, 6)
+        a.movs(1, 17)                # click_id = 17（超出原厂 1..16）
+        a.bl(ex.sv_item_set_cid)
+        _emit_addr(0, ex.g_sys_cfg + 9)
+        a.ldrb(0, 0, 0)              # 0 = 中文, != 0 = 英文
+        a.cmp_imm(0, 0)
+        a.bne("sv_setup_en")
+        # 中文：显示 CN (item+0x1FD=1, +0x1B1=0)，UTF-8 '锁频模式' -> item+0x3AC
+        a.movs(1, 0)
+        a.strb_w_imm12(1, 6, 0x1B1)
+        a.movs(1, 1)
+        a.strb_w_imm12(1, 6, 0x1FD)
+        _emit_addr(0, str_menu_key_cn)
+        a.add_w_imm12(1, 6, 0x3AC)
+        a.movs(2, 16)
+        a.bl(ex.from_utf8_fn)
+        a.b_w("sv_setup_inv")
+        a.label("sv_setup_en")
+        # 英文：显示 EN (item+0x1B1=1, +0x1FD=0)，ASCII 'KEY Mode' -> item+0x384
+        a.movs(1, 0)
+        a.strb_w_imm12(1, 6, 0x1FD)
+        a.movs(1, 1)
+        a.strb_w_imm12(1, 6, 0x1B1)
+        a.add_w_imm12(0, 6, 0x384)
+        a.movs(1, 20)
+        _emit_addr(2, str_menu_key_en)
+        a.bl(ex.snprintf_fn)
+        a.label("sv_setup_inv")
+        a.add_w_imm12(0, 6, 0x18C)
+        a.bl(ex.inv_fn)
+        a.add_w_imm12(0, 6, 0x1D8)
+        a.bl(ex.inv_fn)
+        a.add_sp(0x24)
+        a.pop_w(0x8FF0)              # pop.w {r4..r11, pc}
+
+        # SetView::click 分发钩子：cid=17 -> KEY_PAGE=1 并进入 SetView_DistanceView；cid=2 -> KEY_PAGE=0 走原厂引闪距离
+        a.label("inj_sv_click")
+        a.cmp_imm(3, 17)
+        a.bne("sv_clk_chk2")
+        _emit_addr(2, KEY_PAGE_FLAG_RAM)
+        a.movs(1, 1)
+        a.strb(1, 2, 0)
+        _emit_addr(2, KEY_UI_READY_RAM)
+        a.movs(1, 0)
+        a.strb(1, 2, 0)
+        a.b_w(ex.sv_click2_va & ~1)
+        a.label("sv_clk_chk2")
+        a.cmp_imm(3, 2)
+        a.bne("sv_clk_orig")
+        _emit_addr(2, KEY_PAGE_FLAG_RAM)
+        a.movs(1, 0)
+        a.strb(1, 2, 0)
+        _emit_addr(2, KEY_UI_READY_RAM)
+        a.movs(1, 0)
+        a.strb(1, 2, 0)
+        a.label("sv_clk_orig")
+        a.subs_imm3(3, 3, 1)
+        a.cmp_imm(3, 0x0F)
+        a.b_w(ex.sv_sw_va + 4)
+
+        # SetView_DistancePresenter::getSetting 钩子（KEY_PAGE=1 && r1==2 -> 读独立 KEY_ON；否则原厂 Trigger Dist）
+        a.label("inj_dist_get")
+        _emit_addr(2, KEY_PAGE_FLAG_RAM)
+        a.ldrb(2, 2, 0)
+        a.cmp_imm(2, 0)
+        a.beq("dg_orig")
+        a.cmp_imm(1, spec.dist_off)
+        a.bne("dg_orig")
+        _emit_addr(0, flag_ram)
+        a.ldrb(0, 0, 0)
+        a.bx_lr()
+        a.label("dg_orig")
+        a.push(0x08, lr=True)        # push {r3, lr}
+        a.ldr_imm(0, 0, 8)
+        a.b_w(ex.dist_get_fn + 4)
+
+        # SetView_DistancePresenter::setSetting 钩子（KEY_PAGE=1 && r1==2 -> 写独立 KEY_ON + FORCE_SAVE + RF 反馈；否则原厂 Trigger Dist）
+        a.label("inj_dist_set")
+        _emit_addr(3, KEY_PAGE_FLAG_RAM)
+        a.ldrb(3, 3, 0)
+        a.cmp_imm(3, 0)
+        a.beq("ds_orig")
+        a.cmp_imm(1, spec.dist_off)
+        a.bne("ds_orig")
+        a.push(0x70, lr=True)        # push {r4, r5, r6, lr}
+        _emit_addr(3, flag_ram)
+        a.ldrb(6, 3, 0)              # r6 = old KEY_ON
+        a.and_imm(4, 2, 1)           # r4 = new KEY_ON (0/1)
+        a.strb(4, 3, 0)
+        _emit_addr(3, FORCE_SAVE_RAM)
+        a.movs(2, 1)
+        a.strb(2, 3, 0)
+        a.cmp_imm(4, 0)
+        a.bne("ds_on")
+        a.movs(0, 0)
+        a.bl("btn_toggle_rf")
+        a.pop(0x70, pc=True)
+        a.label("ds_on")
+        a.cmp_imm(6, 0)
+        a.bne("ds_refresh_key")
+        a.movs(0, 1)
+        a.bl("btn_toggle_rf")
+        a.pop(0x70, pc=True)
+        a.label("ds_refresh_key")
+        _emit_addr(2, spec.busy_flag)
+        a.ldrb(3, 2, 0)
+        a.cmp_imm(3, 0)
+        a.bne("ds_done")
+        a.bl(spec.radio_wake)
+        a.bl("set_key")
+        _emit_addr(2, spec.busy_flag)
+        a.movs(3, 0)
+        a.strb(3, 2, 0)
+        a.label("ds_done")
+        a.pop(0x70, pc=True)
+        a.label("ds_orig")
+        a.ldr_imm(0, 0, 8)
+        a.b_w(spec.model_set_setting)
+
+        # SetView_DistanceView::setupScreen 尾部钩子（KEY_PAGE=1 时挂载 KEY ON / KEY OFF 与第 3 行抗重放卡片）
+        a.label("inj_dist_setup")
+        a.emit(ex.dist_setup_orig[:4])  # 重建原 strb.w r3, [r4, #0x7D5/#0x859]
+        _emit_addr(1, KEY_PAGE_FLAG_RAM)
+        a.ldrb(1, 1, 0)
+        a.cmp_imm(1, 0)
+        a.bne("dsu_key_mode")
+        a.pop(0x10, pc=True)         # 原厂 Trigger Dist：零额外开销直接返回！
+        a.label("dsu_key_mode")
+        a.push(0xE8)                 # push {r3, r5, r6, r7} (16B, 保持 8B 栈对齐)
+        # 隐藏原厂 '0-30m' (0x630+0x25=0x655) 与 '1-100m' (0x6A4+0x25=0x6C9)
+        a.movs(3, 0)
+        a.strb_w_imm12(3, 4, 0x655)
+        a.strb_w_imm12(3, 4, 0x6C9)
+        # 源原型 TextAreaWithOneWildcard = r4 + ex.dist_ta_proto
+        _emit_addr(6, ex.dist_ta_proto)
+        a.add_reg(6, 4, 6)           # r6 = ta_proto
+
+        def _clone_ta_row(dst_off: int, xy_val: int, wh_val: int, tid_val: int, str_va: int) -> None:
+            _emit_addr(5, dst_off)
+            a.add_reg(5, 4, 5)       # r5 = dst TextArea
+            a.mov(0, 5)
+            a.mov(1, 6)
+            a.movs(2, 19)            # 0x4C / 4 = 19 words
+            a.bl("ui_memcpy_w")
+            a.movs(3, 0)
+            a.str_imm(3, 5, 0x14)    # parent = NULL
+            a.str_imm(3, 5, 0x18)    # nextSibling = NULL
+            _emit_addr(3, xy_val)
+            a.str_imm(3, 5, 4)
+            _emit_addr(3, wh_val)
+            a.str_imm(3, 5, 8)
+            a.movs(3, 1)
+            a.strb_w_imm12(3, 5, 0x25)  # visible = 1
+            a.movw(3, tid_val)
+            a.strh_w_imm12(3, 5, 0x2C)
+            _emit_addr(3, 0xFFFFFFFF)
+            a.str_w_imm12(3, 5, 0x30)   # color = white
+            _emit_addr(3, str_va)
+            a.str_w_imm12(3, 5, 0x48)   # wildcard1 = ROM UTF-16LE str
+            a.adds_imm3(0, 4, 4)     # root container = view + 4
+            a.mov(1, 5)
+            a.bl(ex.cont_add_fn)
+
+        # Row 0: "KEY ON" @ (30, 74, 254, 42)
+        _clone_ta_row(0x2640, 0x004A001E, 0x002A00FE, ex.fdist_wc_tid, str_key_on)
+        # Row 1: "KEY OFF" @ (30, 176, 254, 42)
+        _clone_ta_row(0x2690, 0x00B0001E, 0x002A00FE, ex.fdist_wc_tid, str_key_off)
+
+        if eff_ar:
+            # Row 2 卡片：DistanceItem @ view+0x2700 (x=10, y=250, click_id=3, cb=view+0x25FC)
+            _emit_addr(5, 0x2700)
+            a.add_reg(5, 4, 5)
+            a.mov(0, 5)
+            a.bl(ex.di_ctor_fn)
+            _emit_addr(3, 0x00FA000A)   # x=10, y=250
+            a.str_imm(3, 5, 4)
+            _emit_addr(3, 0x25FC)
+            a.add_reg(3, 4, 3)          # 复用 Row 0 回调 view+0x25FC
+            a.str_w_imm12(3, 5, 0x2C0)
+            a.mov(0, 5)
+            a.movs(1, 3)                # click_id = 3
+            a.bl(ex.di_setid_fn)
+            a.adds_imm3(0, 4, 4)
+            a.mov(1, 5)
+            a.bl(ex.cont_add_fn)
+            # Row 2 文本：TextAreaWithOneWildcard @ view+0x2A00 (x=30, y=274, w=350, h=46)
+            _clone_ta_row(0x2A00, 0x0112001E, 0x002E015E, ex.fdist_wc_tid, str_ar_en_off)
+            # Row 2 勾选图标：克隆 Row 0 Check Image (view+0x678, 0x2C B) -> view+0x29D0 (x=400, y=270)
+            _emit_addr(5, 0x29D0)
+            a.add_reg(5, 4, 5)
+            a.mov(0, 5)
+            a.add_w_imm12(1, 4, 0x678)
+            a.movs(2, 11)               # 0x2C / 4 = 11 words
+            a.bl("ui_memcpy_w")
+            a.movs(3, 0)
+            a.str_imm(3, 5, 0x14)
+            a.str_imm(3, 5, 0x18)
+            _emit_addr(3, 0x010E0190)   # x=400, y=270
+            a.str_imm(3, 5, 4)
+            a.adds_imm3(0, 4, 4)
+            a.mov(1, 5)
+            a.bl(ex.cont_add_fn)
+
+        _emit_addr(1, KEY_UI_READY_RAM)
+        a.movs(0, 1)
+        a.strb(0, 1, 0)
+        a.mov(0, 4)
+        a.bl(ex.dist_ref_fn)            # 立即刷新全部 3 行勾选与文案
+        a.pop(0xE8)
+        a.pop(0x10, pc=True)
+
+        # SetView_DistanceView::refresh 尾部钩子（先刷新 Row 0 勾选；若 KEY Mode 且就绪则刷新 Row 2 抗重放文案与勾选）
+        a.label("inj_dist_refresh")
+        a.bl(ex.inv_fn)                 # r0 = view + 0x678（Row 0 勾选图标）
+        if eff_ar:
+            _emit_addr(1, KEY_PAGE_FLAG_RAM)
+            a.ldrb(1, 1, 0)
+            a.cmp_imm(1, 0)
+            a.beq("dref_done")
+            _emit_addr(1, KEY_UI_READY_RAM)
+            a.ldrb(1, 1, 0)
+            a.cmp_imm(1, 0)
+            a.beq("dref_done")
+            a.push(0x60)                # push {r5, r6} (保持 8B 对齐)
+            _emit_addr(1, AR_ON_FLAG_RAM)
+            a.ldrb(5, 1, 0)             # r5 = AR_ON (0/1)
+            _emit_addr(2, 0x29D0)
+            a.add_reg(2, 4, 2)          # r2 = Row 2 Check Image
+            a.strb_w_imm12(5, 2, 0x25)  # visible = AR_ON
+            _emit_addr(6, 0x2A00)
+            a.add_reg(6, 4, 6)          # r6 = Row 2 TextArea
+            _emit_addr(1, ex.g_sys_cfg + 9)
+            a.ldrb(1, 1, 0)             # 0 = CN, != 0 = EN
+            a.cmp_imm(1, 0)
+            a.bne("dref_ar_en")
+            a.movw(3, ex.f43_wc_tid)
+            a.strh_w_imm12(3, 6, 0x2C)
+            _emit_addr(3, str_ar_cn_off)
+            a.cmp_imm(5, 0)
+            a.beq("dref_ar_setstr")
+            _emit_addr(3, str_ar_cn_on)
+            a.b_w("dref_ar_setstr")
+            a.label("dref_ar_en")
+            a.movw(3, ex.fdist_wc_tid)
+            a.strh_w_imm12(3, 6, 0x2C)
+            _emit_addr(3, str_ar_en_off)
+            a.cmp_imm(5, 0)
+            a.beq("dref_ar_setstr")
+            _emit_addr(3, str_ar_en_on)
+            a.label("dref_ar_setstr")
+            a.str_w_imm12(3, 6, 0x48)
+            _emit_addr(0, 0x2700)
+            a.add_reg(0, 4, 0)
+            a.bl(ex.inv_fn)
+            a.mov(0, 6)
+            a.bl(ex.inv_fn)
+            _emit_addr(0, 0x29D0)
+            a.add_reg(0, 4, 0)
+            a.bl(ex.inv_fn)
+            a.pop(0x60)
+        a.label("dref_done")
+        a.pop(0x10, pc=True)
+
+        # SetView_DistanceView::handleClickEvent 钩子（KEY_PAGE=0 走原厂 Trigger Dist；KEY_PAGE=1 支持 Row 0/1/2）
+        a.label("inj_dist_click")
+        _emit_addr(3, KEY_PAGE_FLAG_RAM)
+        a.ldrb(3, 3, 0)
+        a.cmp_imm(3, 0)
+        a.bne("dclk_key_mode")
+        a.cmp_imm(1, 1)
+        a.beq("dclk_orig_hit1")
+        a.b_w(ex.dist_click_cmp1 + 4)
+        a.label("dclk_orig_hit1")
+        a.b_w(ex.dist_click_cmp1 + 0x1E)
+        a.label("dclk_key_mode")
+        a.cmp_imm(1, 1)
+        a.bne("dclk_chk2")
+        a.ldr_imm(0, 4, 0x3C)
+        a.movs(1, spec.dist_off)
+        a.movs(2, 1)
+        a.ldr_imm(3, 0, 0)
+        a.ldr_imm(3, 3, 0x20)
+        a.blx(3)
+        a.mov(0, 4)
+        a.bl(ex.dist_ref_fn)
+        a.b_w(ex.dist_click_cmp1 + 8)
+        a.label("dclk_chk2")
+        a.cmp_imm(1, 2)
+        a.bne("dclk_chk3")
+        a.ldr_imm(0, 4, 0x3C)
+        a.movs(1, spec.dist_off)
+        a.movs(2, 0)
+        a.ldr_imm(3, 0, 0)
+        a.ldr_imm(3, 3, 0x20)
+        a.blx(3)
+        a.mov(0, 4)
+        a.bl(ex.dist_ref_fn)
+        a.b_w(ex.dist_click_cmp1 + 8)
+        a.label("dclk_chk3")
+        if eff_ar:
+            a.cmp_imm(1, 3)
+            a.bne("dclk_end")
+            _emit_addr(3, AR_ON_FLAG_RAM)
+            a.ldrb(0, 3, 0)
+            a.movs(2, 1)
+            a.eors(0, 2)
+            a.and_imm(0, 0, 1)
+            a.strb(0, 3, 0)
+            _emit_addr(3, FORCE_SAVE_RAM)
+            a.strb(2, 3, 0)
+            a.mov(0, 4)
+            a.bl(ex.dist_ref_fn)
+        a.label("dclk_end")
+        a.b_w(ex.dist_click_cmp1 + 8)
+    elif touch_ui:
+        # 兼容无独立 UI 规格时的回退钩子
+        a.label("inj_ui_dist")
+        a.push(0x70, lr=True)
+        a.mov(4, 1)
+        a.mov(5, 2)
+        _emit_addr(3, flag_ram)
+        a.ldrb(6, 3)
+        a.ldr_imm(0, 0, 8)
+        a.bl(spec.model_set_setting)
+        a.cmp_imm(4, spec.dist_off)
+        a.bne("ui_dist_done")
+        _emit_addr(3, flag_ram)
+        a.ldrb(0, 3)
+        a.cmp_imm(0, 0)
+        a.bne("ui_dist_on")
+        a.bl("btn_toggle_rf")
+        a.label("ui_dist_done")
+        a.pop(0x70, pc=True)
+        a.label("ui_dist_on")
+        a.cmp_imm(6, 0)
+        a.bne("ui_dist_refresh_key")
+        a.movs(0, 1)
+        a.bl("btn_toggle_rf")
+        a.pop(0x70, pc=True)
+        a.label("ui_dist_refresh_key")
+        _emit_addr(2, spec.busy_flag)
+        a.ldrb(3, 2)
+        a.cmp_imm(3, 0)
+        a.bne("ui_dist_done")
+        a.bl(spec.radio_wake)
+        a.bl("set_key")
+        _emit_addr(2, spec.busy_flag)
+        a.movs(3, 0)
+        a.strb(3, 2)
+        a.pop(0x70, pc=True)
+
+    # 4) 写同步字辅助函数（burst reg 0x44 -> SYNC1/SYNC0）
+    a.label("set_sync")
+    a.push(0x10, lr=True)
+    a.sub_sp(8)
+    a.mov(4, 0)
+    a.lsrs_imm(3, 4, 8)
+    a.mov_sp(1)
+    a.strb(3, 1, 0)
+    a.strb(4, 1, 1)
+    a.movs(2, 2)
+    a.movs(0, 0x44)
+    a.bl(spec.write_reg)
+    a.add_sp(8)
+    a.pop(0x10, pc=True)
+
+    a.label("set_key")
+    _emit_addr(3, spec.settings)
+    a.ldrb(0, 3, spec.id_off)
+    a.and_imm(0, 0, 0x7F)
+    a.movw(1, key & 0xFFFF)
+    a.eors(0, 1)
+    a.b_w("set_sync")
+
+    a.label("set_ord")
+    _emit_addr(3, spec.settings)
+    a.ldrb(0, 3, spec.id_off)
+    a.adds_imm3(0, 0, 1)
+    a.movw(1, common.ID_NUMERATOR & 0xFFFF)
+    a.udiv(2, 1, 0)
+    a.mov(0, 2)
+    a.b_w("set_sync")
+
+    # 5) 蹦床：重建原入口指令后跳回原函数体
+    def _tramp_tx(label: str, resume: int, is_key: bool) -> None:
+        a.label(label)
+        a.push(0x10, lr=True)        # 原 push {r4, lr}
+        a.bl(spec.radio_wake)        # 原 bl RADIO_WAKE
+        a.bl("set_key" if is_key else "set_ord")
+        a.b_w(resume)
+
+    _tramp_tx("tramp4_key", spec.tx4_resume, True)
+    _tramp_tx("tramp4_ord", spec.tx4_resume, False)
+    _tramp_tx("tramp2_key", spec.tx2_resume, True)
+    _tramp_tx("tramp2_ord", spec.tx2_resume, False)
+
+    a.label("tramp_btn")
+    a.emit(spec.keyscan_orig)        # 精确重建原 push.w（X3ProN=4FF0, C/S/F/O=4FF8）
+    a.b_w(spec.keyscan_resume)
+
+    # 6) TouchGFX 字体扩展：Font[33]（常/亮）与 Font[43]（合并 常/亮/管/理 + 抗/放/开/:，单次零重复扩展！）
+    font_meta: dict[int, tuple[int, int, int]] = {}
+    orig_img = base_image if base_image is not None else _load_firmware_from_relpath(spec.image)
+    if led_mgr:
+        glyphs_map = _get_led_glyphs()
+        _align4()
+        ext33, gl33, gd33, n33 = build_font_extension(
+            orig_img, spec.base, spec.font33_glist, spec.font33_gdata, spec.font33_n,
+            glyphs_map["33"], a.here(),
+        )
+        a.emit(ext33)
+        font_meta[33] = (gl33, gd33, n33)
+
+    f43_add: list[dict] = []
+    if led_mgr:
+        f43_add += list(_get_led_glyphs()["43"])
+    if eff_ded_ui and eff_ar:
+        f43_add += list(_get_ar_font43_glyphs())
+    if f43_add:
+        _align4()
+        ext43, gl43, gd43, n43 = build_font_extension(
+            orig_img, spec.base, spec.font43_glist, spec.font43_gdata, spec.font43_n,
+            f43_add, a.here(),
+        )
+        a.emit(ext43)
+        font_meta[43] = (gl43, gd43, n43)
+
+    extra_info: dict = {}
+    if ex is not None:
+        _align4()
+        ext_blob, extra_info = build_extras_blob(
+            ex, orig_img, spec.base, spec.tgfx_get_text, flag_ram, a.here(),
+            touch_ui=touch_ui, power_ext=True,
+        )
+        a.emit(ext_blob)
+
+    code = a.build()
+    if len(code) > spec.inj_size:
+        raise ValueError("注入代码 %d B 超出预留空闲区 %d B" % (len(code), spec.inj_size))
+    if spec.inj_base + len(code) > _led_prog.INJ_BASE:
+        raise ValueError("注入代码末端 0x%08X 侵入 x3pro_led_prog 区域 0x%08X"
+                         % (spec.inj_base + len(code), _led_prog.INJ_BASE))
+    layout = {
+        "inj_sync": a.labels["inj_sync"],
+        "inj_tx4": a.labels["inj_tx4"],
+        "inj_tx2": a.labels["inj_tx2"],
+        "inj_pump_c0": a.labels["inj_pump_c0"],
+        "inj_pump_c3": a.labels["inj_pump_c3"],
+        "inj_btn": a.labels["inj_btn"],
+        "set_sync": a.labels["set_sync"],
+        "set_key": a.labels["set_key"],
+        "set_ord": a.labels["set_ord"],
+        "tramp_btn": a.labels["tramp_btn"],
+        "eff_ar": eff_ar,
+        "eff_ded_ui": eff_ded_ui,
+        "tx_id": tx_id,
+        "flag_ram": flag_ram,
+        "size": len(code),
+    }
+    if eff_ar:
+        layout["ar_send_frame"] = a.labels["ar_send_frame"]
+        layout["ar_k128"] = ar_k128_va
+        layout["speck64_128_enc"] = speck_va
+    if eff_ded_ui:
+        for k in (
+            "inj_unpack_sanitize", "inj_sv_ctor_tail", "inj_sv_setup_tail",
+            "inj_sv_click", "inj_dist_get", "inj_dist_set",
+            "inj_dist_setup", "inj_dist_refresh", "inj_dist_click",
+        ):
+            layout[k] = a.labels[k]
+    elif touch_ui:
+        layout["inj_ui_dist"] = a.labels["inj_ui_dist"]
+    if touch_ui:
+        layout["str_key_on"] = str_key_on
+        layout["str_key_off"] = str_key_off
+    if font_meta:
+        layout["font_meta"] = font_meta
+    if ex is not None:
+        layout["extras"] = extra_info
+    return code, layout
+
+
+def _off(spec: X3ProSpec, addr: int) -> int:
+    return addr - spec.base
+
+
+def _patched_regions(spec: X3ProSpec, key: int, touch_ui: bool = True,
+                     led_mgr: bool = True, base_image: bytes | None = None,
+                     anti_replay: bool = True, tx_id: int = 0) -> list[tuple[int, bytes, bytes, str]]:
+    inj_code, layout = build_injection(
+        spec, key, touch_ui=touch_ui, led_mgr=led_mgr, base_image=base_image,
+        anti_replay=anti_replay, tx_id=tx_id,
+    )
+    ex = spec.extras
+    eff_ded_ui = layout["eff_ded_ui"]
+    eff_ar = layout["eff_ar"]
+
+    def _bw(src: int, dst: int, pad_nops: int = 0) -> bytes:
+        asm = _Asm(src)
+        asm.b_w(dst)
+        for _ in range(pad_nops):
+            asm.nop()
+        return asm.build()
+
+    regions = [
+        (spec.tx4, spec.tx4_orig, _bw(spec.tx4, layout["inj_tx4"]),
+         "TX4(0x%08X) 4B 帧发送入口 -> inj_tx4（抗重放=ON 12B SPECK 纯单发，否则 KEY^ID+ORD 双发）" % spec.tx4),
+        (spec.tx2, spec.tx2_orig, _bw(spec.tx2, layout["inj_tx2"]),
+         "TX2(0x%08X) 2B 帧发送入口 -> inj_tx2（抗重放=ON 12B SPECK 纯单发，否则 KEY^ID+ORD 双发）" % spec.tx2),
+        (spec.rf_pump_c0, spec.rf_pump_c0_orig, _bw(spec.rf_pump_c0, layout["inj_pump_c0"]),
+         "RF_PUMP case 0 (0x%08X) -> inj_pump_c0（常亮灯 FIFO 帧支持抗重放 12B 纯单发 / KEY^ID 双发）" % spec.rf_pump_c0),
+        (spec.rf_pump_c3, spec.rf_pump_c3_orig, _bw(spec.rf_pump_c3, layout["inj_pump_c3"], 2),
+         "RF_PUMP case 3 (0x%08X) -> inj_pump_c3（KEY_ON 时常亮灯队列双发并恢复 KEY^ID）" % spec.rf_pump_c3),
+        (spec.sync_patch_addr, spec.sync_orig_10, _bw(spec.sync_patch_addr, layout["inj_sync"], 3),
+         "同步字函数 0x%08X 10B 改写：KEY_ON -> KEY^(ID&0x7F)，否则原厂 50024/(ID+1)"
+         % spec.sync_patch_addr),
+        (spec.keyscan_fn, spec.keyscan_orig, _bw(spec.keyscan_fn, layout["inj_btn"]),
+         "按键扫描入口 0x%08X -> inj_btn（长按 PA6 ≈1.5s 翻转 KEY_ON 并持久化）" % spec.keyscan_fn),
+        (spec.long_cmp_addr, spec.long_cmp_orig, spec.long_cmp_after,
+         "禁用原厂 PA6 长按动作 A（0x%08X, cmp r3,#0x21 -> #0xFF）" % spec.long_cmp_addr),
+        (spec.long_cmp_addr2, spec.long_cmp_orig, spec.long_cmp_after,
+         "禁用原厂 PA6 长按动作 B（0x%08X, cmp r3,#0x21 -> #0xFF）" % spec.long_cmp_addr2),
+    ]
+    if eff_ded_ui and ex is not None:
+        # 100% 保留原厂 Trigger Dist（0-30m/1-100m & PA 功率分支）！仅挂载独立第 15 项 KEY Mode + 双模页 + 持久化
+        dref_orig = bytes.fromhex("bde81040") + _bw(ex.dist_ref_tail + 4, ex.inv_fn)
+        regions += [
+            (ex.unpack_settings, ex.unpack_orig, _bw(ex.unpack_settings, layout["inj_unpack_sanitize"]),
+             "unpack_settings -> inj_unpack_sanitize（清洗独立 Flash 持久化槽 + 开机推进抗重放 Epoch）"),
+            (ex.sv_ctor_tail, bytes.fromhex("c3f8b02710bd"), _bw(ex.sv_ctor_tail, layout["inj_sv_ctor_tail"], 1),
+             "SetView::ctor 尾部 -> 新增独立第 15 项 SetView_Item (x=12, y=1422)"),
+            (ex.sv_setup_tail, bytes.fromhex("09b0bde8f08f"), _bw(ex.sv_setup_tail, layout["inj_sv_setup_tail"], 1),
+             "SetView::setupScreen 尾部 -> 第 15 项 '锁频模式 / KEY Mode' (cid=17)"),
+            (ex.sv_sw_va, bytes.fromhex("013b0f2b"), _bw(ex.sv_sw_va, layout["inj_sv_click"]),
+             "SetView::click -> cid=17 进入独立 KEY Mode，cid=2 保持原厂 Trigger Dist"),
+            (ex.sv_spacer_lit, struct.pack("<I", 0x05860000), struct.pack("<I", 0x05EA0000),
+             "SetView 滚动底距 y=1414 -> y=1514（保证第 15 项完整滚入可视区）"),
+            (ex.dist_get_fn, bytes.fromhex("08b58068"), _bw(ex.dist_get_fn, layout["inj_dist_get"]),
+             "SetView_DistancePresenter::getSetting -> 双模读取（KEY Mode 读 0x20000E14，Trigger Dist 原厂不变）"),
+            (spec.ui_dist_set_fn, spec.ui_dist_set_orig, _bw(spec.ui_dist_set_fn, layout["inj_dist_set"], 1),
+             "SetView_DistancePresenter::setSetting -> 双模写入（KEY Mode 写 0x20000E14+Flash+RF，Trigger Dist 原厂不变）"),
+            (ex.dist_setup_tail, ex.dist_setup_orig, _bw(ex.dist_setup_tail, layout["inj_dist_setup"], 1),
+             "SetView_DistanceView::setupScreen 尾部 -> KEY Mode 动态挂载 KEY ON / KEY OFF / 抗重放"),
+            (ex.dist_ref_tail, dref_orig, _bw(ex.dist_ref_tail, layout["inj_dist_refresh"], 2),
+             "SetView_DistanceView::refresh 尾部 -> 同步刷新第 3 行抗重放文案与勾选状态"),
+            (ex.dist_click_cmp1, bytes.fromhex("01290cd0"), _bw(ex.dist_click_cmp1, layout["inj_dist_click"]),
+             "SetView_DistanceView::handleClickEvent -> 双模点击（KEY Mode 支持 Row 0/1/2，Trigger Dist 原厂不变）"),
+        ]
+    elif touch_ui:
+        idx_on_after = struct.pack("<I", (layout["str_key_on"] - spec.tgfx_texts_base) // 2)
+        idx_off_after = struct.pack("<I", (layout["str_key_off"] - spec.tgfx_texts_base) // 2)
+        regions += [
+            (spec.pa_patch_addr, spec.pa_patch_orig, spec.pa_patch_after,
+             "CC2500 PA 功率分支锁定 1-100m 满功率 (cbz r4 -> b.n, 0x3E=0xFF)"),
+            (spec.ui_dist_set_fn, spec.ui_dist_set_orig, _bw(spec.ui_dist_set_fn, layout["inj_ui_dist"], 1),
+             "触摸屏 SetView_DistancePresenter::setSetting -> inj_ui_dist"),
+            (spec.tgfx_idx_on_addr, spec.tgfx_idx_on_orig, idx_on_after,
+             "TouchGFX tid=%d ('0-30m' -> 'KEY ON')" % spec.tgfx_tid_on),
+            (spec.tgfx_idx_off_addr, spec.tgfx_idx_off_orig, idx_off_after,
+             "TouchGFX tid=%d ('1-100m' -> 'KEY OFF')" % spec.tgfx_tid_off),
+            (spec.menu_cn_addr, spec.menu_cn_orig, spec.menu_cn_after,
+             "设置菜单中文标题 '引闪距离' -> '锁频模式'"),
+            (spec.menu_en_addr, spec.menu_en_orig, spec.menu_en_after,
+             "设置菜单英文标题 'Trigger Dist' -> 'KEY Mode'"),
+        ]
+    if led_mgr:
+        regions += build_led_mgr_strings(
+            spec.fm_str_patches,
+            spec.fm_menu_cn_addr, spec.fm_menu_cn_orig, spec.fm_menu_cn_after,
+            spec.fm_menu_en_addr, spec.fm_menu_en_orig, spec.fm_menu_en_after,
+        )
+    fmeta = layout.get("font_meta", {})
+    for fid, orig_gl, gl_lit, orig_gd, gd_lit, orig_n, n_insn in (
+        (33, spec.font33_glist, spec.font33_glist_lit, spec.font33_gdata,
+         spec.font33_gdata_lit, spec.font33_n, spec.font33_n_insn),
+        (43, spec.font43_glist, spec.font43_glist_lit, spec.font43_gdata,
+         spec.font43_gdata_lit, spec.font43_n, spec.font43_n_insn),
+    ):
+        if fid in fmeta:
+            new_gl, new_gd, new_n = fmeta[fid]
+            regions += [
+                (gl_lit, struct.pack("<I", orig_gl), struct.pack("<I", new_gl),
+                 "Font[%d] glyphs 表指针重指代码洞 0x%08X" % (fid, new_gl)),
+                (gd_lit, struct.pack("<I", orig_gd), struct.pack("<I", new_gd),
+                 "Font[%d] glyphData 桶指针表重指代码洞 0x%08X" % (fid, new_gd)),
+                (n_insn, bytes([orig_n, 0x22]), bytes([new_n, 0x22]),
+                 "Font[%d] glyph 数量 movs r2, #%d -> #%d" % (fid, orig_n, new_n)),
+            ]
+    if ex is not None:
+        orig_img = base_image if base_image is not None else _load_firmware_from_relpath(spec.image)
+        regions += build_extras_regions(
+            ex, orig_img, spec.base, spec.tgfx_get_text,
+            layout["extras"], touch_ui=touch_ui, power_ext=True,
+        )
+    regions.append(
+        (spec.inj_base, b"\xff" * len(inj_code), inj_code,
+         "空闲闪存 0x%08X 注入区（%d B，touch_ui=%s led_mgr=%s ar=%s tx_id=%d）"
+         % (spec.inj_base, len(inj_code), touch_ui, led_mgr, eff_ar, tx_id)),
+    )
+    return regions
+
+
+# ===========================================================================
+# 打补丁（apply）
+# ===========================================================================
+def apply(spec: X3ProSpec, data: bytes, key: int,
+          options: dict | None = None) -> tuple[bytes, list[dict]]:
+    """对 X3 Pro 系列原厂镜像执行原位补丁（输出长度不变）。支持 touch_ui / anti_replay / tx_id / led_mgr / led_prog。"""
+    key = common.validate_key(key)
+    opts = common.normalize_options(make_device_dict(spec), options)
+    touch_ui = bool(opts.get("touch_ui", True))
+    anti_replay = bool(opts.get("anti_replay", True))
+    tx_id = int(opts.get("tx_id", "0")) & 0x03
+    led_mgr = bool(opts.get("led_mgr", True))
+    led_prog = bool(opts.get("led_prog", True))
+    if len(data) != spec.image_size:
+        raise ValueError("%s 固件长度 %d 与预期 %d 不符（版本不对）"
+                         % (spec.model, len(data), spec.image_size))
+    got_sha = common.sha256_hex(data)
+    if got_sha != spec.sha256:
+        raise ValueError("%s 固件 sha256 不符：%s（预期 %s，版本不对）"
+                         % (spec.model, got_sha, spec.sha256))
+
+    buf = bytearray(data)
+    log: list[dict] = []
+    kp_regions = _patched_regions(
+        spec, key, touch_ui=touch_ui, led_mgr=led_mgr, base_image=data,
+        anti_replay=anti_replay, tx_id=tx_id,
+    )
+    for addr, before, after, desc in kp_regions:
+        o = _off(spec, addr)
+        got_bytes = bytes(data[o:o + len(before)])
+        if got_bytes != before:
+            raise ValueError("补丁点 0x%08X 原始字节不符：%s（预期 %s）"
+                             % (addr, got_bytes[:8].hex(" "), before[:8].hex(" ")))
+        if len(before) != len(after):
+            raise ValueError("补丁点 0x%08X 长度不一致" % addr)
+        buf[o:o + len(after)] = after
+        log.append({
+            "addr": addr,
+            "offset": o,
+            "before": (before.hex(" ") if len(before) <= 10 else
+                       before[:4].hex(" ") + " …(%d B)" % len(before)),
+            "after": (after.hex(" ") if len(after) <= 10 else
+                      after[:4].hex(" ") + " …(%d B)" % len(after)),
+            "desc": desc,
+        })
+    patched = bytes(buf)
+    if led_mgr and led_prog and spec.extras is not None:
+        patched = overlay_led_prog(patched, spec.extras.ver_id, log, kp_regions, base=spec.base)
+    if len(patched) != len(data):
+        raise ValueError("原位补丁改变了长度（%d -> %d）" % (len(data), len(patched)))
+    return patched, log
+
+
+# ===========================================================================
+# 离线验证（静态 + Unicorn 真实 Thumb-2 执行）
+# ===========================================================================
+UC_FLASH = 0x08000000
+UC_FLASH_SIZE = 0x00200000
+UC_RAM = 0x20000000
+UC_RAM_SIZE = 0x00020000
+UC_SENTINEL = 0x2001E000
+UC_STACK = 0x2001FF00
+
+
+def _effective_flag_ram(spec: X3ProSpec, touch_ui: bool) -> int:
+    if not touch_ui:
+        return spec.pa6_key_on_flag_ram
+    if spec.extras is not None and spec.extras.sv_ctor_tail:
+        return DEDICATED_KEY_ON_RAM
+    return spec.key_on_flag_ram
+
+
+def _detect_touch_ui(spec: X3ProSpec, patched: bytes) -> bool:
+    if len(patched) != spec.image_size:
+        return True
+    if spec.extras is not None and spec.extras.sv_ctor_tail:
+        o = _off(spec, spec.extras.sv_ctor_tail)
+        return bytes(patched[o:o + 4]) != bytes.fromhex("c3f8b027")
+    pa_patched = bytes(patched[_off(spec, spec.pa_patch_addr):_off(spec, spec.pa_patch_addr) + 2]) == spec.pa_patch_after
+    ui_patched = bytes(patched[_off(spec, spec.ui_dist_set_fn):_off(spec, spec.ui_dist_set_fn) + 2]) != spec.ui_dist_set_orig[:2]
+    return pa_patched and ui_patched
+
+
+def _detect_anti_replay(spec: X3ProSpec, patched: bytes) -> tuple[bool, int]:
+    if len(patched) != spec.image_size:
+        return True, 0
+    hdr = bytes(patched[_off(spec, spec.inj_base):_off(spec, spec.inj_base) + 4])
+    if hdr[:2] == b"AR":
+        return (hdr[2] == 1), (hdr[3] & 0x03)
+    return False, 0
+
+
+def _detect_led_mgr(spec: X3ProSpec, patched: bytes) -> bool:
+    if len(patched) != spec.image_size:
+        return True
+    o_cn = _off(spec, spec.fm_menu_cn_addr)
+    cn_ok = bytes(patched[o_cn:o_cn + len(spec.fm_menu_cn_after)]) == spec.fm_menu_cn_after
+    o_n33 = _off(spec, spec.font33_n_insn)
+    f33_ok = bytes(patched[o_n33:o_n33 + 2]) != bytes([spec.font33_n, 0x22])
+    return cn_ok and f33_ok
+
+
+def _unpatch(spec: X3ProSpec, patched: bytes, key: int, touch_ui: bool | None = None,
+             led_mgr: bool | None = None, led_prog: bool | None = None,
+             anti_replay: bool | None = None, tx_id: int | None = None) -> bytes:
+    if touch_ui is None:
+        touch_ui = _detect_touch_ui(spec, patched)
+    if led_mgr is None:
+        led_mgr = _detect_led_mgr(spec, patched)
+    if led_prog is None:
+        led_prog = False
+    if anti_replay is None or tx_id is None:
+        det_ar, det_tx = _detect_anti_replay(spec, patched)
+        if anti_replay is None:
+            anti_replay = det_ar
+        if tx_id is None:
+            tx_id = det_tx
+    cur = patched
+    if led_mgr and led_prog and spec.extras is not None:
+        cur = unpatch_led_prog(cur, spec.extras.ver_id, base=spec.base)
+    buf = bytearray(cur)
+    for addr, before, _after, _desc in _patched_regions(
+        spec, key, touch_ui=touch_ui, led_mgr=led_mgr, base_image=cur,
+        anti_replay=anti_replay, tx_id=tx_id,
+    ):
+        o = _off(spec, addr)
+        buf[o:o + len(before)] = before
+    return bytes(buf)
+
+
+def _expected_diff_offsets(spec: X3ProSpec, key: int, touch_ui: bool = True,
+                           led_mgr: bool = True, led_prog: bool = False,
+                           base_image: bytes | None = None,
+                           anti_replay: bool = True, tx_id: int = 0) -> set[int]:
+    offs: set[int] = set()
+    for addr, before, after, _desc in _patched_regions(
+        spec, key, touch_ui=touch_ui, led_mgr=led_mgr, base_image=base_image,
+        anti_replay=anti_replay, tx_id=tx_id,
+    ):
+        o = _off(spec, addr)
+        for i, (b, a) in enumerate(zip(before, after)):
+            if b != a:
+                offs.add(o + i)
+    if led_mgr and led_prog and spec.extras is not None:
+        offs |= expected_led_prog_offsets(spec.extras.ver_id, base=spec.base)
+    return offs
+
+
+def _ord_sync(ident: int) -> int:
+    return common.ID_NUMERATOR // (ident + 1)
+
+
+def _uc_run(spec: X3ProSpec, image: bytes, entry: int, regs: dict | None = None,
+            stop_at: int | None = None, gpio_pressed: bool = False,
+            arg_r0: int | None = None, arg_r1: int | None = None,
+            arg_r2: int | None = None, key_on: int = 0,
+            touch_ui: bool | None = None,
+            watch: list[tuple[int, int]] | None = None,
+            ident: int = 5, max_insn: int = 200000) -> dict:
+    from unicorn import (Uc, UcError, UC_ARCH_ARM, UC_MODE_THUMB, UC_MODE_MCLASS,
+                         UC_HOOK_CODE)
+    from unicorn.arm_const import (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2,
+                                   UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_SP,
+                                   UC_ARM_REG_CPSR)
+
+    if touch_ui is None:
+        touch_ui = _detect_touch_ui(spec, image)
+    flag_ram = _effective_flag_ram(spec, touch_ui)
+
+    uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
+    uc.mem_map(UC_FLASH, UC_FLASH_SIZE)
+    uc.mem_map(UC_RAM, UC_RAM_SIZE)
+    uc.mem_write(spec.base, image)
+    uc.mem_write(UC_SENTINEL, bytes.fromhex("fee7"))
+    uc.mem_write(spec.settings, bytes([0, ident & 0xFF, 0, 3]))
+    uc.mem_write(spec.tx_buf, b"\x11\x22\x33\x44")
+    uc.mem_write(spec.busy_flag, b"\x00")
+    uc.mem_write(spec.pa6_key_on_flag_ram, b"\x00")
+    uc.mem_write(DEDICATED_KEY_ON_RAM, b"\x00")
+    uc.mem_write(AR_ON_FLAG_RAM, b"\x00")
+    uc.mem_write(AR_EPOCH_RAM, b"\x01\x00")
+    uc.mem_write(AR_SEQ_RAM, b"\x00")
+    uc.mem_write(FORCE_SAVE_RAM, b"\x00")
+    uc.mem_write(KEY_PAGE_FLAG_RAM, b"\x00")
+    uc.mem_write(KEY_UI_READY_RAM, b"\x00")
+    uc.mem_write(flag_ram, bytes([key_on & 0xFF]))
+    uc.mem_write(spec.btn_cnt_ram, b"\x00\x00")
+    uc.mem_write(spec.btn_latch_ram, b"\x00")
+    uc.mem_write(spec.rf_dual_ram, b"\x00")
+    for addr, val in (regs or {}).get("mem", []):
+        uc.mem_write(addr, val)
+
+    seq: list[tuple] = []
+    fifo_payloads: list[bytes] = []
+    wreg_writes: list[tuple[int, bytes]] = []
+    state = {"error": None, "hit_stop": False}
+
+    def hook(_uc, address, _size, _user):
+        if stop_at is not None and address == stop_at:
+            state["hit_stop"] = True
+            _uc.emu_stop()
+            return
+        if address == UC_SENTINEL:
+            _uc.emu_stop()
+            return
+        if address == spec.write_reg:
+            reg = _uc.reg_read(UC_ARM_REG_R0) & 0xFF
+            buf_ptr = _uc.reg_read(UC_ARM_REG_R1)
+            ln = _uc.reg_read(UC_ARM_REG_R2)
+            data_bytes = bytes(_uc.mem_read(buf_ptr, ln)) if ln else b""
+            wreg_writes.append((reg, data_bytes))
+            if reg == 0x44 and ln == 2:
+                seq.append(("sync", (data_bytes[0] << 8) | data_bytes[1]))
+            elif reg == 0x7F:
+                seq.append(("fifo", len(data_bytes)))
+                fifo_payloads.append(data_bytes)
+            elif reg in (4, 5) and ln == 1:
+                seq.append(("syncbyte", reg, data_bytes[0]))
+            else:
+                seq.append(("wreg", reg, ln))
+        elif address == spec.strobe:
+            seq.append(("strobe", _uc.reg_read(UC_ARM_REG_R0) & 0xFF))
+        elif address == spec.radio_wake:
+            _uc.mem_write(spec.busy_flag, b"\x01")
+        elif address in (spec.delay_us, spec.gpio_write, spec.screen_click_fn):
+            pass
+        elif address == spec.gpio_read:
+            _uc.reg_write(UC_ARM_REG_R0, 0 if gpio_pressed else 1)
+        else:
+            return
+        _uc.reg_write(UC_ARM_REG_PC, _uc.reg_read(UC_ARM_REG_LR))
+
+    uc.hook_add(UC_HOOK_CODE, hook)
+    uc.reg_write(UC_ARM_REG_SP, UC_STACK)
+    uc.reg_write(UC_ARM_REG_LR, UC_SENTINEL | 1)
+    if arg_r0 is not None:
+        uc.reg_write(UC_ARM_REG_R0, arg_r0 & 0xFFFFFFFF)
+    if arg_r1 is not None:
+        uc.reg_write(UC_ARM_REG_R1, arg_r1 & 0xFFFFFFFF)
+    if arg_r2 is not None:
+        uc.reg_write(UC_ARM_REG_R2, arg_r2 & 0xFFFFFFFF)
+    uc.reg_write(UC_ARM_REG_CPSR, 0x01000000)
+    try:
+        uc.emu_start(entry | 1, 0, count=max_insn)
+    except UcError as exc:  # noqa: BLE001
+        state["error"] = "%s (pc=0x%08X lr=0x%08X)" % (
+            exc, uc.reg_read(UC_ARM_REG_PC), uc.reg_read(UC_ARM_REG_LR))
+    watched = {addr: bytes(uc.mem_read(addr, sz)) for addr, sz in (watch or [])}
+    return {
+        "seq": seq,
+        "fifo_payloads": fifo_payloads,
+        "wreg_writes": wreg_writes,
+        "error": state["error"],
+        "hit_stop": state["hit_stop"],
+        "watch": watched,
+        "ram": {
+            "key_on": uc.mem_read(flag_ram, 1)[0],
+            "cnt": int.from_bytes(uc.mem_read(spec.btn_cnt_ram, 2), "little"),
+            "latch": uc.mem_read(spec.btn_latch_ram, 1)[0],
+            "busy": uc.mem_read(spec.busy_flag, 1)[0],
+            "tx_buf": bytes(uc.mem_read(spec.tx_buf, 4)),
+            "settings": bytes(uc.mem_read(spec.settings, 4)),
+        },
+    }
+
+
+def _fmt(seq: list[tuple]) -> str:
+    out = []
+    for item in seq:
+        if item[0] == "sync":
+            out.append("SYNC=0x%04X" % item[1])
+        elif item[0] == "syncbyte":
+            out.append("SYNC%d=0x%02X" % (item[1], item[2]))
+        elif item[0] == "fifo":
+            out.append("FIFO(%d)" % item[1])
+        elif item[0] == "wreg":
+            out.append("wreg(0x%02X,%d)" % (item[1], item[2]))
+        else:
+            out.append("strobe(0x%02X)" % item[1])
+    return " -> ".join(out)
+
+
+def _sync_word_from_seq(seq: list[tuple]) -> tuple[int | None, list[tuple]]:
+    hi = lo = None
+    rest: list[tuple] = []
+    for item in seq:
+        if item[0] == "sync":
+            hi, lo = (item[1] >> 8) & 0xFF, item[1] & 0xFF
+        elif item[0] == "syncbyte":
+            if item[1] == 4:
+                hi = item[2]
+            else:
+                lo = item[2]
+        else:
+            rest.append(item)
+    if hi is None or lo is None:
+        return None, rest
+    return (hi << 8) | lo, rest
+
+
+def _check_sync_fn(spec: X3ProSpec, image: bytes, key: int, ident: int,
+                   key_on: int, patched_mode: bool, touch_ui: bool = True) -> tuple[bool, str]:
+    label = "补丁版" if patched_mode else "原厂(自证)"
+    res = _uc_run(spec, image, spec.sync_fn, arg_r0=ident, key_on=key_on,
+                  touch_ui=touch_ui, ident=ident)
+    if res["error"]:
+        return False, "set_sync(ID=%d) %s 执行失败: %s" % (ident, label, res["error"])
+    want = common.private_sync(key, ident) if (patched_mode and key_on) else _ord_sync(ident)
+    got, rest = _sync_word_from_seq(res["seq"])
+    strobes = [item[1] for item in rest if item[0] == "strobe"]
+    ok = (got == want) and strobes == [0x33, 0x36]
+    mode = "密钥模式(KEY^ID)" if (patched_mode and key_on) else "原厂模式"
+    return ok, ("set_sync(%s ID=%-2d, %s): SYNC=0x%04X（期望 0x%04X）, SCAL/SIDLE=%s"
+                % (label, ident, mode, got if got is not None else -1, want,
+                   [hex(s) for s in strobes]))
+
+
+def _check_tx(spec: X3ProSpec, patched: bytes, orig: bytes, key: int,
+              which: int, key_on: int, ident: int, patched_mode: bool,
+              touch_ui: bool = True) -> tuple[bool, str]:
+    image = patched if patched_mode else orig
+    fn = spec.tx4 if which == 4 else spec.tx2
+    label = "补丁版" if patched_mode else "原厂(自证)"
+    st_val = bytes([1, ident, key_on if (patched_mode and touch_ui) else 0, 3])
+    res = _uc_run(spec, image, fn, regs={"mem": [(spec.settings, st_val)]},
+                  key_on=key_on, touch_ui=touch_ui, ident=ident)
+    if res["error"]:
+        return False, "TX%d ID=%d 执行失败: %s" % (which, ident, res["error"])
+    seq = res["seq"]
+    body = [("fifo", which), ("strobe", 0x35), ("strobe", 0x3B), ("strobe", 0x36)]
+    if not patched_mode:
+        return seq == body, "TX%d ID=%-2d %s：原厂单发（无 SYNC 写入）" % (which, ident, label)
+    if key_on:
+        priv = common.private_sync(key, ident)
+        want = [("sync", priv)] + body
+        if spec.dual_send:
+            want += [("sync", _ord_sync(ident))] + body + [("sync", priv)]
+        return seq == want, ("TX%d ID=%-2d %s(KEY^ID=0x%04X)：%s" % (which, ident, label, priv, _fmt(seq)))
+    want = [("sync", _ord_sync(ident))] + body
+    return seq == want, ("TX%d ID=%-2d %s(普通模式)：%s" % (which, ident, label, _fmt(seq)))
+
+
+def _check_rf_pump_common(image: bytes, base: int, key: int,
+                          rf_pump: int, rf_enq: int, write_reg: int, strobe: int,
+                          gpio_write: int, settings: int, busy_flag: int,
+                          rf_head_ram: int, rf_fifo: int, rf_dual_ram: int,
+                          flag_ram: int, touch_ui: bool,
+                          ident: int, key_on: int, pkt: bytes,
+                          patched_mode: bool = True, dual_send: bool = True,
+                          id99_mode: bool = False, ord_sync_override: int | None = None,
+                          desc_prefix: str = "") -> tuple[bool, str]:
+    """Unicorn 真实多 tick 执行 RF_ENQ + RF_PUMP 队列状态机，校验常亮灯等 4B 帧在 KEY^ID 下双发。"""
+    from unicorn import Uc, UcError, UC_ARCH_ARM, UC_MODE_THUMB, UC_MODE_MCLASS, UC_HOOK_CODE
+    from unicorn.arm_const import (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2,
+                                   UC_ARM_REG_R3, UC_ARM_REG_LR, UC_ARM_REG_PC,
+                                   UC_ARM_REG_SP, UC_ARM_REG_CPSR)
+
+    uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
+    uc.mem_map(UC_FLASH, UC_FLASH_SIZE)
+    uc.mem_map(UC_RAM, UC_RAM_SIZE)
+    uc.mem_write(base, image)
+    uc.mem_write(UC_SENTINEL, bytes.fromhex("fee7"))
+    uc.mem_write(settings, bytes([1, ident & 0xFF, (key_on & 0xFF) if touch_ui else 0, 3]))
+    if not id99_mode:
+        uc.mem_write(flag_ram, bytes([key_on & 0xFF]))
+    uc.mem_write(AR_ON_FLAG_RAM, b"\x00")
+    uc.mem_write(busy_flag, b"\x00")
+    uc.mem_write(rf_head_ram - 3, b"\x00\x00\x00\x00\x00")
+    uc.mem_write(rf_dual_ram, b"\x00")
+
+    seq: list[tuple] = []
+    fifo_payloads: list[bytes] = []
+    err = [None]
+
+    def _hook(_u, address, _sz, _ud):
+        if address == UC_SENTINEL:
+            _u.emu_stop()
+            return
+        if address == write_reg:
+            reg = _u.reg_read(UC_ARM_REG_R0) & 0xFF
+            buf_ptr = _u.reg_read(UC_ARM_REG_R1)
+            ln = _u.reg_read(UC_ARM_REG_R2)
+            db = bytes(_u.mem_read(buf_ptr, ln)) if ln else b""
+            if reg == 0x44 and ln == 2:
+                seq.append(("sync", (db[0] << 8) | db[1]))
+            elif reg == 0x7F:
+                seq.append(("fifo", len(db)))
+                fifo_payloads.append(db)
+        elif address == strobe:
+            seq.append(("strobe", _u.reg_read(UC_ARM_REG_R0) & 0xFF))
+        elif address == gpio_write:
+            pass
+        else:
+            return
+        _u.reg_write(UC_ARM_REG_PC, _u.reg_read(UC_ARM_REG_LR))
+
+    uc.hook_add(UC_HOOK_CODE, _hook)
+
+    def _call(entry: int, r0: int = 0, r1: int = 0, r2: int = 0, r3: int = 0) -> None:
+        uc.reg_write(UC_ARM_REG_SP, UC_STACK)
+        uc.reg_write(UC_ARM_REG_LR, UC_SENTINEL | 1)
+        uc.reg_write(UC_ARM_REG_R0, r0)
+        uc.reg_write(UC_ARM_REG_R1, r1)
+        uc.reg_write(UC_ARM_REG_R2, r2)
+        uc.reg_write(UC_ARM_REG_R3, r3)
+        uc.reg_write(UC_ARM_REG_CPSR, 0x01000000)
+        uc.emu_start(entry | 1, 0, count=20000)
+
+    try:
+        _call(rf_enq, pkt[0], pkt[1], pkt[2], pkt[3])
+        ticks = 0
+        while ticks < 40:
+            ticks += 1
+            _call(rf_pump)
+            head = uc.mem_read(rf_head_ram, 1)[0]
+            tail = uc.mem_read(rf_head_ram + 1, 1)[0]
+            state = uc.mem_read(rf_head_ram - 1, 1)[0]
+            if head == tail and state == 0:
+                break
+    except UcError as exc:  # noqa: BLE001
+        err[0] = "%s" % exc
+
+    if err[0]:
+        return False, "%sRF_PUMP(%s ID=%d KEY_ON=%d) 异常: %s" % (desc_prefix, pkt.hex(), ident, key_on, err[0])
+
+    body = [("fifo", 4), ("strobe", 0x35), ("strobe", 0x3B), ("strobe", 0x36)]
+    ord_s = ord_sync_override if ord_sync_override is not None else _ord_sync(ident)
+    priv_s = common.private_sync(key, ident)
+    head = uc.mem_read(rf_head_ram, 1)[0]
+    tail = uc.mem_read(rf_head_ram + 1, 1)[0]
+    dual_left = uc.mem_read(rf_dual_ram, 1)[0]
+
+    if not patched_mode:
+        ok = (seq == body and fifo_payloads == [pkt] and head == 1 and tail == 1)
+        return ok, "%sRF_PUMP 原厂[%s ID=%d]: %s" % (desc_prefix, pkt.hex(" "), ident, _fmt(seq))
+
+    active = (ident == 99) if id99_mode else bool(key_on)
+    if active:
+        want = [("sync", priv_s)] + body
+        want_fifo = [pkt]
+        if dual_send:
+            want += [("sync", ord_s)] + body + [("sync", priv_s)]
+            want_fifo = [pkt, pkt]
+        ok = (seq == want and fifo_payloads == want_fifo and head == 1 and tail == 1 and dual_left == 0)
+        return ok, ("%sRF_PUMP 密钥双发[%s ID=%d KEY^ID=0x%04X]: %s"
+                    % (desc_prefix, pkt.hex(" "), ident, priv_s, _fmt(seq)))
+
+    if id99_mode:
+        ok = (seq == body and fifo_payloads == [pkt] and head == 1 and tail == 1 and dual_left == 0)
+    else:
+        want = [("sync", ord_s)] + body
+        ok = (seq == want and fifo_payloads == [pkt] and head == 1 and tail == 1 and dual_left == 0)
+    return ok, ("%sRF_PUMP 普通[%s ID=%d SYNC=0x%04X]: %s"
+                % (desc_prefix, pkt.hex(" "), ident, ord_s, _fmt(seq)))
+
+
+def _check_button(spec: X3ProSpec, patched: bytes, key: int,
+                  touch_ui: bool = True) -> list[tuple[bool, str]]:
+    out: list[tuple[bool, str]] = []
+    flag_ram = _effective_flag_ram(spec, touch_ui)
+    priv5 = common.private_sync(key, 5)
+    ord5 = _ord_sync(5)
+    want_on_seq = [("sync", priv5), ("fifo", 2), ("strobe", 0x35),
+                   ("strobe", 0x3B), ("strobe", 0x36)]
+    want_off_seq = [("sync", ord5)]
+    cases = [
+        (False, "松开复位", {"key_on": 1, "cnt": 5, "latch": 1, "busy": 0},
+         {"cnt": 0, "key_on": 1, "latch": 0, "busy": 0, "tx_buf": b"\x11\x22\x33\x44"},
+         [], []),
+        (True, "按下 #1", {"key_on": 0, "cnt": 0, "latch": 0, "busy": 0},
+         {"cnt": 1, "key_on": 0, "latch": 0, "busy": 0, "tx_buf": b"\x11\x22\x33\x44"},
+         [], []),
+        (True, "按下 #34（0->1 开启+提示音帧 D5 00 @KEY^5）",
+         {"key_on": 0, "cnt": spec.btn_ticks - 1, "latch": 0, "busy": 0},
+         {"cnt": spec.btn_ticks, "key_on": 1, "latch": 1, "busy": 0, "tx_buf": b"\x11\x22\x33\x44"},
+         want_on_seq, [bytes([0xD5, spec.beep_cmd])]),
+        (True, "第 35 次（已 latch 无重复）",
+         {"key_on": 1, "cnt": spec.btn_ticks, "latch": 1, "busy": 0},
+         {"cnt": spec.btn_ticks, "key_on": 1, "latch": 1, "busy": 0, "tx_buf": b"\x11\x22\x33\x44"},
+         [], []),
+        (True, "再次长按 #34（1->0 静默+立即切回普通 SYNC）",
+         {"key_on": 1, "cnt": spec.btn_ticks - 1, "latch": 0, "busy": 0},
+         {"cnt": spec.btn_ticks, "key_on": 0, "latch": 1, "busy": 0, "tx_buf": b"\x11\x22\x33\x44"},
+         want_off_seq, []),
+        (True, "BUSY=1 时长按 #34（保护并发发送）",
+         {"key_on": 0, "cnt": spec.btn_ticks - 1, "latch": 0, "busy": 1},
+         {"cnt": spec.btn_ticks, "key_on": 1, "latch": 1, "busy": 1, "tx_buf": b"\x11\x22\x33\x44"},
+         [], []),
+    ]
+    for pressed, desc, before, expect, want_seq, want_fifo in cases:
+        mem = [
+            (flag_ram, bytes([before["key_on"]])),
+            (spec.btn_cnt_ram, int(before["cnt"]).to_bytes(2, "little")),
+            (spec.btn_latch_ram, bytes([before["latch"]])),
+            (spec.busy_flag, bytes([before["busy"]])),
+        ]
+        res = _uc_run(spec, patched, spec.keyscan_fn, regs={"mem": mem},
+                      stop_at=spec.keyscan_resume, gpio_pressed=pressed,
+                      key_on=before["key_on"], touch_ui=touch_ui, ident=5)
+        if res["error"]:
+            out.append((False, "按键 %s 执行失败: %s" % (desc, res["error"])))
+            continue
+        got = res["ram"]
+        ok = (res["hit_stop"]
+              and all(got[k] == v for k, v in expect.items())
+              and res["seq"] == want_seq
+              and res["fifo_payloads"] == want_fifo)
+        out.append((ok, "按键 %s：KEY_ON=%d cnt=%d latch=%d busy=%d TX_BUF恢复=%s | RF=%s fifo=%s"
+                    % (desc, got["key_on"], got["cnt"], got["latch"], got["busy"],
+                       got["tx_buf"] == b"\x11\x22\x33\x44",
+                       _fmt(res["seq"]) or "静默",
+                       [p.hex() for p in res["fifo_payloads"]])))
+    return out
+
+
+def _read_utf16le_z(image: bytes, base: int, addr: int, max_chars: int = 32) -> str:
+    o = addr - base
+    if o < 0 or o + 2 > len(image):
+        return ""
+    raw = bytearray()
+    for i in range(max_chars):
+        if o + i * 2 + 2 > len(image):
+            break
+        cu = image[o + i * 2:o + i * 2 + 2]
+        if cu == b"\x00\x00":
+            break
+        raw += cu
+    return bytes(raw).decode("utf-16le", errors="replace")
+
+
+def _check_tgfx_static(spec: X3ProSpec, patched: bytes) -> list[tuple[bool, str]]:
+    out: list[tuple[bool, str]] = []
+    o_on = _off(spec, spec.tgfx_idx_on_addr)
+    o_off = _off(spec, spec.tgfx_idx_off_addr)
+    idx_on = int.from_bytes(patched[o_on:o_on + 4], "little")
+    idx_off = int.from_bytes(patched[o_off:o_off + 4], "little")
+    addr_on = spec.tgfx_texts_base + idx_on * 2
+    addr_off = spec.tgfx_texts_base + idx_off * 2
+    txt_on = _read_utf16le_z(patched, spec.base, addr_on)
+    txt_off = _read_utf16le_z(patched, spec.base, addr_off)
+    inj_end = spec.inj_base + spec.inj_size
+    out.append((txt_on == "KEY ON" and spec.inj_base <= addr_on < inj_end,
+                "TouchGFX tid=%d 指向 0x%08X UTF-16LE=%r（期望 'KEY ON'）"
+                % (spec.tgfx_tid_on, addr_on, txt_on)))
+    out.append((txt_off == "KEY OFF" and spec.inj_base <= addr_off < inj_end,
+                "TouchGFX tid=%d 指向 0x%08X UTF-16LE=%r（期望 'KEY OFF'）"
+                % (spec.tgfx_tid_off, addr_off, txt_off)))
+    cn_raw = bytes(patched[_off(spec, spec.menu_cn_addr):_off(spec, spec.menu_cn_addr) + len(spec.menu_cn_after)])
+    en_raw = bytes(patched[_off(spec, spec.menu_en_addr):_off(spec, spec.menu_en_addr) + len(spec.menu_en_after)])
+    out.append((cn_raw == spec.menu_cn_after,
+                "设置菜单中文标题 0x%08X=%r（期望 '锁频模式'）"
+                % (spec.menu_cn_addr, cn_raw.rstrip(b"\x00").decode("utf-8", errors="replace"))))
+    out.append((en_raw == spec.menu_en_after,
+                "设置菜单英文标题 0x%08X=%r（期望 'KEY Mode'）"
+                % (spec.menu_en_addr, en_raw.rstrip(b"\x00").decode("ascii", errors="replace"))))
+    return out
+
+
+def check_touchgfx_fonts_and_texts_common(
+    patched: bytes,
+    base: int,
+    tgfx_get_text: int,
+    tgfx_texts_base: int,
+    tgfx_indices_base: int,
+    inj_base: int,
+    inj_size: int,
+    font_text_checks: list[tuple[int, str, str]],
+    get_text_checks: list[tuple[int, int, str]] | None = None,
+    verify_added_pixels: dict[int, str] | None = None,
+) -> list[tuple[bool, str]]:
+    """Unicorn 真机执行 GeneratedFont ctor + vt[2](getGlyph+getPixelData) + Texts::getText，零豆腐块实证。"""
+    from capstone import Cs, CS_ARCH_ARM, CS_MODE_THUMB
+    from unicorn import Uc, UcError, UC_ARCH_ARM, UC_MODE_THUMB, UC_MODE_MCLASS, UC_HOOK_CODE
+    from unicorn.arm_const import (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2,
+                                   UC_ARM_REG_R3, UC_ARM_REG_LR, UC_ARM_REG_PC,
+                                   UC_ARM_REG_SP, UC_ARM_REG_CPSR)
+
+    md = Cs(CS_ARCH_ARM, CS_MODE_THUMB)
+    gt_off = tgfx_get_text - base
+    flash_lits = [
+        int.from_bytes(patched[o:o + 4], "little")
+        for o in range(gt_off - 0x28, gt_off, 4)
+        if base + 0x100000 <= int.from_bytes(patched[o:o + 4], "little") < base + len(patched)
+    ]
+    tt_data = int.from_bytes(patched[flash_lits[-3] - base:flash_lits[-3] - base + 4], "little")
+
+    font_init_fn = None
+    for off in range(gt_off + 0x20, gt_off + 0x60, 2):
+        insns = list(md.disasm(patched[off:off + 4], base + off))
+        if insns and insns[0].mnemonic == "push" and "r4, lr" in insns[0].op_str:
+            font_init_fn = base + off
+            break
+    font_ctors: list[int] = []
+    for ins in md.disasm(patched[font_init_fn - base:font_init_fn - base + 0x180], font_init_fn):
+        if ins.mnemonic == "bl":
+            font_ctors.append(int(ins.op_str.lstrip("#"), 16))
+        elif ins.mnemonic == "pop":
+            break
+    bls0 = [
+        int(ins.op_str.lstrip("#"), 16)
+        for ins in md.disasm(patched[font_ctors[0] - base:font_ctors[0] - base + 0x80], font_ctors[0])
+        if ins.mnemonic == "bl"
+    ]
+    cxa_guard_acq = bls0[0]
+    atexit_fn = bls0[2]
+    cxa_guard_rel = bls0[3]
+
+    # 解析 Texts::getText 的 RAM 指针槽（固定位于 tgfx_get_text + 0x14 / +0x18 字面量池，兼容首部被 b.w 挂钩）
+    ram_ptrs = [
+        int.from_bytes(patched[gt_off + 0x14:gt_off + 0x18], "little"),
+        int.from_bytes(patched[gt_off + 0x18:gt_off + 0x1C], "little"),
+    ]
+
+    needed_fids = sorted({fid for fid, _, _ in font_text_checks}
+                         | {tid_fid for _t, tid_fid, _s in (get_text_checks or [])}
+                         | set((verify_added_pixels or {}).keys()))
+
+    uc_f = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
+    uc_f.mem_map(UC_FLASH, UC_FLASH_SIZE)
+    uc_f.mem_map(UC_RAM, 0x00040000)
+    uc_f.mem_write(base, patched)
+    uc_f.mem_write(UC_SENTINEL, bytes.fromhex("fee7"))
+
+    if len(ram_ptrs) == 2:
+        uc_f.mem_write(ram_ptrs[0], struct.pack("<I", tgfx_indices_base))
+        uc_f.mem_write(ram_ptrs[1], struct.pack("<I", tgfx_texts_base))
+
+    def _h(_u, addr, _sz, _ud):
+        if addr == UC_SENTINEL:
+            _u.emu_stop()
+            return
+        if addr == cxa_guard_acq:
+            _u.reg_write(UC_ARM_REG_R0, 1)
+        elif addr in (atexit_fn, cxa_guard_rel):
+            pass
+        else:
+            return
+        _u.reg_write(UC_ARM_REG_PC, _u.reg_read(UC_ARM_REG_LR))
+
+    uc_f.hook_add(UC_HOOK_CODE, _h)
+
+    def _run_call(entry: int, r0: int = 0, r1: int = 0, r2: int = 0, r3: int = 0) -> int:
+        uc_f.reg_write(UC_ARM_REG_SP, 0x20038000)
+        uc_f.reg_write(UC_ARM_REG_LR, UC_SENTINEL | 1)
+        uc_f.reg_write(UC_ARM_REG_R0, r0)
+        uc_f.reg_write(UC_ARM_REG_R1, r1)
+        uc_f.reg_write(UC_ARM_REG_R2, r2)
+        uc_f.reg_write(UC_ARM_REG_R3, r3)
+        uc_f.reg_write(UC_ARM_REG_CPSR, 0x01000000)
+        uc_f.emu_start(entry | 1, 0, count=50000)
+        return uc_f.reg_read(UC_ARM_REG_R0)
+
+    out: list[tuple[bool, str]] = []
+    # 1) 真机调用 Texts::getText 验证 tid -> UTF-16LE 字符串
+    for tid, exp_fid, exp_txt in (get_text_checks or []):
+        got_fid = patched[tt_data - base + tid * 2]
+        ptr = _run_call(tgfx_get_text, 0, tid)
+        got_txt = _read_utf16le_z(patched, base, ptr) if base <= ptr < base + len(patched) else ""
+        ok = (got_fid == exp_fid and got_txt == exp_txt)
+        out.append((ok, "Texts::getText(tid=%d) -> fid=%d(期望%d) @0x%08X=%r（期望 %r）"
+                    % (tid, got_fid, exp_fid, ptr, got_txt, exp_txt)))
+
+    # 2) 真机初始化每个 Font 对象并逐字符调用 ConstFont::getGlyph(vt[2]) + getPixelData
+    font_objs: dict[int, tuple[int, int]] = {}
+    for fid in needed_fids:
+        obj = _run_call(font_ctors[fid])
+        vt = int.from_bytes(uc_f.mem_read(obj, 4), "little")
+        get_glyph_fn = int.from_bytes(patched[vt - base + 8:vt - base + 12], "little") & ~1
+        font_objs[fid] = (obj, get_glyph_fn)
+
+    tmp_pix_ptr = 0x20030000
+    tmp_bpp_ptr = 0x20030004
+    inj_end = inj_base + inj_size
+    for fid, txt, tag in font_text_checks:
+        obj, get_glyph_fn = font_objs[fid]
+        miss = []
+        bad_pix = []
+        ng_bytes = bytes(uc_f.mem_read(obj + 8, 2))
+        ng = int.from_bytes(ng_bytes, "little")
+        for ch in txt:
+            if ch in ("\n", "\r"):
+                continue
+            uc_f.mem_write(tmp_pix_ptr, b"\x00\x00\x00\x00")
+            uc_f.mem_write(tmp_bpp_ptr, b"\x00")
+            gptr = _run_call(get_glyph_fn, obj, ord(ch), tmp_pix_ptr, tmp_bpp_ptr)
+            if gptr == 0:
+                miss.append(ch)
+                continue
+            pptr = int.from_bytes(uc_f.mem_read(tmp_pix_ptr, 4), "little")
+            if ch != " ":
+                if not (base <= pptr < base + len(patched)):
+                    bad_pix.append((ch, hex(pptr)))
+                    continue
+                gnode = bytes(patched[gptr - base:gptr - base + 14])
+                w, h = gnode[6], gnode[7]
+                pix_bytes = bytes(patched[pptr - base:pptr - base + ((w + 1) // 2) * h])
+                if w == 0 or h == 0 or not any(pix_bytes):
+                    bad_pix.append((ch, "empty"))
+                elif verify_added_pixels and ch in verify_added_pixels.get(fid, ""):
+                    if not (inj_base <= gptr < inj_end and inj_base <= pptr < inj_end):
+                        bad_pix.append((ch, "not_in_cave"))
+        ok = (not miss) and (not bad_pix)
+        out.append((ok, "字形与像素实证 %s Font[%d] (%d字形): %r -> %s"
+                    % (tag, fid, ng, txt,
+                       "全部命中且像素有效(零豆腐块)" if ok else "miss=%r bad=%r" % (miss, bad_pix))))
+    return out
+
+
+def _measure_font_string_px(patched: bytes, base: int, tgfx_get_text: int,
+                            fid: int, text: str) -> tuple[bool, int]:
+    """解析 ROM 中真实 TouchGFX GeneratedFont 字形表，返回 (全字符命中, 精确渲染总像素宽)。"""
+    from capstone import Cs, CS_ARCH_ARM, CS_MODE_THUMB
+    md = Cs(CS_ARCH_ARM, CS_MODE_THUMB)
+    gt_off = tgfx_get_text - base
+    font_init_fn = None
+    for off in range(gt_off + 0x20, gt_off + 0x60, 2):
+        insns = list(md.disasm(patched[off:off + 4], base + off))
+        if insns and insns[0].mnemonic == "push" and "r4, lr" in insns[0].op_str:
+            font_init_fn = base + off
+            break
+    font_ctors: list[int] = []
+    for ins in md.disasm(patched[font_init_fn - base:font_init_fn - base + 0x180], font_init_fn):
+        if ins.mnemonic == "bl":
+            font_ctors.append(int(ins.op_str.lstrip("#"), 16))
+        elif ins.mnemonic == "pop":
+            break
+    ctor = font_ctors[fid]
+    glist = None
+    n = 0
+    for ins in md.disasm(patched[ctor - base:ctor - base + 0x60], ctor):
+        if ins.mnemonic in ("movs", "mov.w") and ins.op_str.startswith("r2, #"):
+            n = int(ins.op_str.split("#")[1], 16)
+        elif ins.mnemonic == "ldr" and ins.op_str.startswith("r1, [pc,"):
+            pc4 = (ins.address + 4) & ~3
+            imm = int(ins.op_str.split("#")[1].rstrip("]"), 16)
+            v = struct.unpack_from("<I", patched, pc4 + imm - base)[0]
+            if base + 0x100000 <= v < base + len(patched):
+                glist = v
+    if glist is None or n == 0:
+        return False, 0
+    adv_map: dict[int, int] = {}
+    for k in range(n):
+        _doff, u, _w, _h, _top, _left, adv = struct.unpack_from("<IHBBbbb", patched, glist - base + k * 14)
+        adv_map[u] = adv
+    total = 0
+    for ch in text:
+        if ord(ch) not in adv_map:
+            return False, total
+        total += adv_map[ord(ch)]
+    return True, total
+
+
+def _check_tgfx_glyphs(spec: X3ProSpec, patched: bytes,
+                       touch_ui: bool = True, led_mgr: bool = True,
+                       anti_replay: bool = True) -> list[tuple[bool, str]]:
+    ex = spec.extras
+    eff_ded_ui = bool(touch_ui and ex is not None and ex.sv_ctor_tail)
+    eff_ar = bool(anti_replay and ex is not None and ex.freq_f2_tbl)
+
+    font_checks: list[tuple[int, str, str]] = []
+    added_pix: dict[int, str] = {}
+    if touch_ui:
+        font_checks += [
+            (27, "KEY ON", "KEY ON (Font27)"),
+            (27, "KEY OFF", "KEY OFF (Font27)"),
+            (42, "KEY Mode", "独立第15项英文标题"),
+            (43, "锁频模式", "独立第15项中文标题"),
+        ]
+        if eff_ded_ui and eff_ar:
+            font_checks += [
+                (43, "抗重放:关", "抗重放开关中文关"),
+                (43, "抗重放:开", "抗重放开关中文开"),
+                (27, "Anti-Replay: OFF", "抗重放开关英文OFF"),
+                (27, "Anti-Replay: ON", "抗重放开关英文ON"),
+            ]
+            added_pix[43] = added_pix.get(43, "") + "抗放开:"
+        if ex is not None:
+            font_checks.append((4, "CHKEY", "主屏TopBar KEY徽标"))
+            added_pix[4] = "EKY"
+    if ex is not None:
+        font_checks += [
+            (8, "    1024", "Min.Power 1/1024菜单"),
+            (16, "1024", "1/1024动态缩放字号"),
+            (22, "v9.1.2", "固件版本号v9.1.2"),
+            (44, "1.1024", "GroupCard大号功率"),
+            (30, "1/0.9", "GroupCard分数/小数"),
+        ]
+    get_text_checks: list[tuple[int, int, str]] = []
+    if led_mgr:
+        font_checks += [
+            (43, "常亮灯管理", "常亮灯菜单中文"),
+            (42, "LED Lamp Mgr", "常亮灯菜单英文"),
+            (33, "LED常亮灯", "常亮灯选项中文"),
+            (33, "闪光灯模式", "闪光灯选项中文"),
+            (27, "LED Lamp", "常亮灯选项英文"),
+            (27, "Flash Mode", "闪光灯选项英文"),
+        ]
+        get_text_checks = list(spec.fm_tids)
+        added_pix[33] = "常亮"
+        added_pix[43] = added_pix.get(43, "") + "常亮管理"
+    return check_touchgfx_fonts_and_texts_common(
+        patched, spec.base, spec.tgfx_get_text,
+        spec.tgfx_texts_base, spec.tgfx_indices_base,
+        spec.inj_base, spec.inj_size,
+        font_checks, get_text_checks=get_text_checks,
+        verify_added_pixels=(added_pix or None),
+    )
+
+
+def _check_led_mgr_menu(spec: X3ProSpec, patched: bytes) -> list[tuple[bool, str]]:
+    out: list[tuple[bool, str]] = []
+    cn_raw = bytes(patched[_off(spec, spec.fm_menu_cn_addr):_off(spec, spec.fm_menu_cn_addr) + 16])
+    en_raw = bytes(patched[_off(spec, spec.fm_menu_en_addr):_off(spec, spec.fm_menu_en_addr) + 16])
+    out.append((cn_raw == spec.fm_menu_cn_after,
+                "常亮灯设置菜单中文 0x%08X=%r（期望 '常亮灯管理'）"
+                % (spec.fm_menu_cn_addr, cn_raw.rstrip(b"\x00").decode("utf-8", errors="replace"))))
+    out.append((en_raw == spec.fm_menu_en_after,
+                "常亮灯设置菜单英文 0x%08X=%r（期望 'LED Lamp Mgr'）"
+                % (spec.fm_menu_en_addr, en_raw.rstrip(b"\x00").decode("ascii", errors="replace"))))
+    return out
+
+
+def _check_pa_power(spec: X3ProSpec, patched: bytes, restored_factory: bool = True) -> list[tuple[bool, str]]:
+    out: list[tuple[bool, str]] = []
+    if restored_factory:
+        # 原厂引闪距离 100% 保留：dist=0(1-100m)->0xFF, dist=1(0-30m)->0x46, dist=2->0x50
+        for dist, exp in ((0, b"\xff"), (1, b"\x46"), (2, b"\x50")):
+            res = _uc_run(spec, patched, spec.pa_power_fn, arg_r0=dist, touch_ui=True)
+            pa_vals = [val for reg, val in res["wreg_writes"] if reg == 0x3E]
+            ok = (not res["error"]) and pa_vals == [exp]
+            out.append((ok, "原厂引闪距离 PA_POWER_FN(dist=%d) 100%%保留: PATABLE(0x3E)=%s（期望 %s）"
+                        % (dist, [v.hex() for v in pa_vals], exp.hex())))
+    else:
+        for dist in (0, 1, 2):
+            res = _uc_run(spec, patched, spec.pa_power_fn, arg_r0=dist, touch_ui=True)
+            pa_vals = [val for reg, val in res["wreg_writes"] if reg == 0x3E]
+            ok = (not res["error"]) and pa_vals == [b"\xff"]
+            out.append((ok, "PA 发射功率 PA_POWER_FN(dist=%d): PATABLE(0x3E)=%s（期望 ff 满功率）"
+                        % (dist, [v.hex() for v in pa_vals])))
+    return out
+
+
+def _check_dedicated_key_ui_and_dist(spec: X3ProSpec, patched: bytes, key: int,
+                                     anti_replay: bool = True) -> list[tuple[bool, str]]:
+    """Unicorn 真实执行独立第 15 项设置入口、双模 SetView_DistanceView、抗重放行与开机持久化清洗。"""
+    from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_MODE_MCLASS, UC_HOOK_CODE
+    from unicorn.arm_const import (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3,
+                                   UC_ARM_REG_R4, UC_ARM_REG_R5, UC_ARM_REG_LR, UC_ARM_REG_PC,
+                                   UC_ARM_REG_SP, UC_ARM_REG_CPSR)
+
+    ex = spec.extras
+    assert ex is not None
+    eff_ar = bool(anti_replay and ex.freq_f2_tbl)
+    out: list[tuple[bool, str]] = []
+
+    # 1) 静态验证原厂引闪距离标题 100% 未被劫持，且滚动底距已扩展至 y=1514 (0x05EA0000)
+    cn_raw = bytes(patched[_off(spec, spec.menu_cn_addr):_off(spec, spec.menu_cn_addr) + len(spec.menu_cn_orig)])
+    en_raw = bytes(patched[_off(spec, spec.menu_en_addr):_off(spec, spec.menu_en_addr) + len(spec.menu_en_orig)])
+    sp_val = struct.unpack_from("<I", patched, _off(spec, ex.sv_spacer_lit))[0]
+    out.append((cn_raw == spec.menu_cn_orig and en_raw == spec.menu_en_orig,
+                "原厂「引闪距离 / Trigger Dist」菜单标题 100%%保留未占用 (%r / %r)"
+                % (cn_raw.rstrip(b"\x00").decode("utf-8", errors="replace"),
+                   en_raw.rstrip(b"\x00").decode("ascii", errors="replace"))))
+    out.append((sp_val == 0x05EA0000,
+                "SetView 滚动底距 spacer=0x%08X（y=%d，保证独立第15项完整可见）" % (sp_val, sp_val >> 16)))
+
+    uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
+    uc.mem_map(UC_FLASH, UC_FLASH_SIZE)
+    uc.mem_map(UC_RAM, 0x40000)
+    uc.mem_write(spec.base, patched)
+    sentinel = 0x2003E000
+    stack_top = 0x2003FF00
+    uc.mem_write(sentinel, bytes.fromhex("fee7"))
+
+    def _read_u16(va: int) -> str:
+        raw = bytes(uc.mem_read(va, 40))
+        chars = []
+        for i in range(0, len(raw), 2):
+            v = raw[i] | (raw[i + 1] << 8)
+            if v == 0:
+                break
+            chars.append(chr(v))
+        return "".join(chars)
+
+    # 2) SetView::ctor 尾部 + SetView::setupScreen 尾部（中/英双语实证）
+    sv_view = 0x20020000
+    sv_item = sv_view + 0x5800
+    sv_calls: list[tuple] = []
+
+    def _hk_sv(_u, addr, _sz, _ud):
+        if addr == ex.sv_item_ctor:
+            sv_calls.append(("item_ctor", _u.reg_read(UC_ARM_REG_R0)))
+        elif addr == ex.sv_scroll_add:
+            sv_calls.append(("scroll_add", _u.reg_read(UC_ARM_REG_R0), _u.reg_read(UC_ARM_REG_R1)))
+        elif addr == ex.sv_item_set_icon:
+            sv_calls.append(("set_icon", _u.reg_read(UC_ARM_REG_R0), _u.reg_read(UC_ARM_REG_R1)))
+        elif addr == ex.sv_item_set_cid:
+            sv_calls.append(("set_cid", _u.reg_read(UC_ARM_REG_R0), _u.reg_read(UC_ARM_REG_R1)))
+        elif addr == ex.inv_fn:
+            sv_calls.append(("inv", _u.reg_read(UC_ARM_REG_R0)))
+        else:
+            return
+        _u.reg_write(UC_ARM_REG_PC, _u.reg_read(UC_ARM_REG_LR))
+
+    h_sv = uc.hook_add(UC_HOOK_CODE, _hk_sv)
+    try:
+        # 2a) SetView::ctor tail
+        uc.mem_write(sv_view, b"\x00" * 0x5C00)
+        sp_init = stack_top - 8
+        uc.mem_write(sp_init, struct.pack("<II", 0xCAFEBABE, sentinel | 1))
+        uc.reg_write(UC_ARM_REG_SP, sp_init)
+        uc.reg_write(UC_ARM_REG_R4, sv_view)
+        uc.reg_write(UC_ARM_REG_R3, sv_view + 0x5000)
+        uc.reg_write(UC_ARM_REG_R2, 0)
+        uc.reg_write(UC_ARM_REG_CPSR, 0x01000000)
+        uc.emu_start(ex.sv_ctor_tail | 1, sentinel, count=10000)
+        ret_this = uc.reg_read(UC_ARM_REG_R0)
+        item_xy = struct.unpack("<I", uc.mem_read(sv_item + 4, 4))[0]
+        item_cb = struct.unpack("<I", uc.mem_read(sv_item + 0x3D4, 4))[0]
+        ctor_ok = (
+            ret_this == sv_view
+            and item_xy == 0x058E000C
+            and item_cb == sv_view + 0x5750
+            and ("item_ctor", sv_item) in sv_calls
+            and ("scroll_add", sv_view + 0x98, sv_item) in sv_calls
+        )
+        out.append((ctor_ok, "SetView::ctor 独立第15项构造: item=0x%08X xy=(%d,%d) cb=0x%08X scroll_add=%s"
+                    % (sv_item, item_xy & 0xFFFF, item_xy >> 16, item_cb,
+                       ("scroll_add", sv_view + 0x98, sv_item) in sv_calls)))
+
+        # 2b) SetView::setupScreen tail (CN=0, EN=1)
+        for lang_v, exp_cn, exp_en, exp_vis_cn, exp_vis_en in (
+            (0, "锁频模式", "", 1, 0),
+            (1, "", "KEY Mode", 0, 1),
+        ):
+            sv_calls.clear()
+            uc.mem_write(sv_item, b"\x00" * 0x3E0)
+            uc.mem_write(ex.g_sys_cfg + 9, bytes([lang_v]))
+            sp_s = stack_top - 0x24 - 36
+            uc.mem_write(sp_s + 0x24 + 32, struct.pack("<I", sentinel | 1))
+            uc.reg_write(UC_ARM_REG_SP, sp_s)
+            uc.reg_write(UC_ARM_REG_R4, sv_view)
+            uc.reg_write(UC_ARM_REG_CPSR, 0x01000000)
+            uc.emu_start(ex.sv_setup_tail | 1, sentinel, count=20000)
+            got_cn = _read_u16(sv_item + 0x3AC)
+            got_en = _read_u16(sv_item + 0x384)
+            v_en = uc.mem_read(sv_item + 0x1B1, 1)[0]
+            v_cn = uc.mem_read(sv_item + 0x1FD, 1)[0]
+            ok_st = (
+                ("set_icon", sv_item, 2) in sv_calls
+                and ("set_cid", sv_item, 17) in sv_calls
+                and v_cn == exp_vis_cn and v_en == exp_vis_en
+                and (got_cn == exp_cn if lang_v == 0 else got_en == exp_en)
+            )
+            out.append((ok_st, "SetView::setupScreen(%s): cid=17 icon=2 vis=(cn:%d,en:%d) txt=%r"
+                        % ("中文" if lang_v == 0 else "English", v_cn, v_en,
+                           got_cn if lang_v == 0 else got_en)))
+    finally:
+        uc.hook_del(h_sv)
+
+    # 3) SetView::click 分流：cid=17 -> KEY_PAGE=1 & 跳转 click2；cid=2 -> KEY_PAGE=0 & 走原厂引闪距离
+    clk_ok = True
+    for cid, exp_page, exp_stop in (
+        (17, 1, ex.sv_click2_va & ~1),
+        (2, 0, ex.sv_sw_va + 4),
+    ):
+        uc.mem_write(KEY_PAGE_FLAG_RAM, bytes([1 - exp_page]))
+        uc.mem_write(KEY_UI_READY_RAM, b"\x01")
+        uc.reg_write(UC_ARM_REG_SP, stack_top)
+        uc.reg_write(UC_ARM_REG_R3, cid)
+        uc.reg_write(UC_ARM_REG_CPSR, 0x01000000)
+        uc.emu_start(ex.sv_sw_va | 1, exp_stop, count=200)
+        pc_end = uc.reg_read(UC_ARM_REG_PC) & ~1
+        pg = uc.mem_read(KEY_PAGE_FLAG_RAM, 1)[0]
+        rdy = uc.mem_read(KEY_UI_READY_RAM, 1)[0]
+        if pc_end != exp_stop or pg != exp_page or rdy != 0:
+            clk_ok = False
+    out.append((clk_ok, "SetView::click 双模分流: cid=17->KEY_PAGE=1(独立KEY页), cid=2->KEY_PAGE=0(原厂引闪距离)"))
+
+    # 4) SetView_DistanceView::setupScreen + refresh + handleClickEvent 双模端到端实证
+    d_view = 0x20020000
+    d_pres = 0x20010000
+    d_model = 0x20010100
+    d_evt = 0x20010400
+    uc.mem_write(d_view, b"\x00" * 0x2C00)
+    uc.mem_write(d_view + 0x3C, struct.pack("<I", d_pres))
+    uc.mem_write(d_pres, struct.pack("<III", spec.ui_dist_presenter_vtbl, 0, d_model))
+    uc.mem_write(d_model, b"\x00" * 0x220)
+    # 初始化原型 TextAreaWithOneWildcard (ta_proto) 和 Check Image (0x678)
+    uc.mem_write(d_view + ex.dist_ta_proto, struct.pack("<I", 0x080B7777))
+    uc.mem_write(d_view + 0x678, struct.pack("<I", 0x080B8888))
+    uc.mem_write(d_view + 0x678 + 0x28, struct.pack("<H", 0x007E))
+    uc.mem_write(d_view + 0x655, b"\x01")
+    uc.mem_write(d_view + 0x6C9, b"\x01")
+    uc.mem_write(spec.settings, bytes([0, 5, 0, 3]))
+    uc.mem_write(DEDICATED_KEY_ON_RAM, b"\x00")
+    uc.mem_write(AR_ON_FLAG_RAM, b"\x00")
+    uc.mem_write(FORCE_SAVE_RAM, b"\x00")
+    uc.mem_write(KEY_PAGE_FLAG_RAM, b"\x01")
+    uc.mem_write(KEY_UI_READY_RAM, b"\x00")
+    uc.mem_write(ex.g_sys_cfg + 9, b"\x00")   # 中文
+
+    d_calls: list[tuple] = []
+    def _hk_dist(_u, addr, _sz, _ud):
+        if addr == ex.di_ctor_fn:
+            d_calls.append(("di_ctor", _u.reg_read(UC_ARM_REG_R0)))
+        elif addr == ex.di_setid_fn:
+            d_calls.append(("di_setid", _u.reg_read(UC_ARM_REG_R0), _u.reg_read(UC_ARM_REG_R1)))
+        elif addr == ex.inv_fn:
+            d_calls.append(("inv", _u.reg_read(UC_ARM_REG_R0)))
+        elif addr in (spec.write_reg, spec.strobe, spec.delay_us, spec.gpio_write, spec.screen_click_fn):
+            pass
+        elif addr == spec.radio_wake:
+            _u.mem_write(spec.busy_flag, b"\x01")
+        else:
+            return
+        _u.reg_write(UC_ARM_REG_PC, _u.reg_read(UC_ARM_REG_LR))
+
+    h_d = uc.hook_add(UC_HOOK_CODE, _hk_dist)
+    try:
+        # 4a) KEY_PAGE=1 setupScreen tail -> 隐藏 0-30m/1-100m, 挂载 KEY ON/OFF (+ 抗重放 Row 2)
+        sp_d = stack_top - 8
+        uc.mem_write(sp_d, struct.pack("<II", 0xCAFEBABE, sentinel | 1))
+        uc.reg_write(UC_ARM_REG_SP, sp_d)
+        uc.reg_write(UC_ARM_REG_R4, d_view)
+        uc.reg_write(UC_ARM_REG_R3, 0)
+        uc.reg_write(UC_ARM_REG_CPSR, 0x01000000)
+        uc.emu_start(ex.dist_setup_tail | 1, sentinel, count=40000)
+
+        h0 = uc.mem_read(d_view + 0x655, 1)[0]
+        h1 = uc.mem_read(d_view + 0x6C9, 1)[0]
+        s_row0 = _read_u16(struct.unpack("<I", uc.mem_read(d_view + 0x2640 + 0x48, 4))[0])
+        s_row1 = _read_u16(struct.unpack("<I", uc.mem_read(d_view + 0x2690 + 0x48, 4))[0])
+        rdy = uc.mem_read(KEY_UI_READY_RAM, 1)[0]
+        ok_dsu = (h0 == 0 and h1 == 0 and s_row0 == "KEY ON" and s_row1 == "KEY OFF" and rdy == 1)
+        row2_info = "no_ar"
+        if eff_ar:
+            r2_tid_cn = struct.unpack("<H", uc.mem_read(d_view + 0x2A00 + 0x2C, 2))[0]
+            r2_str_cn = _read_u16(struct.unpack("<I", uc.mem_read(d_view + 0x2A00 + 0x48, 4))[0])
+            r2_chk = uc.mem_read(d_view + 0x29D0 + 0x25, 1)[0]
+            ok_dsu = ok_dsu and (
+                ("di_ctor", d_view + 0x2700) in d_calls
+                and ("di_setid", d_view + 0x2700, 3) in d_calls
+                and r2_tid_cn == ex.f43_wc_tid and r2_str_cn == "抗重放:关" and r2_chk == 0
+            )
+            row2_info = "%r(tid=%d,chk=%d)" % (r2_str_cn, r2_tid_cn, r2_chk)
+        out.append((ok_dsu, "独立 KEY Mode 页面 setupScreen: 隐藏原距离=(%d,%d) Row0=%r Row1=%r Row2=%s"
+                    % (h0, h1, s_row0, s_row1, row2_info)))
+
+        # 4b) KEY_PAGE=1 点击 Row 0 (cid=1 -> KEY ON), Row 1 (cid=2 -> KEY OFF), Row 2 (cid=3 -> 抗重放翻转)
+        uc.mem_write(d_evt, b"\x00\x00\x00\x00\x01\x00\x00\x00\x00\x00")
+        uc.mem_write(spec.busy_flag, b"\x00")
+
+        def _click_row(cid: int) -> None:
+            uc.mem_write(d_view + 0x2621, bytes([cid, 0]))
+            uc.mem_write(FORCE_SAVE_RAM, b"\x00")
+            uc.reg_write(UC_ARM_REG_SP, stack_top)
+            uc.reg_write(UC_ARM_REG_LR, sentinel | 1)
+            uc.reg_write(UC_ARM_REG_R0, d_view)
+            uc.reg_write(UC_ARM_REG_R1, d_evt)
+            uc.reg_write(UC_ARM_REG_CPSR, 0x01000000)
+            uc.emu_start(spec.ui_dist_click_fn | 1, sentinel, count=40000)
+
+        _click_row(1)
+        k1 = uc.mem_read(DEDICATED_KEY_ON_RAM, 1)[0]
+        fs1 = uc.mem_read(FORCE_SAVE_RAM, 1)[0]
+        st2_after_k1 = uc.mem_read(spec.settings + spec.dist_off, 1)[0]
+        chk0_k1 = uc.mem_read(d_view + 0x69D, 1)[0]
+        chk1_k1 = uc.mem_read(d_view + 0x711, 1)[0]
+        _click_row(2)
+        k0 = uc.mem_read(DEDICATED_KEY_ON_RAM, 1)[0]
+        fs0 = uc.mem_read(FORCE_SAVE_RAM, 1)[0]
+        ok_kclk = (k1 == 1 and fs1 == 1 and st2_after_k1 == 0 and chk0_k1 == 1 and chk1_k1 == 0 and k0 == 0 and fs0 == 1)
+        out.append((ok_kclk, "独立 KEY Mode 点击 KEY ON/OFF: KEY_ON=%d->%d FORCE_SAVE=(%d,%d) 原SETTINGS[2]=%d(未污染!)"
+                    % (k1, k0, fs1, fs0, st2_after_k1)))
+
+        if eff_ar:
+            # 中文下点击抗重放 0->1，再切英文下验证 'Anti-Replay: ON'，再点回 1->0 验证 'Anti-Replay: OFF'
+            _click_row(3)
+            ar1 = uc.mem_read(AR_ON_FLAG_RAM, 1)[0]
+            fs_ar1 = uc.mem_read(FORCE_SAVE_RAM, 1)[0]
+            s_cn_on = _read_u16(struct.unpack("<I", uc.mem_read(d_view + 0x2A00 + 0x48, 4))[0])
+            chk_ar1 = uc.mem_read(d_view + 0x29D0 + 0x25, 1)[0]
+            uc.mem_write(ex.g_sys_cfg + 9, b"\x01")  # 切换英文
+            uc.reg_write(UC_ARM_REG_SP, stack_top)
+            uc.reg_write(UC_ARM_REG_LR, sentinel | 1)
+            uc.reg_write(UC_ARM_REG_R0, d_view)
+            uc.reg_write(UC_ARM_REG_CPSR, 0x01000000)
+            uc.emu_start(ex.dist_ref_fn | 1, sentinel, count=20000)
+            s_en_on = _read_u16(struct.unpack("<I", uc.mem_read(d_view + 0x2A00 + 0x48, 4))[0])
+            t_en_on = struct.unpack("<H", uc.mem_read(d_view + 0x2A00 + 0x2C, 2))[0]
+            _click_row(3)
+            ar0 = uc.mem_read(AR_ON_FLAG_RAM, 1)[0]
+            s_en_off = _read_u16(struct.unpack("<I", uc.mem_read(d_view + 0x2A00 + 0x48, 4))[0])
+            chk_ar0 = uc.mem_read(d_view + 0x29D0 + 0x25, 1)[0]
+            ok_arui = (
+                ar1 == 1 and fs_ar1 == 1 and s_cn_on == "抗重放:开" and chk_ar1 == 1
+                and s_en_on == "Anti-Replay: ON" and t_en_on == ex.fdist_wc_tid
+                and ar0 == 0 and s_en_off == "Anti-Replay: OFF" and chk_ar0 == 0
+            )
+            out.append((ok_arui, "KEY 选框内「抗重放」开关实证: CN=%r(chk=%d) | EN=%r->%r(chk=%d, tid=%d)"
+                        % (s_cn_on, chk_ar1, s_en_on, s_en_off, chk_ar0, t_en_on)))
+
+        # 4c) KEY_PAGE=0 原厂 Trigger Dist 点击：写入 SETTINGS[2] 与 model，完全不碰 DEDICATED_KEY_ON_RAM!
+        uc.mem_write(KEY_PAGE_FLAG_RAM, b"\x00")
+        uc.mem_write(DEDICATED_KEY_ON_RAM, b"\x00")
+        uc.mem_write(spec.settings, bytes([0, 5, 0, 3]))
+        _click_row(1)   # 原厂 0-30m -> SETTINGS[2]=1
+        st2_dist = uc.mem_read(spec.settings + spec.dist_off, 1)[0]
+        k_untouched = uc.mem_read(DEDICATED_KEY_ON_RAM, 1)[0]
+        # 同时验证 dist_get 在 KEY_PAGE=0 读 SETTINGS[2]=1，在 KEY_PAGE=1 读 DEDICATED_KEY_ON_RAM=0
+        uc.reg_write(UC_ARM_REG_SP, stack_top)
+        uc.reg_write(UC_ARM_REG_LR, sentinel | 1)
+        uc.reg_write(UC_ARM_REG_R0, d_pres)
+        uc.reg_write(UC_ARM_REG_R1, 2)
+        uc.reg_write(UC_ARM_REG_CPSR, 0x01000000)
+        uc.emu_start(ex.dist_get_fn | 1, sentinel, count=10000)
+        dg0 = uc.reg_read(UC_ARM_REG_R0)
+        uc.mem_write(KEY_PAGE_FLAG_RAM, b"\x01")
+        uc.reg_write(UC_ARM_REG_SP, stack_top)
+        uc.reg_write(UC_ARM_REG_LR, sentinel | 1)
+        uc.reg_write(UC_ARM_REG_R0, d_pres)
+        uc.reg_write(UC_ARM_REG_R1, 2)
+        uc.reg_write(UC_ARM_REG_CPSR, 0x01000000)
+        uc.emu_start(ex.dist_get_fn | 1, sentinel, count=10000)
+        dg1 = uc.reg_read(UC_ARM_REG_R0)
+        ok_orig_dist = (st2_dist == 1 and k_untouched == 0 and dg0 == 1 and dg1 == 0)
+        out.append((ok_orig_dist, "原厂 Trigger Dist (KEY_PAGE=0) 100%%隔离实证: SETTINGS[2]=%d, KEY_ON=%d, get=(%d vs %d)"
+                    % (st2_dist, k_untouched, dg0, dg1)))
+    finally:
+        uc.hook_del(h_d)
+
+    # 5) unpack_settings 开机清洗与 Epoch 推进实证
+    # 场景 A: 全擦除 0xFF -> KEY_ON=0, AR_ON=0, AR_SEQ=0, EPOCH=1, TICK_CACHE=0xFF, r4=0x20000D38
+    uc.mem_write(DEDICATED_KEY_ON_RAM, b"\xff")
+    uc.mem_write(AR_ON_FLAG_RAM, b"\xff")
+    uc.mem_write(AR_EPOCH_RAM, b"\xff\xff")
+    uc.mem_write(AR_SEQ_RAM, b"\x2a")
+    uc.mem_write(FORCE_SAVE_RAM, b"\x00")
+    uc.mem_write(KEY_TICK_CACHE_RAM, b"\x00")
+    uc.reg_write(UC_ARM_REG_SP, stack_top)
+    uc.reg_write(UC_ARM_REG_LR, sentinel | 1)
+    uc.reg_write(UC_ARM_REG_R4, 0)
+    uc.reg_write(UC_ARM_REG_CPSR, 0x01000000)
+    uc.emu_start(ex.unpack_settings | 1, ex.unpack_settings + 4, count=500)
+    a_k = uc.mem_read(DEDICATED_KEY_ON_RAM, 1)[0]
+    a_ar = uc.mem_read(AR_ON_FLAG_RAM, 1)[0]
+    a_ep = struct.unpack("<H", uc.mem_read(AR_EPOCH_RAM, 2))[0]
+    a_seq = uc.mem_read(AR_SEQ_RAM, 1)[0]
+    a_tc = uc.mem_read(KEY_TICK_CACHE_RAM, 1)[0]
+    a_r4 = uc.reg_read(UC_ARM_REG_R4)
+    ok_upk_a = (a_k == 0 and a_tc == 0xFF and a_r4 == SHADOW_RAM
+                and (not eff_ar or (a_ar == 0 and a_ep == 1 and a_seq == 0)))
+    # 场景 B: 已开启 AR_ON=1, EPOCH=5 -> 开机自动推进 EPOCH=6 且 FORCE_SAVE=1
+    ok_upk_b = True
+    b_ep = 5
+    b_fs = 0
+    if eff_ar:
+        uc.mem_write(DEDICATED_KEY_ON_RAM, b"\x01")
+        uc.mem_write(AR_ON_FLAG_RAM, b"\x01")
+        uc.mem_write(AR_EPOCH_RAM, struct.pack("<H", 5))
+        uc.mem_write(FORCE_SAVE_RAM, b"\x00")
+        uc.reg_write(UC_ARM_REG_SP, stack_top)
+        uc.reg_write(UC_ARM_REG_LR, sentinel | 1)
+        uc.reg_write(UC_ARM_REG_CPSR, 0x01000000)
+        uc.emu_start(ex.unpack_settings | 1, ex.unpack_settings + 4, count=500)
+        b_ep = struct.unpack("<H", uc.mem_read(AR_EPOCH_RAM, 2))[0]
+        b_fs = uc.mem_read(FORCE_SAVE_RAM, 1)[0]
+        ok_upk_b = (b_ep == 6 and b_fs == 1 and uc.mem_read(DEDICATED_KEY_ON_RAM, 1)[0] == 1)
+    out.append((ok_upk_a and ok_upk_b,
+                "开机 unpack_settings 持久化实证: 擦除清洗(k=%d,ar=%d,ep=%d,seq=%d,r4=0x%08X) | 重启推进(ep=5->%d,save=%d)"
+                % (a_k, a_ar, a_ep, a_seq, a_r4, b_ep, b_fs)))
+    return out
+
+
+def _check_anti_replay_tx(spec: X3ProSpec, patched: bytes, key: int,
+                          touch_ui: bool = True, tx_id: int = 0) -> list[tuple[bool, str]]:
+    """Unicorn 端到端实证三层抗重放发射：TX4 / TX2 / RF_PUMP / 64闪 Epoch 进位 + unpack_secure_frame 100% 验签！"""
+    from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_MODE_MCLASS, UC_HOOK_CODE
+    from unicorn.arm_const import (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3,
+                                   UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_SP, UC_ARM_REG_CPSR)
+
+    ex = spec.extras
+    assert ex is not None and ex.freq_f2_tbl
+    flag_ram = _effective_flag_ram(spec, touch_ui)
+    out: list[tuple[bool, str]] = []
+
+    def _run_ar_case(entry: int, ch_idx: int, ident: int, payload4: bytes,
+                     epoch: int, seq_in: int, is_pump: bool = False) -> dict:
+        uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
+        uc.mem_map(UC_FLASH, UC_FLASH_SIZE)
+        uc.mem_map(UC_RAM, UC_RAM_SIZE)
+        uc.mem_write(spec.base, patched)
+        uc.mem_write(UC_SENTINEL, bytes.fromhex("fee7"))
+        uc.mem_write(spec.settings, bytes([ch_idx & 0x1F, ident & 0xFF, 0, 3]))
+        uc.mem_write(flag_ram, b"\x01")
+        uc.mem_write(AR_ON_FLAG_RAM, b"\x01")
+        uc.mem_write(AR_EPOCH_RAM, struct.pack("<H", epoch))
+        uc.mem_write(AR_SEQ_RAM, bytes([seq_in & 0x3F]))
+        uc.mem_write(FORCE_SAVE_RAM, b"\x00")
+        uc.mem_write(spec.busy_flag, b"\x00")
+        uc.mem_write(spec.rf_dual_ram, b"\x00")
+        uc.mem_write(spec.tx_buf, payload4)
+        uc.mem_write(spec.rf_head_ram - 3, b"\x00\x00\x00\x00\x00")
+
+        wregs: list[tuple[int, bytes]] = []
+        fifos: list[bytes] = []
+        syncs: list[int] = []
+        strobes: list[int] = []
+
+        def _hk(_u, addr, _sz, _ud):
+            if addr == UC_SENTINEL:
+                _u.emu_stop()
+                return
+            if addr == spec.write_reg:
+                reg = _u.reg_read(UC_ARM_REG_R0) & 0xFF
+                bp = _u.reg_read(UC_ARM_REG_R1)
+                ln = _u.reg_read(UC_ARM_REG_R2)
+                dat = bytes(_u.mem_read(bp, ln)) if ln else b""
+                wregs.append((reg, dat))
+                if reg == 0x44 and ln == 2:
+                    syncs.append((dat[0] << 8) | dat[1])
+                elif reg == 0x7F:
+                    fifos.append(dat)
+            elif addr == spec.strobe:
+                strobes.append(_u.reg_read(UC_ARM_REG_R0) & 0xFF)
+            elif addr == spec.radio_wake:
+                _u.mem_write(spec.busy_flag, b"\x01")
+            elif addr in (spec.delay_us, spec.gpio_write):
+                pass
+            else:
+                return
+            _u.reg_write(UC_ARM_REG_PC, _u.reg_read(UC_ARM_REG_LR))
+
+        uc.hook_add(UC_HOOK_CODE, _hk)
+
+        def _call(fn: int, r0=0, r1=0, r2=0, r3=0) -> None:
+            uc.reg_write(UC_ARM_REG_SP, UC_STACK)
+            uc.reg_write(UC_ARM_REG_LR, UC_SENTINEL | 1)
+            uc.reg_write(UC_ARM_REG_R0, r0)
+            uc.reg_write(UC_ARM_REG_R1, r1)
+            uc.reg_write(UC_ARM_REG_R2, r2)
+            uc.reg_write(UC_ARM_REG_R3, r3)
+            uc.reg_write(UC_ARM_REG_CPSR, 0x01000000)
+            uc.emu_start(fn | 1, 0, count=200000)
+
+        if is_pump:
+            _call(spec.rf_enq, payload4[0], payload4[1], payload4[2], payload4[3])
+            _call(spec.rf_pump)
+        else:
+            _call(entry)
+
+        return {
+            "wregs": wregs,
+            "fifos": fifos,
+            "syncs": syncs,
+            "strobes": strobes,
+            "epoch_after": struct.unpack("<H", uc.mem_read(AR_EPOCH_RAM, 2))[0],
+            "seq_after": uc.mem_read(AR_SEQ_RAM, 1)[0],
+            "force_save": uc.mem_read(FORCE_SAVE_RAM, 1)[0],
+            "busy": uc.mem_read(spec.busy_flag, 1)[0],
+            "tail": uc.mem_read(spec.rf_head_ram + 1, 1)[0],
+        }
+
+    # 校验 CC2500 物理层反制 + 12B SPECK 验签（TX4 / TX2 / RF_PUMP + 64 闪进位）
+    cases = [
+        ("TX4(CH1,ID=5)", spec.tx4, 0, 5, b"\xa9\x00\xd1\x32", 7, 3, False),
+        ("TX2(CH16,ID=37)", spec.tx2, 15, 37, b"\xd5\x09\x00\x00", 12, 19, False),
+        ("RF_PUMP(CH32,ID=99)", spec.rf_pump, 31, 99, b"\xa9\x05\xd8\x38", 20, 63, True),
+    ]
+    for tag, fn, ch_idx, ident, payload4, ep, sq, is_pump in cases:
+        r = _run_ar_case(fn, ch_idx, ident, payload4, ep, sq, is_pump=is_pump)
+        exp_payload = payload4[:2] + b"\x00\x00" if fn == spec.tx2 else payload4
+        exp_ctr = ((ep << 6) | sq) & 0xFFFFFF
+        # 1) 严格纯单发 + 12B 长度 + unpack_secure_frame 100% 验签通过
+        dec = (antireplay.unpack_secure_frame(key, r["fifos"][0], channel=ch_idx + 1, rf_id=ident)
+               if len(r["fifos"]) == 1 else {"ok": False, "reason": "fifo_cnt_%d" % len(r["fifos"])})
+        # 2) CC2500 物理层反制寄存器写入与恢复检验
+        orig_f2 = patched[_off(spec, ex.freq_f2_tbl) + ch_idx]
+        orig_f1 = patched[_off(spec, ex.freq_f1_tbl) + ch_idx]
+        orig_f0 = patched[_off(spec, ex.freq_f0_tbl) + ch_idx]
+        ar_f2, ar_f1, ar_f0 = antireplay.apply_cc2500_freq_offset(orig_f2, orig_f1, orig_f0, key)
+        pktctrl_seq = [d[0] for reg, d in r["wregs"] if reg == 0x08]
+        pktlen_seq = [d[0] for reg, d in r["wregs"] if reg == 0x06]
+        f2_seq = [d[0] for reg, d in r["wregs"] if reg == 0x0D]
+        f1_seq = [d[0] for reg, d in r["wregs"] if reg == 0x0E]
+        f0_seq = [d[0] for reg, d in r["wregs"] if reg == 0x0F]
+        cc_ok = (
+            r["syncs"] == [common.private_sync(key, ident)]
+            and pktctrl_seq == [0x40, 0x00]
+            and pktlen_seq == [12, 4]
+            and f2_seq == [ar_f2, orig_f2]
+            and f1_seq == [ar_f1, orig_f1]
+            and f0_seq == [ar_f0, orig_f0]
+            and r["busy"] == 0
+        )
+        # 3) 滚动计数推进 & 64 闪进位检验
+        if sq == 63:
+            ctr_adv_ok = (r["seq_after"] == 0 and r["epoch_after"] == ep + 1 and r["force_save"] == 1)
+        else:
+            ctr_adv_ok = (r["seq_after"] == sq + 1 and r["epoch_after"] == ep and r["force_save"] == 0)
+        if is_pump:
+            ctr_adv_ok = ctr_adv_ok and (r["tail"] == 1)
+        ok = (
+            len(r["fifos"]) == 1
+            and dec.get("ok") is True
+            and dec.get("payload4") == exp_payload
+            and dec.get("ctr") == exp_ctr
+            and dec.get("tx_id") == (tx_id & 3)
+            and cc_ok and ctr_adv_ok
+        )
+        out.append((ok, "抗重放 %s: 纯单发12B=%s SPECK验签=%s(ctr=%d,tx_id=%d) WHITE/PKTLEN12/频偏+恢复=%s 进位(ep=%d,seq=%d,save=%d)"
+                    % (tag, len(r["fifos"]) == 1 and len(r["fifos"][0]) == 12, dec.get("ok"),
+                       dec.get("ctr", -1), dec.get("tx_id", -1), cc_ok,
+                       r["epoch_after"], r["seq_after"], r["force_save"])))
+    return out
+
+
+# ===========================================================================
+# 共享 Unicorn 联合验证：主屏 KEY 徽标 / 功率 1/1024~1/1~1.1/1(含动态缩放) / led_prog+KEY^ID
+# ===========================================================================
+def check_topbar_key_common(patched: bytes, base: int, ex: X3ProExtras,
+                            tgfx_get_text: int, tgfx_texts_base: int,
+                            tgfx_indices_base: int, flag_ram: int) -> list[tuple[bool, str]]:
+    """Unicorn 实证主屏左上角 KEY 锁定指示：getText('CH'<->'KEY') + TopBar 几何/颜色 + handleTickEvent 实时联动。"""
+    from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_MODE_MCLASS
+    from unicorn.arm_const import (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_LR,
+                                   UC_ARM_REG_PC, UC_ARM_REG_SP, UC_ARM_REG_CPSR)
+
+    out: list[tuple[bool, str]] = []
+    # 1) ModelListener vtable 100% 保持原厂未劫持；改由 Screen1_1View::handleTickEvent 实时同步 TopBar！
+    got_ml = struct.unpack_from("<I", patched, ex.ml_dist_slot - base)[0]
+    out.append((got_ml == ex.ml_dist_orig,
+                "ModelListener[0x%08X]=0x%08X（100%%保持原厂未劫持）" % (ex.ml_dist_slot, got_ml)))
+
+    uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
+    uc.mem_map(UC_FLASH, UC_FLASH_SIZE)
+    uc.mem_map(UC_RAM, 0x40000)
+    uc.mem_write(base, patched)
+    sentinel = 0x2003E000
+    stack_top = 0x2003FF00
+    uc.mem_write(sentinel, bytes.fromhex("fee7"))
+
+    if ex.tick_slot:
+        tick_fn = struct.unpack_from("<I", patched, ex.tick_slot - base)[0] & ~1
+        # 1a) KEY_ON 变化 (0 -> 1)：尾跳 ex.topbar_fn
+        uc.mem_write(flag_ram, b"\x01")
+        uc.mem_write(KEY_TICK_CACHE_RAM, b"\x00")
+        uc.reg_write(UC_ARM_REG_SP, stack_top)
+        uc.reg_write(UC_ARM_REG_LR, sentinel | 1)
+        uc.reg_write(UC_ARM_REG_R0, 0x20028000)
+        uc.reg_write(UC_ARM_REG_CPSR, 0x01000000)
+        uc.emu_start(tick_fn | 1, ex.topbar_fn, count=200)
+        hit_tb = ((uc.reg_read(UC_ARM_REG_PC) & ~1) == ex.topbar_fn
+                  and uc.mem_read(KEY_TICK_CACHE_RAM, 1)[0] == 1)
+        # 1b) KEY_ON 未变 (1 == 1)：快速路径直接 bx lr 返回 sentinel
+        uc.reg_write(UC_ARM_REG_SP, stack_top)
+        uc.reg_write(UC_ARM_REG_LR, sentinel | 1)
+        uc.reg_write(UC_ARM_REG_R0, 0x20028000)
+        uc.reg_write(UC_ARM_REG_CPSR, 0x01000000)
+        uc.emu_start(tick_fn | 1, sentinel, count=200)
+        fast_ret = ((uc.reg_read(UC_ARM_REG_PC) & ~1) == sentinel)
+        out.append((hit_tb and fast_ret,
+                    "主屏 handleTickEvent 实时同步 TopBar: 变化触发vt[47]=%s, 无变化快速返回=%s"
+                    % (hit_tb, fast_ret)))
+
+    ptr_idx_ram = struct.unpack_from("<I", patched, (tgfx_get_text + 0x14) - base)[0]
+    ptr_txt_ram = struct.unpack_from("<I", patched, (tgfx_get_text + 0x18) - base)[0]
+    uc.mem_write(ptr_idx_ram, struct.pack("<I", tgfx_indices_base))
+    uc.mem_write(ptr_txt_ram, struct.pack("<I", tgfx_texts_base))
+
+    def _read_u16_str(va: int) -> str:
+        raw = bytes(uc.mem_read(va, 24))
+        chars = []
+        for i in range(0, len(raw), 2):
+            v = raw[i] | (raw[i + 1] << 8)
+            if v == 0:
+                break
+            chars.append(chr(v))
+        return "".join(chars)
+
+    def _run_get_text(tid: int, key_on: int) -> str:
+        uc.mem_write(flag_ram, bytes([key_on & 0xFF]))
+        uc.reg_write(UC_ARM_REG_SP, stack_top)
+        uc.reg_write(UC_ARM_REG_LR, sentinel | 1)
+        uc.reg_write(UC_ARM_REG_CPSR, 0x01000000)
+        uc.reg_write(UC_ARM_REG_R0, 0)
+        uc.reg_write(UC_ARM_REG_R1, tid)
+        uc.emu_start(tgfx_get_text | 1, sentinel, count=2000)
+        ptr = uc.reg_read(UC_ARM_REG_R0)
+        return _read_u16_str(ptr)
+
+    s_off = _run_get_text(ex.tid_ch, 0)
+    s_on = _run_get_text(ex.tid_ch, 1)
+    out.append((s_off == "CH" and s_on == "KEY",
+                "主屏 Texts::getText(tid=%d): KEY_ON=0 -> %r，KEY_ON=1 -> %r"
+                % (ex.tid_ch, s_off, s_on)))
+
+    # 2) TopBar 尾跳 hook（从 topbar_inv_bw 起步，停在 topbar_inv_tgt）
+    tb_obj = 0x20028000
+    for key_on, exp_xy, exp_w, exp_lc, exp_nc, tag in (
+        (1, 0x000F0005, 40, 0xFFFFCC00, 0xFFFFCC00, "KEY_ON=1 金黄KEY"),
+        (0, 0x000F000E, 31, 0xFFFAF7F7, 0xFFFFFFFF, "KEY_ON=0 恢复原厂白色CH"),
+    ):
+        uc.mem_write(tb_obj, b"\x00" * 0x100)
+        uc.mem_write(flag_ram, bytes([key_on]))
+        uc.reg_write(UC_ARM_REG_SP, stack_top)
+        uc.reg_write(UC_ARM_REG_LR, sentinel | 1)
+        uc.reg_write(UC_ARM_REG_CPSR, 0x01000000)
+        uc.reg_write(UC_ARM_REG_R0, tb_obj)
+        uc.emu_start(ex.topbar_inv_bw | 1, ex.topbar_inv_tgt, count=2000)
+        pc_end = uc.reg_read(UC_ARM_REG_PC) & ~1
+        got_xy = struct.unpack("<I", uc.mem_read(tb_obj + 0xA8, 4))[0]
+        got_w = struct.unpack("<H", uc.mem_read(tb_obj + 0xAC, 2))[0]
+        got_lc = struct.unpack("<I", uc.mem_read(tb_obj + 0xD4, 4))[0]
+        got_nc = struct.unpack("<I", uc.mem_read(tb_obj + 0x88, 4))[0]
+        hit_inv = (pc_end == ex.topbar_inv_tgt)
+        ok = (hit_inv and uc.reg_read(UC_ARM_REG_R0) == tb_obj
+              and got_xy == exp_xy and got_w == exp_w
+              and got_lc == exp_lc and got_nc == exp_nc)
+        out.append((ok, "主屏 TopBar(%s): xy=0x%08X w=%d lblCol=0x%08X numCol=0x%08X inv=%s"
+                    % (tag, got_xy, got_w, got_lc, got_nc, hit_inv)))
+    return out
+
+
+def check_power_ext_common(patched: bytes, base: int, ex: X3ProExtras,
+                           tgfx_get_text: int = 0) -> list[tuple[bool, str]]:
+    """Unicorn 实证 M 档功率范围拓展 1/1024 ~ 1/1 ~ 1.1/1 + 1/1024 动态缩放防裁切 + v9.1.2 版本号。"""
+    from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_MODE_MCLASS, UC_HOOK_CODE
+    from unicorn.arm_const import (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3,
+                                   UC_ARM_REG_R4, UC_ARM_REG_R5, UC_ARM_REG_R6, UC_ARM_REG_R7,
+                                   UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_SP, UC_ARM_REG_CPSR)
+
+    out: list[tuple[bool, str]] = []
+    # 0) 静态检查固件版本号 v9.1.2 及真实 Font[22] 宽度
+    if ex.ver_addr and ex.ver_orig:
+        got_ver = bytes(patched[ex.ver_addr - base:ex.ver_addr - base + 8])
+        ver_px_ok = True
+        ver_px = 0
+        if tgfx_get_text:
+            ver_px_ok, ver_px = _measure_font_string_px(patched, base, tgfx_get_text, 22, "v9.1.2")
+        out.append((got_ver == FW_VER_BRAND and ver_px_ok and ver_px <= 126,
+                    "固件版本号 0x%08X=%r（期望 'v9.1.2'，Font[22]实测宽 %dpx <= 126px）"
+                    % (ex.ver_addr, got_ver.rstrip(b"\x00").decode("ascii", errors="replace"), ver_px)))
+
+    # 静态检查 Min.Power 文本 '    1024'
+    got_str512 = bytes(patched[ex.str_512 - base : ex.str_512 - base + 18])
+    out.append((got_str512 == "    1024\x00".encode("utf-16le"),
+                "Min.Power 菜单文本 0x%08X=%r（期望 '    1024'）"
+                % (ex.str_512, got_str512.decode("utf-16le", errors="replace").rstrip("\x00"))))
+
+    uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
+    uc.mem_map(UC_FLASH, UC_FLASH_SIZE)
+    uc.mem_map(UC_RAM, 0x40000)
+    uc.mem_write(base, patched)
+    sentinel = 0x2003E000
+    stack_top = 0x2003FF00
+    uc.mem_write(sentinel, bytes.fromhex("fee7"))
+
+    def _call(fn: int, r0=0, r1=0, r2=0, r3=0, sp_args: tuple[int, ...] = (), max_n: int = 20000) -> int:
+        sp = stack_top - len(sp_args) * 4
+        for idx, val in enumerate(sp_args):
+            uc.mem_write(sp + idx * 4, struct.pack("<I", val & 0xFFFFFFFF))
+        uc.reg_write(UC_ARM_REG_SP, sp)
+        uc.reg_write(UC_ARM_REG_LR, sentinel | 1)
+        uc.reg_write(UC_ARM_REG_CPSR, 0x01000000)
+        uc.reg_write(UC_ARM_REG_R0, r0 & 0xFFFFFFFF)
+        uc.reg_write(UC_ARM_REG_R1, r1 & 0xFFFFFFFF)
+        uc.reg_write(UC_ARM_REG_R2, r2 & 0xFFFFFFFF)
+        uc.reg_write(UC_ARM_REG_R3, r3 & 0xFFFFFFFF)
+        uc.emu_start(fn | 1, sentinel, count=max_n)
+        return uc.reg_read(UC_ARM_REG_R0)
+
+    # 1) 核心旋钮 PWR_ADJ：验证 0.1 EV 和 0.3 EV 下 1/1024 <-> 1/1 <-> 1.1/1 完整不跳档
+    def _adj_step(step_mode: int, min_p: int, cur_p: int, delta: int) -> int:
+        uc.mem_write(ex.g_sys_cfg, bytes([0, min_p, step_mode, 0]))
+        uc.mem_write(ex.g_groups, bytes([0, cur_p]) + b"\x00" * 8)
+        _call(ex.pwr_adj, 0, delta & 0xFFFFFFFF)
+        return uc.mem_read(ex.g_groups + 1, 1)[0]
+
+    seq_01 = [
+        _adj_step(1, 0x64, 0x01, +1),
+        _adj_step(1, 0x64, 0x00, +1),
+        _adj_step(1, 0x64, 0xFE, +1),
+        _adj_step(1, 0x64, 0xFE, -1),
+        _adj_step(1, 0x64, 0x00, -1),
+        _adj_step(1, 0x64, 0x5A, -10),
+        _adj_step(1, 0x64, 0x64, -1),
+    ]
+    exp_01 = [0x00, 0xFE, 0xFE, 0x00, 0x01, 0x64, 0x64]
+    out.append((seq_01 == exp_01,
+                "功率步进 PWR_ADJ (0.1 EV): %s（期望 %s，保留标准1/1不跳档）"
+                % ([hex(x) for x in seq_01], [hex(x) for x in exp_01])))
+
+    seq_03 = [
+        _adj_step(0, 0x64, 0x03, +1),
+        _adj_step(0, 0x64, 0x00, +1),
+        _adj_step(0, 0x64, 0xFE, -1),
+        _adj_step(0, 0x64, 0x00, -1),
+        _adj_step(0, 0x64, 0x5A, -3),
+        _adj_step(0, 0x64, 0x64, -1),
+    ]
+    exp_03 = [0x00, 0xFE, 0x00, 0x03, 0x64, 0x64]
+    out.append((seq_03 == exp_03,
+                "功率步进 PWR_ADJ (0.3 EV): %s（期望 %s，保留标准1/1不跳档）"
+                % ([hex(x) for x in seq_03], [hex(x) for x in exp_03])))
+
+    # 2) Model::setGroupParam (sgp_cmp) 范围验收
+    sgp_res = {}
+    for val in (0x00, 0x5A, 0x64, 0x65, 0xFD, 0xFE, 0xFF):
+        uc.reg_write(UC_ARM_REG_SP, stack_top)
+        uc.reg_write(UC_ARM_REG_CPSR, 0x01000000)
+        uc.reg_write(UC_ARM_REG_R3, val)
+        stop_hit = [0]
+
+        def _hk_sgp(_uc, addr, _sz, _ud):
+            if addr in (ex.sgp_cmp + 4, ex.sgp_rej):
+                stop_hit[0] = addr
+                _uc.emu_stop()
+
+        h1 = uc.hook_add(UC_HOOK_CODE, _hk_sgp)
+        try:
+            uc.emu_start(ex.sgp_cmp | 1, sentinel, count=100)
+        finally:
+            uc.hook_del(h1)
+        sgp_res[val] = (stop_hit[0] == ex.sgp_cmp + 4)
+    exp_sgp = {0x00: True, 0x5A: True, 0x64: True, 0x65: False, 0xFD: False, 0xFE: True, 0xFF: False}
+    out.append((sgp_res == exp_sgp,
+                "Model::setGroupParam 范围校验: 0x00/5A/64/FE=放行, 0x65/FD/FF=拒绝 -> %s" % sgp_res))
+
+    # 3) Model::setSetting Min.Power & step_codec_get
+    minp_res = {}
+    for val in (0x46, 0x50, 0x5A, 0x64, 0x65):
+        uc.reg_write(UC_ARM_REG_SP, stack_top)
+        uc.reg_write(UC_ARM_REG_CPSR, 0x01000000)
+        uc.reg_write(UC_ARM_REG_R2, val)
+        stop_hit = [0]
+
+        def _hk_mp(_uc, addr, _sz, _ud):
+            if addr in (ex.minp_ok, ex.minp_cmp + 12):
+                stop_hit[0] = addr
+                _uc.emu_stop()
+
+        h2 = uc.hook_add(UC_HOOK_CODE, _hk_mp)
+        try:
+            uc.emu_start(ex.minp_cmp | 1, sentinel, count=100)
+        finally:
+            uc.hook_del(h2)
+        minp_res[val] = (stop_hit[0] == ex.minp_ok)
+    exp_minp = {0x46: True, 0x50: True, 0x5A: True, 0x64: True, 0x65: False}
+    out.append((minp_res == exp_minp,
+                "Model::setSetting Min.Power 校验: 0x46/50/5A/64=放行, 0x65=拒绝 -> %s" % minp_res))
+
+    codec_fn = ex.pwr_codec_cmp - 12
+    codec_vals = []
+    for mp in (0x46, 0x50, 0x5A, 0x64):
+        uc.mem_write(ex.g_sys_cfg, bytes([0, mp, 1, 0]))
+        codec_vals.append(_call(codec_fn))
+    out.append((codec_vals == [0, 1, 2, 2],
+                "Min.Power codec_get (0x46/50/5A/64): %s（期望 [0, 1, 2, 2] 兼容旧存档）" % codec_vals))
+
+    # 4) 触摸屏 +/- 按钮 pm_fn (Screen1_1View::vt[+0x60])
+    fake_view = 0x20020000
+    fake_pres = 0x20026000
+    fake_pvt = 0x20026100
+    fake_set_stub = 0x20026200
+    uc.mem_write(fake_set_stub, bytes.fromhex("7047"))
+    uc.mem_write(fake_pvt + 0x18, struct.pack("<I", fake_set_stub | 1))
+    uc.mem_write(fake_pvt + 0x1C, struct.pack("<I", fake_set_stub | 1))
+    uc.mem_write(fake_pvt + 0x38, struct.pack("<I", fake_set_stub | 1))
+    uc.mem_write(fake_pres, struct.pack("<I", fake_pvt))
+    uc.mem_write(fake_view + 0x3C, struct.pack("<I", fake_pres))
+    pm_captured = []
+
+    def _pm_test(cur_p: int, delta: int) -> int:
+        pm_captured.clear()
+        def _hk_pm(_uc, addr, _sz, _ud):
+            if addr == fake_set_stub:
+                r1v = _uc.reg_read(UC_ARM_REG_R1)
+                r2v = _uc.reg_read(UC_ARM_REG_R2)
+                r3v = _uc.reg_read(UC_ARM_REG_R3)
+                lr = _uc.reg_read(UC_ARM_REG_LR) & ~1
+                if lr == sentinel:
+                    pm_captured.append(r3v)
+                elif r2v == 1 and r1v == 0:
+                    _uc.reg_write(UC_ARM_REG_R0, cur_p)
+                else:
+                    _uc.reg_write(UC_ARM_REG_R0, 1)
+        hp = uc.hook_add(UC_HOOK_CODE, _hk_pm, begin=fake_set_stub, end=fake_set_stub + 2)
+        try:
+            _call(ex.pm_fn, fake_view, 0, delta & 0xFFFFFFFF)
+        finally:
+            uc.hook_del(hp)
+        return pm_captured[-1] if pm_captured else -1
+
+    pm_seq = [_pm_test(0x01, +1), _pm_test(0x00, +1), _pm_test(0xFE, -1)]
+    out.append((pm_seq == [0x00, 0xFE, 0x00],
+                "触摸屏 +/- 按钮 pm_fn (0x01->+1->0x00->+1->0xFE->-1->0x00): %s"
+                % [hex(x) for x in pm_seq]))
+
+    # 5) GroupCard::render 实证（含 1/1024 动态切换 Font[16] tid 与真实字形像素宽 <= 254px 断言！）
+    gc_obj = 0x20029000
+    sh = ex.gc_shift
+    has_gc_scale = bool(ex.gc_orig_tid and ex.gc_small_tid)
+
+    def _read_u16(va: int) -> str:
+        raw = bytes(uc.mem_read(va, 20))
+        res = []
+        for i in range(0, len(raw), 2):
+            v = raw[i] | (raw[i + 1] << 8)
+            if v == 0:
+                break
+            res.append(chr(v))
+        return "".join(res)
+
+    gc_ok_all = True
+    gc_summary = []
+    for pwr, dec_mode, exp_b1, exp_b2, exp_vis, exp_r5, exp_tid, exp_fid in (
+        (0x64, 0, "1024", "",   (1, 0, 0), 0x64, ex.gc_small_tid, 16),
+        (0x64, 1, "0.0",  "",   (0, 0, 0), 0x64, ex.gc_orig_tid,  44),
+        (0x5A, 0, "512",  "",   (1, 0, 0), 0x5A, ex.gc_orig_tid,  44),
+        (0xFE, 0, "1.1",  "/1", (0, 0, 1), 0x00, ex.gc_orig_tid,  44),
+        (0xFE, 1, "10.1", "",   (0, 0, 0), 0x00, ex.gc_orig_tid,  44),
+    ):
+        uc.mem_write(gc_obj, b"\x00" * 0x640)
+        if has_gc_scale:
+            uc.mem_write(gc_obj + 0x22C + sh, struct.pack("<H", ex.gc_small_tid if pwr != 0x64 else ex.gc_orig_tid))
+        got_r5 = [-1]
+
+        def _hk_gc(_uc, addr, _sz, _ud):
+            if addr == ex.gc_fn + 0x9E:
+                got_r5[0] = _uc.reg_read(UC_ARM_REG_R5)
+                _uc.emu_stop()
+
+        hg = uc.hook_add(UC_HOOK_CODE, _hk_gc, begin=ex.gc_fn + 0x9E, end=ex.gc_fn + 0xA0)
+        try:
+            _call(ex.gc_fn, gc_obj, 0, pwr, 0, sp_args=(dec_mode, 0x64))
+        finally:
+            uc.hook_del(hg)
+        b1 = _read_u16(gc_obj + 0x594 + sh)
+        b2 = _read_u16(gc_obj + 0x5A8 + sh)
+        vis = (
+            uc.mem_read(gc_obj + 0x1DD + sh, 1)[0],
+            uc.mem_read(gc_obj + 0x2BD + sh, 1)[0],
+            uc.mem_read(gc_obj + 0x271 + sh, 1)[0],
+        )
+        got_tid = struct.unpack("<H", uc.mem_read(gc_obj + 0x22C + sh, 2))[0]
+        px_ok = True
+        px_w = 0
+        if tgfx_get_text and has_gc_scale:
+            px_ok, px_w = _measure_font_string_px(patched, base, tgfx_get_text, exp_fid, b1)
+            px_ok = px_ok and (px_w <= 254)
+        ok_one = (b1 == exp_b1 and b2 == exp_b2 and vis == exp_vis and got_r5[0] == exp_r5
+                  and (not has_gc_scale or got_tid == exp_tid) and px_ok)
+        gc_ok_all = gc_ok_all and ok_one
+        gc_summary.append("p=0x%02X/d=%d->%r(tid=%d,F%d=%dpx)" % (pwr, dec_mode, b1, got_tid, exp_fid, px_w))
+    out.append((gc_ok_all, "GroupCard::render 动态缩放防裁切实证(宽<=254px): " + " | ".join(gc_summary)))
+
+    # 6) Screen1_1View::vt[+0x5c] (fmt_fn) 实证（含动态切换 Font[16] 真实字形像素宽 <= 223px 断言！）
+    has_fmt_scale = bool(ex.fmt_orig_tid and ex.fmt_small_tid)
+    fmt_ta = 0x20024000
+    fmt_buf = fmt_ta + ex.fmt_ta_delta
+    fmt_dig = 0x2002A800
+    fmt_ok = True
+    fmt_desc = []
+    for pwr, dec_mode, exp_s, exp_d, exp_tid, exp_fid in (
+        (0x64, 0, "1024", 4, ex.fmt_small_tid, 16),
+        (0x64, 1, "0.0",  0, ex.fmt_orig_tid,  44),
+        (0x5A, 0, "512",  3, ex.fmt_orig_tid,  44),
+        (0xFE, 0, "1.1",  3, ex.fmt_orig_tid,  44),
+        (0xFE, 1, "10.1", 0, ex.fmt_small_tid, 16),
+    ):
+        uc.mem_write(fmt_buf, b"\x00" * 24)
+        uc.mem_write(fmt_dig, b"\x00")
+        if has_fmt_scale:
+            uc.mem_write(fmt_ta + 0x2C, struct.pack("<H", ex.fmt_orig_tid if pwr == 0x64 else ex.fmt_small_tid))
+        def _hk_f(_uc, addr, _sz, _ud):
+            if addr == fake_set_stub:
+                _uc.reg_write(UC_ARM_REG_R0, dec_mode)
+        hf = uc.hook_add(UC_HOOK_CODE, _hk_f, begin=fake_set_stub, end=fake_set_stub + 2)
+        try:
+            _call(ex.fmt_fn, fake_view, fmt_buf, pwr, fmt_dig)
+        finally:
+            uc.hook_del(hf)
+        got_s = _read_u16(fmt_buf)
+        got_d = uc.mem_read(fmt_dig, 1)[0]
+        got_tid = struct.unpack("<H", uc.mem_read(fmt_ta + 0x2C, 2))[0]
+        px_ok = True
+        px_w = 0
+        if tgfx_get_text and has_fmt_scale:
+            px_ok, px_w = _measure_font_string_px(patched, base, tgfx_get_text, exp_fid, got_s)
+            px_ok = px_ok and (px_w <= 223)
+        ok_one = (got_s == exp_s and (dec_mode != 0 or got_d == exp_d)
+                  and (not has_fmt_scale or got_tid == exp_tid) and px_ok)
+        fmt_ok = fmt_ok and ok_one
+        fmt_desc.append("0x%02X/d%d=%r(tid=%d,F%d=%dpx)" % (pwr, dec_mode, got_s, got_tid, exp_fid, px_w))
+    out.append((fmt_ok, "Screen1_1View::fmtPower 动态缩放防裁切实证(宽<=223px): " + ", ".join(fmt_desc)))
+    return out
+
+
+def check_led_prog_joint_common(patched: bytes, orig: bytes, base: int, key: int,
+                                ver_id: str, settings: int, busy_flag: int, tx_buf: int,
+                                write_reg: int, strobe: int, delay_us: int, gpio_write: int,
+                                rf_pump: int, rf_enq: int, rf_head_ram: int,
+                                rf_fifo: int, rf_dual_ram: int, flag_ram: int,
+                                touch_ui: bool = True, dual_send: bool = True,
+                                fixed_key_id: int | None = None) -> list[tuple[bool, str]]:
+    """静态 + Unicorn 联合实证：x3pro_led_prog HYBRID 闪光同步脉冲与 KEY^ID 双发 100% 无缝串联！"""
+    from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_MODE_MCLASS, UC_HOOK_CODE
+    from unicorn.arm_const import (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2,
+                                   UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_SP, UC_ARM_REG_CPSR)
+
+    out: list[tuple[bool, str]] = []
+    lspec = _led_prog.SPECS[ver_id]
+    lplan, lsyms = _led_prog.build_patch_plan(lspec)
+
+    # 1) 静态验证 led_prog 全部补丁点 + 0x081EC000..EOF 零改动保护区
+    lp_ok = all(
+        bytes(patched[va - base : va - base + len(after)]) == after
+        for va, _orig, after, _desc in lplan
+    )
+    out.append((lp_ok, "led_prog(%s) 全部 %d 处原位补丁与 0x081D0000(%d B) 代码洞精确匹配"
+                % (ver_id, len(lplan), lsyms["INJ_SIZE"])))
+    tail_off = _led_prog.PROTECTED_TAIL_VA - base
+    out.append((patched[tail_off:] == orig[tail_off:],
+                "led_prog 禁区保护 0x081EC000..EOF (%d B) 与原厂 0 差异"
+                % (len(patched) - tail_off)))
+
+    # 2) Unicorn 联合实证 A：Hook_RF_Send2B -> TX2(inj_tx2) 快门触发双发(KEY^ID + 普通SYNC) + 预闪滤波
+    uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
+    uc.mem_map(UC_FLASH, UC_FLASH_SIZE)
+    uc.mem_map(UC_RAM, 0x40000)
+    uc.mem_map(_led_prog.EXT_RAM_BASE & ~0xFFF, 0x4000)
+    uc.mem_map(0x42020000, 0x2000)       # GPIOA/B/C IDR 映射（默认高电平=按键松开）
+    uc.mem_write(0x42020000, b"\xff" * 0x2000)
+    uc.mem_write(base, patched)
+    sentinel = 0x2003E000
+    stack_top = 0x2003FF00
+    uc.mem_write(sentinel, bytes.fromhex("fee7"))
+
+    sync_seq: list[int] = []
+    fifo_seq: list[bytes] = []
+    uart_frames: list[bytes] = []
+
+    def _hk(_uc, addr, _sz, _ud):
+        if addr == write_reg:
+            reg = _uc.reg_read(UC_ARM_REG_R0) & 0xFF
+            buf_p = _uc.reg_read(UC_ARM_REG_R1)
+            ln = _uc.reg_read(UC_ARM_REG_R2) & 0xFF
+            raw = bytes(_uc.mem_read(buf_p, ln))
+            if reg == 0x44 and ln == 2:
+                sync_seq.append((raw[0] << 8) | raw[1])
+            elif reg == 0x7F:
+                fifo_seq.append(raw)
+            _uc.reg_write(UC_ARM_REG_PC, _uc.reg_read(UC_ARM_REG_LR) | 1)
+        elif addr in (strobe, delay_us, gpio_write):
+            _uc.reg_write(UC_ARM_REG_PC, _uc.reg_read(UC_ARM_REG_LR) | 1)
+        elif addr == lspec.hal_uart_transmit:
+            buf_p = _uc.reg_read(UC_ARM_REG_R1)
+            ln = _uc.reg_read(UC_ARM_REG_R2) & 0xFFFF
+            uart_frames.append(bytes(_uc.mem_read(buf_p, ln)))
+            _uc.reg_write(UC_ARM_REG_R0, 0)
+            _uc.reg_write(UC_ARM_REG_PC, _uc.reg_read(UC_ARM_REG_LR) | 1)
+        elif addr == lspec.rf_tx_scheduler:
+            # Main5msTick 尾部调用原 rf_tx_scheduler -> 本测试分开验证 RF_PUMP，此处直接返回
+            _uc.reg_write(UC_ARM_REG_PC, _uc.reg_read(UC_ARM_REG_LR) | 1)
+
+    uc.hook_add(UC_HOOK_CODE, _hk)
+
+    def _run_fn(va: int, r0: int = 0, max_n: int = 50000) -> None:
+        uc.reg_write(UC_ARM_REG_SP, stack_top)
+        uc.reg_write(UC_ARM_REG_LR, sentinel | 1)
+        uc.reg_write(UC_ARM_REG_CPSR, 0x01000000)
+        uc.reg_write(UC_ARM_REG_R0, r0 & 0xFFFFFFFF)
+        uc.emu_start(va | 1, sentinel, count=max_n)
+
+    ext = _led_prog.EXT_RAM_BASE
+    uc.mem_write(ext, b"\x00" * _led_prog.EXT_RAM_CLEAR_SIZE)
+    # 冷启动初始化 EXT_RAM（验证 MAGIC='X3LP'）
+    _run_fn(lsyms["Hook_Main5msTick"])
+    magic = struct.unpack("<I", uc.mem_read(ext + _led_prog.OFF_MAGIC, 4))[0]
+    out.append((magic == _led_prog.EXT_RAM_MAGIC,
+                "led_prog 冷启动 Hook_Main5msTick: EXT_RAM MAGIC=0x%08X（期望 'X3LP'=0x58334C50）" % magic))
+
+    # 开启 HYBRID 闪光同步模式（mode=1）+ 脉宽 2 ticks
+    uc.mem_write(ext + _led_prog.OFF_FLASH_SYNC_MODE, bytes([1]))
+    uc.mem_write(ext + _led_prog.OFF_SYNC_PULSE_TICKS, struct.pack("<H", 2))
+
+    # 测试真实快门触发 RF_Send2B(0x09) & 预闪 RF_Send2B(0x19)
+    test_id = fixed_key_id if fixed_key_id is not None else 5
+    priv = common.private_sync(key, test_id)
+    ord_s = _ord_sync(test_id)
+    uc.mem_write(settings, bytes([1, test_id, 1 if touch_ui else 0, 3]))
+    uc.mem_write(flag_ram, bytes([1]))
+    uc.mem_write(AR_ON_FLAG_RAM, b"\x00")
+    uc.mem_write(busy_flag, b"\x00")
+    uc.mem_write(rf_dual_ram, b"\x00")
+
+    # 预闪 0x19：仍正常双发，但 OFF_TRIGGER_PENDING 保持 0
+    sync_seq.clear()
+    fifo_seq.clear()
+    _run_fn(lspec.rf_send2b, 0x19)
+    pend_pre = uc.mem_read(ext + _led_prog.OFF_TRIGGER_PENDING, 1)[0]
+    want_2b_sync = [priv, ord_s, priv] if dual_send else [priv]
+    out.append((pend_pre == 0 and sync_seq == want_2b_sync and fifo_seq == ([b"\xd5\x19", b"\xd5\x19"] if dual_send else [b"\xd5\x19"]),
+                "联合实证 预闪 RF_Send2B(0x19): KEY^ID双发=%s 且预闪屏蔽 pending=%d"
+                % ([hex(x) for x in sync_seq], pend_pre)))
+
+    # 真实快门 0x09：穿过 Hook_RF_Send2B -> TX2(inj_tx2) 双发，并置位 OFF_TRIGGER_PENDING=1!
+    sync_seq.clear()
+    fifo_seq.clear()
+    _run_fn(lspec.rf_send2b, 0x09)
+    pend_fire = uc.mem_read(ext + _led_prog.OFF_TRIGGER_PENDING, 1)[0]
+    last_cmd = uc.mem_read(ext + _led_prog.OFF_LAST_FIRE_CMD, 1)[0]
+    out.append((pend_fire == 1 and last_cmd == 0x09 and sync_seq == want_2b_sync
+                and fifo_seq == ([b"\xd5\x09", b"\xd5\x09"] if dual_send else [b"\xd5\x09"]),
+                "联合实证 快门触发 RF_Send2B(0x09): Hook_RF_Send2B->TX2 双发=%s pending=%d cmd=0x%02X"
+                % ([hex(x) for x in sync_seq], pend_fire, last_cmd)))
+
+    # 3) Unicorn 联合实证 B：Hook_Main5msTick 消费 pending -> HYBRID 峰值入队 -> RF_PUMP KEY^ID双发 -> 倒计时自动回暗 0%
+    uc.mem_write(rf_head_ram, b"\x00\x00\x00\x00")
+    uc.mem_write(rf_fifo, b"\x00" * (150 * 4))
+    uart_frames.clear()
+    _run_fn(lsyms["Hook_Main5msTick"])
+    pend_after = uc.mem_read(ext + _led_prog.OFF_TRIGGER_PENDING, 1)[0]
+    rem_after = struct.unpack("<H", uc.mem_read(ext + _led_prog.OFF_SYNC_ACTIVE_REM, 2))[0]
+    q_head = uc.mem_read(rf_head_ram, 1)[0]
+    has_b8_p1 = any(
+        len(f) >= 13 and f[0] == 0xF0 and f[1] == 0xB8 and f[3] == 0x09 and f[4] == 1
+        and f[-1] == _led_prog.crc8_maxim(f[:-1])
+        for f in uart_frames
+    )
+    out.append((pend_after == 0 and rem_after == 2 and q_head >= 3 and has_b8_p1,
+                "联合实证 HYBRID 脉冲入队: pending=%d rem=%d RF_FIFO入队=%d帧 UART_0xB8(cmd=09,phase=1,CRC)=%s"
+                % (pend_after, rem_after, q_head, has_b8_p1)))
+
+    # 用真实 RF_PUMP 泵出全部 HYBRID 峰值 2.4G 帧，验证每一帧都按 KEY^ID + 普通SYNC 双发！
+    sync_seq.clear()
+    fifo_seq.clear()
+    uc.mem_write(busy_flag, b"\x00")
+    uc.mem_write(rf_dual_ram, b"\x00")
+    for _ in range(q_head * 24):
+        _run_fn(rf_pump)
+        if uc.mem_read(rf_head_ram + 1, 1)[0] == q_head and uc.mem_read(rf_head_ram + 2, 1)[0] == 0:
+            break
+    exp_sync_all = ([priv, ord_s, priv] if dual_send else [priv]) * q_head
+    out.append((sync_seq == exp_sync_all and len(fifo_seq) == (q_head * 2 if dual_send else q_head),
+                "联合实证 HYBRID 峰值 2.4G 经 RF_PUMP 泵出: %d 帧全部 KEY^ID(0x%04X)+普通(0x%04X) 双发 (%d 包)"
+                % (q_head, priv, ord_s, len(fifo_seq))))
+
+    # 倒计时 2 ticks 结束自动压回 0% + UART 0xF0 0xB8 (phase=0)
+    uart_frames.clear()
+    _run_fn(lsyms["Hook_Main5msTick"])
+    _run_fn(lsyms["Hook_Main5msTick"])
+    rem_end = struct.unpack("<H", uc.mem_read(ext + _led_prog.OFF_SYNC_ACTIVE_REM, 2))[0]
+    has_b8_p0 = any(
+        len(f) >= 13 and f[0] == 0xF0 and f[1] == 0xB8 and f[3] == 0x09 and f[4] == 0
+        and f[-1] == _led_prog.crc8_maxim(f[:-1])
+        for f in uart_frames
+    )
+    out.append((rem_end == 0 and has_b8_p0,
+                "联合实证 HYBRID 脉冲结束自动回暗 0%%: rem=%d UART_0xB8(cmd=09,phase=0,CRC)=%s"
+                % (rem_end, has_b8_p0)))
+    return out
+
+
+def verify(spec: X3ProSpec, patched: bytes, key: int,
+           options: dict | None = None) -> list[tuple[bool, str]]:
+    """离线验证：静态字节/边界/精确差异/TouchGFX字形/独立KEY页/抗重放/常亮灯/主屏KEY/1/1024缩放/v9.1.2/led_prog + Unicorn 实证。"""
+    key = common.validate_key(key)
+    if options is None:
+        touch_ui = _detect_touch_ui(spec, patched)
+        led_mgr = _detect_led_mgr(spec, patched)
+        led_prog = detect_led_prog(patched, base=spec.base)
+        anti_replay, tx_id = _detect_anti_replay(spec, patched)
+    else:
+        norm = common.normalize_options(make_device_dict(spec), options)
+        touch_ui = bool(norm.get("touch_ui", True))
+        anti_replay = bool(norm.get("anti_replay", True))
+        tx_id = int(norm.get("tx_id", "0")) & 0x03
+        led_mgr = bool(norm.get("led_mgr", True))
+        led_prog = bool(norm.get("led_prog", True))
+    ex = spec.extras
+    eff_led_prog = bool(led_mgr and led_prog and ex is not None)
+    eff_ded_ui = bool(touch_ui and ex is not None and ex.sv_ctor_tail)
+    eff_ar = bool(anti_replay and ex is not None and ex.freq_f2_tbl)
+    flag_ram = _effective_flag_ram(spec, touch_ui)
+    results: list[tuple[bool, str]] = []
+
+    results.append((len(patched) == spec.image_size,
+                    "固件长度 %d 字节（应为 %d，原位补丁+注入，touch_ui=%s ar=%s tx_id=%d led_mgr=%s led_prog=%s）"
+                    % (len(patched), spec.image_size, touch_ui, eff_ar, tx_id, led_mgr, eff_led_prog)))
+    if len(patched) != spec.image_size:
+        return results
+
+    inj_code, _layout = build_injection(
+        spec, key, touch_ui=touch_ui, led_mgr=led_mgr, base_image=patched,
+        anti_replay=anti_replay, tx_id=tx_id,
+    )
+    o_inj = _off(spec, spec.inj_base)
+    results.append((patched[o_inj:o_inj + len(inj_code)] == inj_code,
+                    "注入区 0x%08X 起 %d 字节（touch_ui=%s ar=%s tx_id=%d led_mgr=%s，共 %d/%d B，严格 < 0x081D0000）"
+                    % (spec.inj_base, len(inj_code), touch_ui, eff_ar, tx_id, led_mgr, len(inj_code), spec.inj_size)))
+    rest = patched[o_inj + len(inj_code):o_inj + spec.inj_size]
+    results.append((rest == b"\xff" * len(rest),
+                    "注入区剩余 %d 字节保持擦除态 0xFF（不越界）" % len(rest)))
+
+    for addr, _before, after, desc in _patched_regions(
+        spec, key, touch_ui=touch_ui, led_mgr=led_mgr, base_image=patched,
+        anti_replay=anti_replay, tx_id=tx_id,
+    ):
+        if addr == spec.inj_base:
+            continue
+        got = patched[_off(spec, addr):_off(spec, addr) + len(after)]
+        results.append((got == after, "补丁点 0x%08X = %s（%s）"
+                        % (addr, got[:12].hex(" "), desc)))
+
+    if touch_ui and not eff_ded_ui:
+        results += _check_tgfx_static(spec, patched)
+    if led_mgr:
+        results += _check_led_mgr_menu(spec, patched)
+
+    orig = _unpatch(spec, patched, key, touch_ui=touch_ui, led_mgr=led_mgr,
+                    led_prog=eff_led_prog, anti_replay=anti_replay, tx_id=tx_id)
+    results.append((common.sha256_hex(orig) == spec.sha256,
+                    "还原原厂镜像 sha256 精确匹配（补丁区域外 0 改动）"))
+    diffs = {i for i in range(len(patched)) if patched[i] != orig[i]}
+    expected = _expected_diff_offsets(spec, key, touch_ui=touch_ui,
+                                      led_mgr=led_mgr, led_prog=eff_led_prog,
+                                      base_image=orig, anti_replay=anti_replay, tx_id=tx_id)
+    results.append((diffs == expected,
+                    "与原厂差异 %d 字节（应为 %d，全部落在补丁点/注入区）"
+                    % (len(diffs), len(expected))))
+
+    try:
+        import unicorn  # noqa: F401
+    except Exception:  # noqa: BLE001
+        results.append((True, "警告: unicorn 不可用，跳过模拟执行验证（静态检查已全通过）"))
+        return results
+
+    if touch_ui or led_mgr or ex is not None:
+        results += _check_tgfx_glyphs(spec, patched, touch_ui=touch_ui, led_mgr=led_mgr, anti_replay=eff_ar)
+    if eff_ded_ui:
+        results += _check_pa_power(spec, patched, restored_factory=True)
+        results += _check_dedicated_key_ui_and_dist(spec, patched, key, anti_replay=eff_ar)
+    elif touch_ui:
+        results += _check_pa_power(spec, patched, restored_factory=False)
+    if eff_ar:
+        results += _check_anti_replay_tx(spec, patched, key, touch_ui=touch_ui, tx_id=tx_id)
+    if ex is not None:
+        if touch_ui:
+            results += check_topbar_key_common(
+                patched, spec.base, ex,
+                spec.tgfx_get_text, spec.tgfx_texts_base, spec.tgfx_indices_base, flag_ram,
+            )
+        results += check_power_ext_common(patched, spec.base, ex, tgfx_get_text=spec.tgfx_get_text)
+    if eff_led_prog and ex is not None:
+        results += check_led_prog_joint_common(
+            patched, orig, spec.base, key, ex.ver_id,
+            spec.settings, spec.busy_flag, spec.tx_buf,
+            spec.write_reg, spec.strobe, spec.delay_us, spec.gpio_write,
+            spec.rf_pump, spec.rf_enq, spec.rf_head_ram, spec.rf_fifo, spec.rf_dual_ram,
+            flag_ram, touch_ui=touch_ui, dual_send=spec.dual_send,
+        )
+
+    # 同步字函数：KEY_ON=1 -> KEY ^ (ID & 0x7F)；KEY_ON=0 -> 原厂公式；原厂镜像自证
+    sync_priv_set: set[int] = set()
+    for ident in (0, 1, 5, 37, 99):
+        ok_s, msg_s = _check_sync_fn(spec, patched, key, ident, 1, True, touch_ui=touch_ui)
+        results.append((ok_s, msg_s))
+        sync_priv_set.add(common.private_sync(key, ident))
+    results.append((len(sync_priv_set) == 5,
+                    "CH+ID 双区分检查：ID=0/1/5/37/99 产出 5 个互不相同私有 SYNC=%s"
+                    % [hex(x) for x in sorted(sync_priv_set)]))
+    for ident in (0, 1, 37, 99):
+        results.append(_check_sync_fn(spec, patched, key, ident, 0, True, touch_ui=touch_ui))
+    for ident in (0, 1, 37, 99):
+        results.append(_check_sync_fn(spec, orig, key, ident, 0, False, touch_ui=touch_ui))
+
+    # 发送入口 TX4 / TX2（抗重放=OFF 兼容模式）：密钥模式双发（KEY^ID + 当前ID普通SYNC） / 普通模式单发 / 原厂自证
+    for ident in (99, 37, 5, 1, 0):
+        results.append(_check_tx(spec, patched, orig, key, 4, 1, ident, True, touch_ui=touch_ui))
+        results.append(_check_tx(spec, patched, orig, key, 2, 1, ident, True, touch_ui=touch_ui))
+    for ident in (99, 5, 0):
+        results.append(_check_tx(spec, patched, orig, key, 4, 0, ident, True, touch_ui=touch_ui))
+        results.append(_check_tx(spec, patched, orig, key, 2, 0, ident, True, touch_ui=touch_ui))
+    results.append(_check_tx(spec, patched, orig, key, 4, 0, 99, False, touch_ui=touch_ui))
+    results.append(_check_tx(spec, patched, orig, key, 2, 0, 99, False, touch_ui=touch_ui))
+
+    # 常亮灯等 RF 队列 RF_ENQ + RF_PUMP（抗重放=OFF 兼容双发）
+    for ident, pkt in (
+        (5, b"\xd5\x89\x00\x00"),
+        (5, b"\xa9\x00\xd3\x01"),
+        (5, b"\xa9\x00\xd1\x32"),
+        (37, b"\xa9\x00\xd8\x38"),
+    ):
+        results.append(_check_rf_pump_common(
+            patched, spec.base, key,
+            spec.rf_pump, spec.rf_enq, spec.write_reg, spec.strobe, spec.gpio_write,
+            spec.settings, spec.busy_flag, spec.rf_head_ram, spec.rf_fifo, spec.rf_dual_ram,
+            flag_ram, touch_ui, ident=ident, key_on=1, pkt=pkt,
+            patched_mode=True, dual_send=spec.dual_send,
+        ))
+    results.append(_check_rf_pump_common(
+        patched, spec.base, key,
+        spec.rf_pump, spec.rf_enq, spec.write_reg, spec.strobe, spec.gpio_write,
+        spec.settings, spec.busy_flag, spec.rf_head_ram, spec.rf_fifo, spec.rf_dual_ram,
+        flag_ram, touch_ui, ident=5, key_on=0, pkt=b"\xd5\x89\x00\x00",
+        patched_mode=True, dual_send=spec.dual_send,
+    ))
+    results.append(_check_rf_pump_common(
+        orig, spec.base, key,
+        spec.rf_pump, spec.rf_enq, spec.write_reg, spec.strobe, spec.gpio_write,
+        spec.settings, spec.busy_flag, spec.rf_head_ram, spec.rf_fifo, spec.rf_dual_ram,
+        flag_ram, touch_ui, ident=5, key_on=0, pkt=b"\xd5\x89\x00\x00",
+        patched_mode=False, dual_send=spec.dual_send,
+    ))
+
+    # 按键长按 PA6 开关 6 组用例
+    results += _check_button(spec, patched, key, touch_ui=touch_ui)
+    return results

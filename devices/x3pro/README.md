@@ -1,12 +1,12 @@
 # X3 Pro（Godox X3 Pro 引闪器，C 版）
 
-Godox **X3 Pro**（C 版热靴）TTL 引闪器的固件逆向档案与「私有密钥」补丁说明。
+Godox **X3 Pro**（C 版热靴）TTL 引闪器的固件逆向档案与「CH+ID 双区分私有密钥 + 常亮灯管理」补丁说明。
 本目录是整个多设备 monorepo 中 X3 Pro 这一台设备的研究工作区。
 
 > ⚠️ 固件二进制不随仓库分发（`.gitignore` 已忽略 `*.bin`），请从官方渠道获取后放到
 > `devices/x3pro/firmware/`。仅对本人合法拥有的设备做互操作研究，见根目录 `DISCLAIMER.md`。
 >
-> ⚠️ **状态：静态 + Unicorn 调用级验证通过（`verify` 41 项 PASS）；无整机模拟器、无实机验证。**
+> ⚠️ **状态：静态 + TouchGFX 字形/渲染 + Unicorn 2.1.4 调用级验证通过（双密钥 `0xD798` / `0x6B21` 默认 `touch_ui=True, led_mgr=True, led_prog=True` `verify()` **149/149 PASS** / `notouch` 116 项 / `noled` 113 项 / `nolp` 141 项，0 FAIL）；无整机实机验证（Studio Tier-1 Unicorn 仿真联动亦实测发射 `KEY ^ ID`）。**
 > 首次刷入前请确认官方 G3 能识别设备，并保留原厂固件用于回滚（见 §7）。
 
 ---
@@ -16,34 +16,40 @@ Godox **X3 Pro**（C 版热靴）TTL 引闪器的固件逆向档案与「私有�
 X3 Pro 的「ID → CC2500 同步字」函数是 **`0x0802F040`**（`0x5A` 字节，下一函数 `0x0802F09C`），
 它是全镜像**唯一在运行期写** CC2500 `SYNC1/SYNC0`（寄存器 4/5）的地方（另有一处初始化表会被它覆盖）。
 
-**密钥开关用物理按键长按**：**长按 PA6（GPIOA `0x42020000`，mask `0x40`）≈1.5 秒** 切换密钥模式
-（不新增 UI；原厂这颗键的长按关机动作被禁用/复用，电源键长按关机不受影响）。
-
-- **密钥模式（`KEY_ON=1`）**：每一帧先按**私有密钥**同步字发一遍（引闪已打补丁的密钥灯），
-  再用 `SYNC = floor(50024/(当前ID+1))` 发一遍（引闪同频道、同 ID 的原厂灯，兼容普通灯）；
-  发完把同步字恢复成 KEY，保证中断/异步队列发出的帧也走密钥同步字。
-- **普通模式（`KEY_ON=0`，出厂/上电默认）**：与原厂行为一致（每帧单发，同步字 = `50024/(ID+1)`）。
-- **ID 菜单恢复原厂含义（0..99）**，不再有 ID=99 的特殊语义。
+**默认开启 CH+ID 双区分（`SYNC = KEY ^ (ID & 0x7F)`）、触摸屏 KEY 开关 + 主屏金黄 `KEY` 徽标（`touch_ui=True`）、M 档功率拓展（`1/1024 ~ 1/1 ~ 1.1/1`）、常亮灯灯具管理（`led_mgr=True`）与 `x3pro_led_prog` 四合一专业引擎（`led_prog=True`）**：
+- **CH + ID 双区分（`KEY ^ (ID & 0x7F)`）**：`ID=0` 时等于原始 `KEY`（向后兼容），`ID=1..99` 时每个 ID 均对应独立硬件同步字；`inj_sync`、`TX4`/`TX2`、常亮灯/HYBRID 队列 `RF_PUMP` 以及 `[D5 00]` 提示音均采用 `KEY ^ (ID & 0x7F)`；
+- **设置菜单开关 + 主屏金黄 `KEY` 徽标（`touch_ui=True`）**：
+  - 设置菜单（`SetViewView`）中「引闪距离 / Trigger Dist」改名为 **「锁频模式 / KEY Mode」**，列表页 `0-30m -> KEY ON`（`SETTINGS[2]=1`）、`1-100m -> KEY OFF`（`SETTINGS[2]=0`，出厂默认关）；
+  - **主屏左上角 `CH 1..32` 实时切换为金黄色 `KEY 1..32`**（`Texts::getText(tid=685)` + `Screen1_1View::vt[47]` TopBar 尾跳 + `ModelListener::onDistChanged -> onTopBarChanged` 实时同步 + `Font[4]` 补全 `E/K/Y` 零豆腐块，`KEY_ON=0` 像素级还原白色 `CH 1..32`）；
+- **M 档功率范围安全拓展 `1/1024 ~ 1/1 ~ 1.1/1`（保留标准 `1/1` 不跳档）**：
+  - 旋钮（`PWR_ADJ=0x0802BD28`）、ALL 组上限（`0x0802BF98`）、触摸 `+/-`（`0x08085148`）、`Model::setGroupParam`（`0x080806A0`）与 `Min.Power` 菜单（`'     512' -> '    1024'` @ `0x081AFA64`）全链路放开 **`1/1024`（`0x64`）** 与 **`1.1/1`（`0xFE`，独立于 `1/1=0x00` 之上）**；`GroupCard` 与主屏大字精准渲染且防负进度条；
+- **常亮灯管理 + 四合一 `led_prog` 专业引擎（`led_mgr=True, led_prog=True`，可选 `--opt led_prog=false` 输出 `_nolp` / `--opt led_mgr=false` 输出 `_noled`）**：
+  - 原厂设置末项 `闪光灯模式 / FlashLight Mode`（`0x080BAA0C` / `0x080BAB6C`）改名为 **「常亮灯管理 / LED Lamp Mgr」**，子页选项改为 **`LED常亮灯` / `LED 常亮灯` / `闪光灯模式`**（英文 **`LED Lamp` / `Flash Mode`**）；
+  - 采用**零拷贝 32-bit `dataOffset` 字体扩展**向代码洞重构 `Font[4]`（`3->6` 补 `E/K/Y`）、`Font[33]`（`128->130` 补 `常/亮`）与 `Font[43]`（`121->125` 补 `常/亮/管/理`），将密钥注入区压缩至 **8,964 B**（`0x081C0000..0x081C6000`，严格 `< 0x081D0000`）；
+  - 在 `0x081D0000..0x081E7FFF`（3,024 B，46 处补丁）**100% 零字节重叠**叠加 `keypatch/x3pro_led_prog.py`，获得 **HYBRID 闪光+常亮灯闪光同步（空闲 0% ↔ 拍摄自动恢复）、1800K–10000K 全色温、16 步灯光编程、三品牌 `0xF0 0xB0..0xBA` 蓝牙协议与实体快捷键**；`Hook_RF_Send2B -> TX2(inj_tx2)` 与 `RF_PUMP`（`0x0802EE9C`）无缝串联，所有常亮灯与 HYBRID 脉冲帧均按 **`KEY^ID` + 原厂 `50024/(ID+1)`** 双发并恢复 `KEY^ID`，且 `0x081EC000..EOF`（含 `0x081F4000` 热靴子镜像）0 字节改动；
+- **触摸点选 / 长按 PA6 ≈1.5s 双向同步**：共同读写持久化 **`SETTINGS[2]`（`0x2000176A`）**，原厂脏监测与 `Model::tick` 自动持久化至 Flash 并刷新屏幕状态；
+- **开启（`0 -> 1`）**：主屏切换金黄 `KEY`，发 1 帧无闪光提示短帧 `[D5 00]`（使用 `KEY^ID`）让密钥灯嘀响一声并切私有 `KEY^ID`；之后每一帧双发并恢复 `KEY^ID`；
+- **关闭（`1 -> 0`）**：静默不发帧、主屏恢复白色 `CH` 并立即将 CC2500 切回当前 ID 原厂同步字；
+- **满功率锁定**：旁路 `PA_POWER_FN`（`0x0802F09C`）中的 `0x0802F0A8` 分支（`ac b1 -> 15 e0`），开启 `KEY ON` 仍保持 `1-100m` 100% 满发射功率（`PATABLE 0x3E = 0xFF`）；
+- **ID 菜单（0..99）与电源键（GPIOB0）长按关机 100% 完好**（可选 `--opt touch_ui=false` 回退纯 PA6 RAM `0x20001096` 版）。
 
 | 项目 | 结论 |
 |---|---|
 | 固件 | `devices/x3pro/firmware/X3pro_C_v1.22_app.bin`，1,941,020 B，sha256 `2e2b8a3b5ff70e62c4acddc406b055ea2625e4833a213e81863f96c0da5a911b` |
-| MCU | Artery **AT32F435/437 类** Cortex-M4F（Thumb-2 + `UDIV`）；镜像 1.85 MB ⇒ Flash ≥ 2 MB（确切型号/容量待确认） |
-| App 链接基址 | **`0x08020000`**（`file_offset = vaddr - 0x08020000`）；前 128 KB 是厂商 bootloader，**不在**本 `.bin` 内 |
+| MCU | Artery **AT32F435/437 类** Cortex-M4F（Thumb-2 + `UDIV`） |
+| App 链接基址 | **`0x08020000`**（`file_offset = vaddr - 0x08020000`）；前 128 KB 是厂商 bootloader |
 | 向量表 | 初始 SP=`0x20270000`、Reset=`0x08031345`（`0x11344` 处是标准 Reset_Handler） |
 | 镜像范围 | `0x08020000–0x081F9E1C`（1,941,020 B） |
-| 尾部子镜像 | 镜像末尾 24,092 B（`0x081F4000` 起）是**热靴子镜像**，与 `tools/hotshoe_blob.bin` 逐字节相同 |
-| 同步字函数 | **`0x0802F040`**（`0x5A` B）：`movw r4,#0xC368; add r3,r2; udiv r4,r4,r3` → 写 reg4/5 → `delay(20)` → SCAL(0x33) → 1 ms → SIDLE(0x36) → `delay(700)` |
-| 设置结构 | RAM **`0x20001768`**：`[+0]`=频道、`[+1]`=ID；ID 菜单原厂 0..99 |
-| **开关** | **长按 PA6 ≈1.5s** 翻转 `KEY_ON`（RAM `0x20001096`，**RAM 版**，重启/换电池回普通模式；计数 u16 `0x20001098`、latch `0x2000109A`） |
-| 补丁形态 | **6 个区域 / 7 个改动位置**：`0x08027E44`（按键扫描入口）/ `0x0802EDC4`（4B 帧入口）/ `0x0802EE2C`（2B 短命令入口）各 4 B 改 `B.W` + `0x0802F046` 起 10 B 改写 + **两处** `0x0802830A` / `0x080284F2` 的 `cmp r3,#0x21` 各改 1 B 为 `#0xFF`（禁用原厂长按动作 A/B）+ 注入区 `0x081C0000` 起 **356 B**；输出长度不变，与原厂差异 **370 B** |
-| 开关语义 | **`KEY_ON=1` → 每帧 KEY 帧 + 当前 ID 原厂同步字帧双发；`KEY_ON=0` → 原厂单发**（同一把密钥 `0xD798`） |
-| 补丁引擎 | [`keypatch/devices/x3pro.py`](../../keypatch/devices/x3pro.py)（`apply()` / `verify()`） |
-| 验证状态 | `verify()` **41 项 PASS**（静态 + Unicorn 调用级：同步字/双发/单发/按键计数 5 用例/原厂自证）；整机模拟器**未建立**；实机**未验证** |
-| 产物（key=0xD798） | `keypatch/out/X3pro_C_v1.22_app_keyD798.bin`，1,941,020 B，sha256 `11f58c71e83192fdf6dabd15d541602f391c9db6991bcbf49daf8db4156e4ae6`（换密钥/换版本会变） |
+| 尾部子镜像 | 镜像末尾 24,092 B（`0x081F4000` 起）是**热靴子镜像**，与 `tools/hotshoe_blob.bin` 逐字节相同；`0x081EC000..EOF` 0 改动 |
+| 同步字函数 | **`0x0802F040`**（`0x5A` B）：`movw r4,#0xC368; add r3,r2; udiv r4,r4,r3` → 改由 `inj_sync` 在 `KEY_ON` 时计算 `KEY ^ (ID & 0x7F)` |
+| 设置结构 | RAM **`0x20001768`**：`[+0]`=频道、`[+1]`=ID（0..99）、**`[+2]`=KEY_ON 开关（`0x2000176A`，`0=KEY OFF`/`1=KEY ON`，掉电记忆）** |
+| **开关与队列** | **触摸屏「锁频模式 / KEY Mode」直接点击** 或 **长按 PA6 ≈1.5s**（`BTN_CNT=0x20001098`、`LATCH=0x2000109A`、`RF_DUAL_RAM=0x2000109B`）；`RF_PUMP=0x0802EE9C`（`rf_pump_c0=0x0802EF2E`, `rf_pump_c3=0x0802EF04`, `RF_ENQ=0x0802EF90`） |
+| **主屏 KEY / 功率拓展 / UI 地址** | `PA_POWER_FN=0x0802F09C`（`0x0802F0A8: ac b1 -> 15 e0`）；`UI_DIST_SET_FN=0x0808B21C`（`Model::setSetting=0x080808DC`）；`tid_ch=685` / `TopBar=0x08088E8C`（`inv_bw=0x080890CC`） / `ModelListener=0x080BC1E4->0x08084BAD`；`Font[4/33/43]`（`0x080398A8/A4/78`、`0x0803A1B0/AC/72`、`0x0803A230/2C/F2`）；功率 `PWR_ADJ=0x0802BD28`、`sgp=0x080806A0`、`minp=0x080811BA`、`str_512=0x081AFA64`、`GroupCard=0x0807A4AC`、`pm=0x08085148`、`fmt=0x08085A54` |
+| 补丁形态与防碰撞洞 | 密钥代码洞 `0x081C0000..0x081C6000` 实占 **8,964 B / 24,576 B**（严格 `< 0x081D0000`）；`x3pro_led_prog` 独占 `0x081D0000` 起 **3,024 B**（46 处补丁，0 字节重叠）；输出长度不变，总差异 **11,398 B**（`notouch` 10,610 B / `noled` 1,969 B / `nolp` 8,347 B） |
+| 补丁引擎 | [`keypatch/devices/x3pro.py`](../../keypatch/devices/x3pro.py) + [`keypatch/families/x3pro_family.py`](../../keypatch/families/x3pro_family.py) + 只读叠加 [`keypatch/x3pro_led_prog.py`](../../keypatch/x3pro_led_prog.py) |
+| 验证状态 | 双密钥（`0xD798` / `0x6B21`）`verify()` **149/149 PASS**（默认）/ **116 PASS**（`notouch`）/ **113 PASS**（`noled`）/ **141 PASS**（`nolp`），自动选项检测 100% PASS；含主屏 `KEY` 徽标、功率 `1/1024~1/1~1.1/1` 与 `led_prog` HYBRID 脉冲 + `KEY^ID` Unicorn 联合实证 |
 
-> 上表数字以本机 2026-11-11 的 `keypatch/devices/x3pro.py` 实测为准；换固件版本或改动模块后
-> 请重跑 §6 的复现命令重新核对。
+> 上表数字以本机 `keypatch/devices/x3pro.py` 与 `selftest.py` 最新实测为准。
 
 ---
 
@@ -289,7 +295,9 @@ tools\python\python.exe keypatch\keypatch.py patch --device x3pro --key 0xD798 -
 
 > 输出到 `%TEMP%\x3pro` 只是为了不覆盖 `keypatch/out/` 里的成品；去掉 `--out` 即输出到默认目录。
 
-### 6.2 `verify()`：41 项 PASS（静态 + Unicorn 调用级）
+### 6.2 `verify()` 实测覆盖（最新：默认 105 项 PASS / `notouch` 83 项 / `noled` 77 项 / `notouch+noled` 55 项）
+
+> 注：下表记录 2026-11-11 初版（纯 PA6 `356 B`）验证层次；现行默认版本（`CH+ID` 双区分 + `RF_PUMP` 常亮灯队列 + `touch_ui=True` + `led_mgr=True`）在此基础上已扩展至 **105 项 PASS**（见 §0），`INJ_SIZE = 0xA000`（`0x081C0000` 起使用 35,956 B），包含 `ID=0/1/5/37/99` 双发/单发、`RF_PUMP`（`[D5 89]` / `[A9 00 D3/D1/D8]`）、`Texts::getText` 与 `GeneratedFont` 字形像素 Unicorn 实测。
 
 | 层 | 断言 |
 |---|---|

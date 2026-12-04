@@ -538,9 +538,9 @@ button { font-family: inherit; }
 /* ============================== CD ============================== */
 .lcd-bar {
   display: grid;
-  grid-template-columns: 344px minmax(300px, 1fr) minmax(300px, 1fr) 250px;
+  grid-template-columns: 368px minmax(300px, 1fr) minmax(300px, 1fr) 244px;
   gap: 8px;
-  height: 290px;
+  height: 306px;
   min-height: 0;
 }
 .lcd-panel { min-height: 0; }
@@ -577,7 +577,232 @@ button { font-family: inherit; }
 .lcd-icon { font-size: 34px; color: #2b4258; margin-bottom: 6px; }
 .lcd-hint { font-size: 9.5px; color: #44586d; margin-top: 6px; }
 .lcd-panel .panel-head .mini { margin-left: 4px; flex: 0 0 auto; }
-.lcd-panel .panel-head #btnScreenSave { margin-left: auto; }
+.lcd-panel .panel-head #btnScreenSave { margin-left: 4px; }
+.lcd-panel .panel-head #btnOledView { margin-left: auto; }
+
+/* ---------- AD100 Pro 真实机身横向 128x64 OLED 硬件外壳 & HUD ---------- */
+.oled-bezel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  max-width: 100%;
+  max-height: 100%;
+  transition: background 0.16s ease, border-color 0.16s ease, padding 0.16s ease, box-shadow 0.16s ease;
+}
+.oled-bezel-head {
+  display: none;
+  width: 100%;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-bottom: 5px;
+  padding: 0 2px;
+  user-select: none;
+}
+.oled-brand {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  letter-spacing: 0.9px;
+  color: #8ea4ba;
+}
+.oled-brand b { color: #e2edf8; font-weight: 700; }
+.oled-tag {
+  font-family: var(--mono);
+  font-size: 8.5px;
+  letter-spacing: 0.7px;
+  color: #4db8e8;
+}
+.oled-glass {
+  position: relative;
+  display: grid;
+  place-items: center;
+}
+.oled-strobe {
+  position: absolute;
+  inset: 0;
+  border-radius: 5px;
+  background: radial-gradient(circle at 50% 45%, rgba(255, 255, 255, 0.9), rgba(80, 220, 255, 0.35) 60%, transparent 82%);
+  opacity: 0;
+  pointer-events: none;
+}
+.oled-strobe.flash {
+  animation: oledstrobe 0.28s ease-out;
+}
+@keyframes oledstrobe {
+  0% { opacity: 0.92; }
+  35% { opacity: 0.4; }
+  100% { opacity: 0; }
+}
+
+/* 启用真实机身横向 OLED 外壳状态 */
+.lcd-wrap.oled-housing {
+  background:
+    radial-gradient(280px 140px at 50% 48%, rgba(56, 208, 255, 0.08), transparent 72%),
+    #05080d;
+  padding: 8px 10px;
+}
+.lcd-wrap.oled-housing .oled-bezel {
+  width: 100%;
+  max-width: 332px;
+  padding: 8px 10px 10px;
+  border-radius: 14px;
+  border: 1px solid #2b3847;
+  background: linear-gradient(180deg, #1b212a 0%, #10151c 56%, #0b0e14 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.09),
+    inset 0 -3px 8px rgba(0, 0, 0, 0.72),
+    0 8px 22px rgba(0, 0, 0, 0.65);
+}
+.lcd-wrap.oled-housing .oled-bezel-head {
+  display: flex;
+}
+.lcd-wrap.oled-housing .oled-glass {
+  width: 100%;
+  padding: 7px 8px;
+  border-radius: 7px;
+  background: #020408;
+  border: 1.5px solid #222d3a;
+  box-shadow:
+    inset 0 2px 12px rgba(0, 0, 0, 0.96),
+    0 0 16px rgba(105, 215, 255, 0.08);
+  overflow: hidden;
+}
+.lcd-wrap.oled-housing .oled-glass::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(155deg, rgba(255, 255, 255, 0.065) 0%, rgba(255, 255, 255, 0.01) 34%, transparent 52%),
+    repeating-linear-gradient(0deg, rgba(0, 0, 0, 0.14) 0 1px, transparent 1px 3px);
+  pointer-events: none;
+  border-radius: 6px;
+}
+.lcd-wrap.oled-housing #lcdCanvas {
+  border: none;
+  border-radius: 2px;
+  background: #020408;
+  box-shadow: none;
+  filter: drop-shadow(0 0 4px rgba(130, 224, 255, 0.42)) contrast(1.06);
+}
+
+/* OLED 底部 HUD 视图切换 + KEY / 1/512 状态条 */
+.oled-hud {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+  flex-wrap: wrap;
+  padding: 5px 8px 6px;
+  border-top: 1px solid var(--border);
+  background: #0b111a;
+  flex: 0 0 auto;
+}
+.oled-hud-modes, .oled-hud-badges {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.hud-pill, .hud-badge {
+  appearance: none;
+  border: 1px solid #243549;
+  background: #101925;
+  color: #90a6bc;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.12s, color 0.12s, background 0.12s;
+}
+.hud-pill:hover, .hud-badge:hover {
+  border-color: var(--accent-dim);
+  color: #e6f6ff;
+}
+.hud-pill.active {
+  color: #dff7ff;
+  border-color: var(--accent);
+  background: rgba(56, 208, 255, 0.16);
+}
+.hud-badge.key-on {
+  color: #ffe07d;
+  border-color: rgba(245, 184, 61, 0.55);
+  background: rgba(245, 184, 61, 0.12);
+}
+.hud-badge.key-off {
+  color: #7c90a4;
+  border-color: #253445;
+  background: #0d141e;
+}
+.hud-badge.pwr-512 {
+  color: #79f0b0;
+  border-color: rgba(82, 224, 138, 0.5);
+  background: rgba(82, 224, 138, 0.11);
+}
+
+/* ---------- 实体 6 键与正交拨轮质感升级 ---------- */
+.key-btn {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 2px 5px rgba(0, 0, 0, 0.42);
+}
+.key-btn:active {
+  transform: translateY(1px);
+}
+.ad100-dial-row {
+  display: grid;
+  grid-template-columns: 62px minmax(0, 1fr) 62px 58px;
+  gap: 5px;
+  align-items: center;
+}
+.dial-btn {
+  appearance: none;
+  border: 1px solid var(--border-hi);
+  background: linear-gradient(180deg, #172436, #0e1724);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 10px;
+  padding: 5px 4px;
+  border-radius: 6px;
+  cursor: pointer;
+  user-select: none;
+  transition: border-color 0.12s, color 0.12s, background 0.12s;
+}
+.dial-btn:hover { border-color: var(--accent); color: #eef9ff; }
+.dial-btn:active { transform: translateY(1px); background: #143248; }
+.dial-btn.dial-flash {
+  border-color: rgba(82, 224, 138, 0.5);
+  color: #8ef2b7;
+  background: linear-gradient(180deg, #112b20, #0c1f17);
+}
+.dial-btn.dial-flash:hover {
+  border-color: var(--green);
+  box-shadow: 0 0 10px rgba(82, 224, 138, 0.25);
+}
+.dial-wheel {
+  height: 24px;
+  border-radius: 12px;
+  border: 1px solid #2b3e54;
+  background:
+    repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.07) 0 2px, transparent 2px 6px),
+    linear-gradient(180deg, #182331 0%, #0b1119 55%, #141f2c 100%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: ns-resize;
+  outline: none;
+  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.65);
+}
+.dial-wheel:hover, .dial-wheel:focus {
+  border-color: var(--accent);
+}
+.dial-wheel span {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  color: #9bc3df;
+  background: rgba(8, 13, 20, 0.82);
+  padding: 0 7px;
+  border-radius: 8px;
+  pointer-events: none;
+}
 .lcd-save-result {
   padding: 2px 10px 4px;
   font-family: var(--mono);
@@ -790,7 +1015,7 @@ kbd {
 /* ==============================  ============================== */
 @media (max-width: 1560px) {
   .layout { grid-template-columns: 275px minmax(0, 1fr) 320px; }
-  .lcd-bar { grid-template-columns: 320px minmax(270px, 1fr) minmax(270px, 1fr) 225px; }
+  .lcd-bar { grid-template-columns: 344px minmax(270px, 1fr) minmax(270px, 1fr) 215px; }
   .stats { gap: 10px; }
   .brand { min-width: 210px; }
 }

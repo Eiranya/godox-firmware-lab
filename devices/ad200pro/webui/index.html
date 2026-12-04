@@ -174,8 +174,238 @@
     </section>
   </section>
 
-  <!-- ============ 右栏：虚拟整机 ============ -->
+  <!-- ============ 右栏：AD200 Pro 机背 VA 段码屏 + 虚拟整机 ============ -->
   <aside class="column col-right">
+    <section class="panel panel-lcd" id="panelLcd">
+      <header class="panel-head">
+        <h2>机背 VA 段码屏</h2>
+        <div class="head-tools">
+          <button id="btnLcdSource" type="button" class="btn small" title="切换显示数据源：实时读取 RAM 0x20000408 段码位图 / 本地交互预览">交互预览</button>
+          <button id="btnLcdBacklight" type="button" class="btn small ghost" title="切换 VA 液晶背光色：冷白 / 琥珀">☀ 冷白</button>
+        </div>
+      </header>
+      <div class="panel-body lcd-panel-body">
+        <div id="ad200Shell" class="ad200-shell bl-white">
+          <div class="ad200-bezel-top">
+            <span class="ad200-model">AD200<span>Pro</span></span>
+            <span class="ad200-wireless-tag">2.4G WIRELESS X</span>
+          </div>
+          <div id="ad200Glass" class="ad200-glass">
+            <svg id="ad200LcdSvg" class="ad200-svg" viewBox="0 0 340 168" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="AD200 Pro VA 段码液晶屏">
+              <rect class="lcd-bg" x="0" y="0" width="340" height="168" rx="5"></rect>
+
+              <!-- 顶部状态条 -->
+              <g id="segRf" class="seg">
+                <line x1="16" y1="13" x2="16" y2="27" stroke-width="1.6" stroke-linecap="round"></line>
+                <circle cx="16" cy="12" r="1.4"></circle>
+                <path d="M12.2 15.2 A5.2 5.2 0 0 0 12.2 21.8" fill="none" stroke-width="1.3" stroke-linecap="round"></path>
+                <path d="M9.4 13.0 A8.6 8.6 0 0 0 9.4 24.0" fill="none" stroke-width="1.3" stroke-linecap="round"></path>
+                <path d="M19.8 15.2 A5.2 5.2 0 0 1 19.8 21.8" fill="none" stroke-width="1.3" stroke-linecap="round"></path>
+                <path d="M22.6 13.0 A8.6 8.6 0 0 1 22.6 24.0" fill="none" stroke-width="1.3" stroke-linecap="round"></path>
+              </g>
+              <g id="segSlave" class="seg">
+                <rect x="27" y="16" width="16" height="11" rx="2" fill="none" stroke-width="1.1"></rect>
+                <text x="35" y="24.2" text-anchor="middle" font-size="7.5" font-weight="700">RX</text>
+              </g>
+
+              <g id="segChLabel" class="seg">
+                <text x="48" y="15.5" font-size="7.5" font-weight="700" letter-spacing="0.4">CH</text>
+              </g>
+              <g id="digCh0" class="seg-digit"></g>
+              <g id="digCh1" class="seg-digit"></g>
+
+              <g id="segGrLabel" class="seg">
+                <text x="86" y="15.5" font-size="7.5" font-weight="700" letter-spacing="0.4">GR</text>
+              </g>
+              <g id="segGrBox" class="seg">
+                <rect x="85" y="17.5" width="21" height="16.5" rx="2.5" fill="none" stroke-width="1.25"></rect>
+                <text id="segGrChar" x="95.5" y="29.5" text-anchor="middle" font-size="12" font-weight="700">A</text>
+              </g>
+
+              <g id="segS1" class="seg">
+                <rect x="112" y="16" width="18" height="13" rx="2" fill="none" stroke-width="1.1"></rect>
+                <text x="121" y="25.2" text-anchor="middle" font-size="8.2" font-weight="700">S1</text>
+              </g>
+              <g id="segS2" class="seg">
+                <rect x="133" y="16" width="18" height="13" rx="2" fill="none" stroke-width="1.1"></rect>
+                <text x="142" y="25.2" text-anchor="middle" font-size="8.2" font-weight="700">S2</text>
+              </g>
+
+              <g id="segHss" class="seg">
+                <rect x="156" y="14" width="26" height="16" rx="2.5" fill="none" stroke-width="1.2"></rect>
+                <path d="M164 16.5 L160.5 22.5 L164.2 22.5 L161.8 27.5 L168.2 20.8 L164.6 20.8 Z"></path>
+                <text x="174.5" y="25.4" text-anchor="middle" font-size="9.5" font-weight="800">H</text>
+              </g>
+
+              <g id="segBeep" class="seg">
+                <path d="M188 20 L191.5 20 L195.5 16.5 L195.5 27.5 L191.5 24 L188 24 Z"></path>
+                <path d="M198 19.2 A4.2 4.2 0 0 1 198 24.8" fill="none" stroke-width="1.3" stroke-linecap="round"></path>
+                <path d="M200.6 17.0 A7.2 7.2 0 0 1 200.6 27.0" fill="none" stroke-width="1.3" stroke-linecap="round"></path>
+              </g>
+
+              <!-- COLOR / KEY 锁灯段（RAM 0x20000416 bit6 / bitpos=0x1C） -->
+              <g id="segColorKey" class="seg seg-key">
+                <rect x="208" y="12.5" width="75" height="19" rx="3" fill="none" stroke-width="1.3"></rect>
+                <!-- 锁图标 -->
+                <path d="M214.5 20.5 V18.5 A2.8 2.8 0 0 1 220.1 18.5 V20.5" fill="none" stroke-width="1.3"></path>
+                <rect x="213.2" y="20.5" width="8.2" height="6.8" rx="1.2"></rect>
+                <text x="225" y="21.2" font-size="7.2" font-weight="800" letter-spacing="0.4">COLOR</text>
+                <text x="225" y="28.8" font-size="7" font-weight="800" letter-spacing="0.6">KEY LOCK</text>
+              </g>
+
+              <!-- 4 格电池 -->
+              <g id="segBatFrame" class="seg">
+                <rect x="290" y="14" width="36" height="16" rx="2.2" fill="none" stroke-width="1.4"></rect>
+                <rect x="326.5" y="18.5" width="3.5" height="7" rx="1"></rect>
+              </g>
+              <rect id="segBat1" class="seg" x="293" y="17" width="6" height="10" rx="1"></rect>
+              <rect id="segBat2" class="seg" x="301" y="17" width="6" height="10" rx="1"></rect>
+              <rect id="segBat3" class="seg" x="309" y="17" width="6" height="10" rx="1"></rect>
+              <rect id="segBat4" class="seg" x="317" y="17" width="6" height="10" rx="1"></rect>
+
+              <!-- 上分隔线 -->
+              <line class="lcd-divider" x1="10" y1="38" x2="330" y2="38" stroke-width="0.9"></line>
+
+              <!-- 左侧模式区 -->
+              <g id="segModeM" class="seg">
+                <rect x="12" y="45" width="44" height="18" rx="3" fill="none" stroke-width="1.4"></rect>
+                <text x="34" y="58.2" text-anchor="middle" font-size="12.5" font-weight="800">M</text>
+              </g>
+              <g id="segModeTtl" class="seg">
+                <rect x="12" y="67" width="44" height="18" rx="3" fill="none" stroke-width="1.4"></rect>
+                <text x="34" y="80" text-anchor="middle" font-size="11.5" font-weight="800" letter-spacing="0.5">TTL</text>
+              </g>
+              <g id="segModeMulti" class="seg">
+                <rect x="12" y="89" width="44" height="18" rx="3" fill="none" stroke-width="1.4"></rect>
+                <text x="34" y="101.5" text-anchor="middle" font-size="9.5" font-weight="800" letter-spacing="0.4">MULTI</text>
+              </g>
+              <g id="segCfn" class="seg">
+                <text x="14" y="122" font-size="11" font-weight="800" letter-spacing="0.6">C.Fn</text>
+              </g>
+
+              <!-- 功率/主数值区：1/ + 3 位大 7 段码 + 小数步进 -->
+              <g id="segFrac1" class="seg">
+                <polygon points="84,52 90,52 84,114 78,114"></polygon>
+                <polygon points="78,56 84,52 83,59 77,62"></polygon>
+              </g>
+              <g id="segFracSlash" class="seg">
+                <polygon points="107,50 113,50 96,116 90,116"></polygon>
+              </g>
+              <g id="segTtlPlus" class="seg">
+                <rect x="86" y="79" width="18" height="4.5" rx="1"></rect>
+                <rect x="92.8" y="72.2" width="4.5" height="18" rx="1"></rect>
+              </g>
+              <g id="segTtlMinus" class="seg">
+                <rect x="86" y="79" width="18" height="4.5" rx="1"></rect>
+              </g>
+
+              <!-- 3 位主大号 7 段码（支持 1 ~ 512 / On / OFF） -->
+              <g id="digMain0" class="seg-digit"></g>
+              <g id="digMain1" class="seg-digit"></g>
+              <g id="digMain2" class="seg-digit"></g>
+
+              <!-- 小数点 + 小号小数步进位（.0 ~ .9） + 单位标 -->
+              <rect id="segDot" class="seg" x="275" y="107" width="6.5" height="6.5" rx="1.2"></rect>
+              <g id="digDec" class="seg-digit"></g>
+              <g id="segEv" class="seg">
+                <text x="292" y="64" font-size="10.5" font-weight="800" letter-spacing="0.5">EV</text>
+              </g>
+              <g id="segPlusStep" class="seg">
+                <text x="285" y="64" font-size="9.5" font-weight="800">+0.1</text>
+              </g>
+              <g id="segUnit512" class="seg">
+                <rect x="276" y="45" width="52" height="14" rx="2.5" fill="none" stroke-width="1.15"></rect>
+                <text x="302" y="55.2" text-anchor="middle" font-size="8.2" font-weight="800" letter-spacing="0.3">1/512 MAX</text>
+              </g>
+
+              <!-- 下分隔线 -->
+              <line class="lcd-divider" x1="10" y1="130" x2="330" y2="130" stroke-width="0.9"></line>
+
+              <!-- 底部子状态条：F1..F8 / MASK / DELAY / STBY / t0.1 / Hz / ID -->
+              <g id="digSub0" class="seg-digit"></g>
+              <g id="digSub1" class="seg-digit"></g>
+
+              <g id="segMask" class="seg">
+                <text x="54" y="149.5" font-size="8.5" font-weight="700">MASK</text>
+              </g>
+              <g id="segDelay" class="seg">
+                <text x="90" y="149.5" font-size="8.5" font-weight="700">DELAY</text>
+              </g>
+              <g id="segStby" class="seg">
+                <text x="130" y="149.5" font-size="8.5" font-weight="700">STBY</text>
+              </g>
+              <g id="segT01" class="seg">
+                <text x="164" y="149.5" font-size="8.5" font-weight="700">t0.1</text>
+              </g>
+              <g id="segHz" class="seg">
+                <text x="192" y="149.5" font-size="8.5" font-weight="700">Hz</text>
+              </g>
+              <g id="segSubReadout" class="seg">
+                <text id="segSubText" x="212" y="149.5" font-size="8.2" font-weight="700">1/12000s</text>
+              </g>
+
+              <g id="segIdLabel" class="seg">
+                <text x="274" y="149.5" font-size="8.5" font-weight="800">ID</text>
+              </g>
+              <g id="digId0" class="seg-digit"></g>
+              <g id="digId1" class="seg-digit"></g>
+            </svg>
+            <div id="ad200Strobe" class="ad200-strobe"></div>
+          </div>
+
+          <!-- 段码摘要 + RAM 0x20000408 位图条 -->
+          <div class="lcd-telemetry">
+            <span id="lcdDecodeBadge" class="lcd-decode-badge mono">M · 1/512.0 · CH01 GR A · KEY ON</span>
+            <button id="lcdBitmapHex" type="button" class="lcd-bitmap-hex mono" title="点击在内存视图中跳转到 RAM 0x20000408（16B 段码位图）">0x20000408: --</button>
+          </div>
+
+          <!-- 快捷预设条 -->
+          <div class="lcd-presets" aria-label="显示状态快捷预设">
+            <button type="button" class="preset-pill" data-lcd-preset="m512key" title="预览 M 模式 1/512 + COLOR(KEY) 锁灯">1/512+KEY</button>
+            <button type="button" class="preset-pill" data-lcd-preset="f8on" title="预览 C.Fn F8 On（KEY 开启）">F8 On</button>
+            <button type="button" class="preset-pill" data-lcd-preset="f8off" title="预览 C.Fn F8 OFF（KEY 关闭）">F8 OFF</button>
+            <button type="button" class="preset-pill" data-lcd-preset="ttlhss" title="预览 TTL + HSS + 无线">TTL+HSS</button>
+            <button type="button" class="preset-pill" data-lcd-preset="multi" title="预览 MULTI 频闪模式">MULTI</button>
+          </div>
+
+          <!-- 实体质感按键区 + 正交拨轮 -->
+          <div class="ad200-hw-deck">
+            <div class="hw-keys-grid">
+              <button id="hwBtnMenu" type="button" class="hw-key" data-hw-key="MENU" title="MENU / 进入或退出 C.Fn 菜单">
+                <span class="hk-top">MENU</span><span class="hk-sub">C.Fn</span>
+              </button>
+              <button id="hwBtnMode" type="button" class="hw-key" data-hw-key="MODE" title="MODE / 切换 M · TTL · MULTI">
+                <span class="hk-top">MODE</span><span class="hk-sub">模式</span>
+              </button>
+              <button id="hwBtnGrCh" type="button" class="hw-key" data-hw-key="GRCH" title="点击切换 GR (A–E)，按住 Shift 点击切换 CH (01–32)">
+                <span class="hk-top">GR·CH</span><span class="hk-sub">组/频道</span>
+              </button>
+              <button id="hwBtnSet" type="button" class="hw-key hw-key-set" data-hw-key="SET" title="SET / 确认或在 C.Fn 中切换 On/OFF">
+                <span class="hk-top">SET</span><span class="hk-sub">确认</span>
+              </button>
+              <button id="hwBtnTest" type="button" class="hw-key hw-key-test ready" data-hw-key="TEST" title="TEST 试闪（环灯颜色由电容电压驱动：绿=就绪 / 琥珀=充电 / 红=回电）">
+                <span id="hwTestRing" class="hw-test-ring">⚡</span>
+                <span class="hk-sub">TEST</span>
+              </button>
+              <button id="hwBtnPower" type="button" class="hw-key hw-key-pwr on" data-hw-key="POWER" title="POWER 开关机">
+                <span class="hk-top">⏻</span><span class="hk-sub">POWER</span>
+              </button>
+            </div>
+            <div class="hw-dial-bar">
+              <button id="hwDialCcw" type="button" class="hw-dial-btn" title="正交拨轮逆时针（降功率 / 上一项 C.Fn）">⟲ 减档</button>
+              <div id="hwDialWheel" class="hw-dial-wheel" tabindex="0" title="滚动鼠标滚轮模拟 AD200 Pro 拨轮调节">
+                <span class="dial-knurl"></span>
+                <span id="hwDialLabel" class="dial-label mono">DIAL · 0.1档</span>
+                <span class="dial-knurl"></span>
+              </div>
+              <button id="hwDialCw" type="button" class="hw-dial-btn" title="正交拨轮顺时针（升功率 / 下一项 C.Fn）">⟳ 加档</button>
+              <button id="hwStepToggle" type="button" class="hw-step-btn" title="切换拨轮步进：0.1 档 / 整档">0.1</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <section class="panel" id="panelDevice">
       <header class="panel-head">
         <h2>虚拟整机</h2>

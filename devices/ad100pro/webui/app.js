@@ -1158,6 +1158,23 @@
     held: {}, batteryTimer: null, lastBatteryMv: null, savePath: null, lastSent: null,
     inputsOverride: null, demoInject: null, demoMv: null, demoDone: false,
     screenRotate: true,
+    oledView: 'panel', // 'panel' (默认64×128兼容) | 'hardware' (机身横向128×64) | 'redesign' (重构128×64预览)
+    oledDialPos: 0,
+    oledPreview: {
+      powerOn: true,
+      screen: 'main', // 'main' | 'cfn'
+      mode: 'M',      // 'M' | 'TTL' | 'MULTI'
+      powerIdx: 0,    // 0 = 1/512.0, 10 = 1/256.0, ..., 90 = 1/1.0
+      ttlEv: 3,       // -30..+30 (0.1 EV)
+      ch: 1,          // 1..32
+      gr: 0,          // 0..4 (A..E)
+      hss: true,
+      beep: true,
+      rf: true,
+      keyOn: true,    // C.Fn 7 KEY 锁状态（主屏常驻 [🔒KEY] 徽标）
+      cfnItem: 6,     // 0..6 -> 1..7 (第 7 项 KEY)
+      id: 18
+    },
     bannerShown: false, toastTimer: null, booted: false
   };
 
@@ -1189,6 +1206,8 @@
     S.demoInject = params.demo || null;
     S.demoMv = params.mv != null ? toInt(params.mv) : null;
     if (params.screen === 'raw' || params.screen === '0') S.screenRotate = false;
+    else if (params.screen === 'oled' || params.screen === 'hw') S.oledView = 'hardware';
+    else if (params.screen === 'redesign') S.oledView = 'redesign';
     var hint = document.getElementById('apiHint');
     if (hint) hint.textContent = S.mock ? 'mock.js（离线假数据）' : S.apiBase.replace(/^https?:\/\//, '');
   }
@@ -1523,11 +1542,16 @@
       S.screenFail = 0;
       S.screenSupported = true;
       S.screen = screen;
-      drawScreen(screen);
+      if (S.oledView !== 'redesign') drawScreen(screen);
+      else renderOledRedesign();
       S.screenFrames++;
     }).catch(function () {
       S.screenSupported = false;
       S.screen = null;
+      if (S.oledView === 'redesign') {
+        renderOledRedesign();
+        return;
+      }
       var lcdInfo = S.model && S.model.lcd;
       var text = lcdInfo
         ? 'LCD ' + (lcdInfo.w || '?') + '×' + (lcdInfo.h || '?') + ' · ' + lcdInfo.format + '（等待 /api/screen 帧数据）'
@@ -1553,11 +1577,17 @@
   // 默认应用 emu/main.py --screen 的 panel 方向：rotate90 + mirror
   // （结果等价于把原始 128×64 帧转置成 64×128 竖屏）。
   function drawScreen(screen) {
+    if (S.oledView === 'redesign') {
+      renderOledRedesign();
+      return;
+    }
     var cv = $('#lcdCanvas');
     var empty = $('#lcdEmpty');
     if (!cv) return;
+    var hwMode = S.oledView === 'hardware';
+    syncOledShellUi();
     var w = screen.w, h = screen.h;
-    var rotated = !!(S.screenRotate && screen.layout === 'page');
+    var rotated = !hwMode && !!(S.screenRotate && screen.layout === 'page');
     var outW = rotated ? h : w;
     var outH = rotated ? w : h;
     if (cv.width !== outW || cv.height !== outH) { cv.width = outW; cv.height = outH; }
@@ -1566,6 +1596,9 @@
     var img = ctx.createImageData(outW, outH);
     var d = screen.data;
     var fmt = screen.format || '';
+    // 真实机身 OLED 使用纯黑基板 + 冷白自发光像素
+    var litR = hwMode ? 232 : 255, litG = hwMode ? 248 : 255, litB = hwMode ? 255 : 255;
+    var bgR = hwMode ? 2 : 0, bgG = hwMode ? 5 : 0, bgB = hwMode ? 9 : 0;
     var i, o;
     if (fmt.indexOf('rgb565') >= 0) {
       for (i = 0, o = 0; i < w * h; i++, o += 4) {
@@ -1599,19 +1632,23 @@
           }
         }
       } else {
+        // 机身横向模式：真实固件帧缓冲使用 bit7=top，mock 帧保持 bit0=top 以便文字正立
+        var bit7Top = hwMode && !S.mock && pageLayout;
         for (var py = 0; py < h; py++) {
           for (var px = 0; px < w; px++) {
             var bit;
             if (pageLayout) {
-              // SSD1306 page/column：字节 = 纵向 8 像素，bit0 在上
-              bit = (d[(py >> 3) * w + px] >> (py & 7)) & 1;
+              var bitIdx = bit7Top ? (7 - (py & 7)) : (py & 7);
+              bit = (d[(py >> 3) * w + px] >> bitIdx) & 1;
             } else {
               var ii = py * w + px;
               bit = (d[ii >> 3] >> (7 - (ii & 7))) & 1;
             }
             o = (py * w + px) * 4;
-            var c = bit ? 255 : 0;
-            img.data[o] = c; img.data[o + 1] = c; img.data[o + 2] = c; img.data[o + 3] = 255;
+            img.data[o] = bit ? litR : bgR;
+            img.data[o + 1] = bit ? litG : bgG;
+            img.data[o + 2] = bit ? litB : bgB;
+            img.data[o + 3] = 255;
           }
         }
       }
@@ -1626,16 +1663,357 @@
     if (empty) empty.hidden = true;
     cv.hidden = false;
     fitCanvas(outW, outH);
-    $('#lcdMeta').textContent = formatScreenMeta(screen, rotated);
+    $('#lcdMeta').textContent = hwMode
+      ? (formatScreenMeta(screen, false) + ' · 机身横向 OLED')
+      : formatScreenMeta(screen, rotated);
   }
 
   function fitCanvas(w, h) {
     var cv = $('#lcdCanvas');
     if (!cv) return;
-    var maxW = 320, maxH = 240;
+    var hw = S.oledView === 'hardware' || S.oledView === 'redesign';
+    var maxW = hw ? 296 : 320;
+    var maxH = hw ? 148 : 210;
     var scale = Math.min(maxW / w, maxH / h);
     cv.style.width = Math.round(w * scale) + 'px';
     cv.style.height = Math.round(h * scale) + 'px';
+  }
+
+  /* ---------- AD100 Pro 机身横向 OLED 外壳 + 128×64 重构 UI 像素渲染器 ---------- */
+  var OLED_FONT5X7 = {
+    ' ': [0x00, 0x00, 0x00, 0x00, 0x00],
+    '0': [0x3E, 0x51, 0x49, 0x45, 0x3E], '1': [0x00, 0x42, 0x7F, 0x40, 0x00],
+    '2': [0x42, 0x61, 0x51, 0x49, 0x46], '3': [0x21, 0x41, 0x45, 0x4B, 0x31],
+    '4': [0x18, 0x14, 0x12, 0x7F, 0x10], '5': [0x27, 0x45, 0x45, 0x45, 0x39],
+    '6': [0x3C, 0x4A, 0x49, 0x49, 0x30], '7': [0x01, 0x71, 0x09, 0x05, 0x03],
+    '8': [0x36, 0x49, 0x49, 0x49, 0x36], '9': [0x06, 0x49, 0x49, 0x29, 0x1E],
+    'A': [0x7E, 0x11, 0x11, 0x11, 0x7E], 'B': [0x7F, 0x49, 0x49, 0x49, 0x36],
+    'C': [0x3E, 0x41, 0x41, 0x41, 0x22], 'D': [0x7F, 0x41, 0x41, 0x22, 0x1C],
+    'E': [0x7F, 0x49, 0x49, 0x49, 0x41], 'F': [0x7F, 0x09, 0x09, 0x09, 0x01],
+    'G': [0x3E, 0x41, 0x49, 0x49, 0x7A], 'H': [0x7F, 0x08, 0x08, 0x08, 0x7F],
+    'I': [0x00, 0x41, 0x7F, 0x41, 0x00], 'K': [0x7F, 0x08, 0x14, 0x22, 0x41],
+    'L': [0x7F, 0x40, 0x40, 0x40, 0x40], 'M': [0x7F, 0x02, 0x0C, 0x02, 0x7F],
+    'N': [0x7F, 0x04, 0x08, 0x10, 0x7F], 'O': [0x3E, 0x41, 0x41, 0x41, 0x3E],
+    'P': [0x7F, 0x09, 0x09, 0x09, 0x06], 'R': [0x7F, 0x09, 0x19, 0x29, 0x46],
+    'S': [0x46, 0x49, 0x49, 0x49, 0x31], 'T': [0x01, 0x01, 0x7F, 0x01, 0x01],
+    'U': [0x3F, 0x40, 0x40, 0x40, 0x3F], 'V': [0x1F, 0x20, 0x40, 0x20, 0x1F],
+    'W': [0x3F, 0x40, 0x38, 0x40, 0x3F], 'X': [0x63, 0x14, 0x08, 0x14, 0x63],
+    'Y': [0x07, 0x08, 0x70, 0x08, 0x07], 'Z': [0x61, 0x51, 0x49, 0x45, 0x43],
+    '/': [0x20, 0x10, 0x08, 0x04, 0x02], '.': [0x00, 0x60, 0x60, 0x00, 0x00],
+    '+': [0x08, 0x08, 0x3E, 0x08, 0x08], '-': [0x08, 0x08, 0x08, 0x08, 0x08],
+    ':': [0x00, 0x36, 0x36, 0x00, 0x00], '[': [0x00, 0x7F, 0x41, 0x41, 0x00],
+    ']': [0x00, 0x41, 0x41, 0x7F, 0x00], 'n': [0x7C, 0x08, 0x04, 0x04, 0x78],
+    't': [0x04, 0x3F, 0x44, 0x40, 0x20]
+  };
+  var OLED_STOPS = [512, 256, 128, 64, 32, 16, 8, 4, 2, 1];
+  var OLED_T01 = ['15380', '13500', '11800', '9200', '6800', '4600', '2800', '1500', '650', '220'];
+  var OLED_CFN_ITEMS = ['BEEP', 'STBY', 'S1/S2', 'BACKLT', 'ID', 'DELAY', 'KEY LOCK'];
+  var OLED_GROUPS = ['A', 'B', 'C', 'D', 'E'];
+
+  function oledFormatPower(idx) {
+    var clamped = Math.max(0, Math.min(90, Math.round(idx || 0)));
+    var stopIdx = Math.floor(clamped / 10);
+    var dec = clamped % 10;
+    return '1/' + OLED_STOPS[stopIdx] + '.' + dec;
+  }
+
+  function syncOledShellUi() {
+    var wrap = $('#lcdWrap');
+    var housing = S.oledView === 'hardware' || S.oledView === 'redesign';
+    if (wrap && wrap.classList) wrap.classList.toggle('oled-housing', housing);
+    var tag = $('#oledBezelTag');
+    if (tag) {
+      tag.textContent = S.oledView === 'redesign' ? '128×64 重构 UI' : '128×64 OLED';
+    }
+    var btnView = $('#btnOledView');
+    if (btnView) {
+      btnView.classList.toggle('active', housing);
+      btnView.textContent = S.oledView === 'panel' ? 'OLED 视图' : (S.oledView === 'hardware' ? '横向 OLED' : '重构 UI');
+    }
+    var mPanel = $('#btnOledModePanel'), mHw = $('#btnOledModeHw'), mRd = $('#btnOledModeRedesign');
+    if (mPanel && mPanel.classList) mPanel.classList.toggle('active', S.oledView === 'panel');
+    if (mHw && mHw.classList) mHw.classList.toggle('active', S.oledView === 'hardware');
+    if (mRd && mRd.classList) mRd.classList.toggle('active', S.oledView === 'redesign');
+
+    var pv = S.oledPreview;
+    var keyBadge = $('#oledBadgeKey');
+    if (keyBadge) {
+      keyBadge.textContent = pv.keyOn ? '🔒 KEY ON' : '🔓 KEY OFF';
+      if (keyBadge.classList) {
+        keyBadge.classList.toggle('key-on', !!pv.keyOn);
+        keyBadge.classList.toggle('key-off', !pv.keyOn);
+      }
+    }
+    var pwrBadge = $('#oledBadgePower');
+    if (pwrBadge) {
+      var pText = pv.mode === 'TTL'
+        ? ('TTL ' + (pv.ttlEv >= 0 ? '+' : '-') + (Math.abs(pv.ttlEv) / 10).toFixed(1))
+        : oledFormatPower(pv.powerIdx);
+      pwrBadge.textContent = '⚡ ' + pText;
+      if (pwrBadge.classList) pwrBadge.classList.toggle('pwr-512', pv.mode !== 'TTL' && pv.powerIdx < 10);
+    }
+    var cfnBtn = $('#btnOledCfnToggle');
+    if (cfnBtn && cfnBtn.classList) {
+      cfnBtn.classList.toggle('active', S.oledView === 'redesign' && pv.screen === 'cfn');
+      cfnBtn.textContent = pv.screen === 'cfn' ? '主屏' : 'C.Fn';
+    }
+  }
+
+  function renderOledRedesign() {
+    var cv = $('#lcdCanvas');
+    var empty = $('#lcdEmpty');
+    if (!cv) return;
+    syncOledShellUi();
+    var W = 128, H = 64;
+    if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
+    var ctx = cv.getContext('2d');
+    if (!ctx) return;
+
+    var fb = new Uint8Array(W * H);
+    function px(x, y, on) {
+      if (x < 0 || x >= W || y < 0 || y >= H) return;
+      fb[y * W + x] = on ? 1 : 0;
+    }
+    function rect(x, y, w, h, fill, on) {
+      for (var yy = y; yy < y + h; yy++) {
+        for (var xx = x; xx < x + w; xx++) {
+          if (fill || xx === x || xx === x + w - 1 || yy === y || yy === y + h - 1) px(xx, yy, on);
+        }
+      }
+    }
+    function hline(x, y, w, on) { for (var i = 0; i < w; i++) px(x + i, y, on); }
+    function drawText(str, x, y, scale, on) {
+      scale = scale || 1;
+      var cx = x;
+      for (var i = 0; i < str.length; i++) {
+        var ch = str.charAt(i);
+        var cols = OLED_FONT5X7[ch] || OLED_FONT5X7[ch.toUpperCase()] || OLED_FONT5X7[' '];
+        for (var c = 0; c < 5; c++) {
+          var bits = cols[c];
+          for (var r = 0; r < 7; r++) {
+            if ((bits >> r) & 1) {
+              for (var sy = 0; sy < scale; sy++) {
+                for (var sx = 0; sx < scale; sx++) px(cx + c * scale + sx, y + r * scale + sy, on);
+              }
+            }
+          }
+        }
+        cx += 6 * scale;
+      }
+    }
+    function drawPadlockSmall(x, y, locked, on) {
+      // 5x7 精致小锁图标（用于顶部 [🔒KEY] 徽标）
+      if (locked) {
+        hline(x + 1, y, 3, on);
+        px(x + 1, y + 1, on); px(x + 3, y + 1, on);
+        px(x + 1, y + 2, on); px(x + 3, y + 2, on);
+      } else {
+        hline(x + 2, y, 3, on);
+        px(x + 4, y + 1, on); px(x + 4, y + 2, on);
+      }
+      rect(x, y + 3, 5, 4, true, on);
+      px(x + 2, y + 5, !on);
+    }
+    function drawPadlockLarge(x, y, locked) {
+      // 14x15 C.Fn 7 KEY 大锁图标
+      if (locked) {
+        hline(x + 4, y, 6, 1); hline(x + 3, y + 1, 8, 1);
+        rect(x + 3, y + 2, 2, 4, true, 1);
+        rect(x + 9, y + 2, 2, 4, true, 1);
+      } else {
+        hline(x + 6, y, 6, 1); hline(x + 5, y + 1, 7, 1);
+        rect(x + 10, y + 2, 2, 4, true, 1);
+      }
+      rect(x + 1, y + 6, 12, 9, true, 1);
+      rect(x + 6, y + 9, 2, 2, true, 0);
+      px(x + 6, y + 11, 0); px(x + 7, y + 11, 0);
+    }
+
+    var pv = S.oledPreview;
+    if (pv.powerOn) {
+      if (pv.screen === 'cfn') {
+        // ---- C.Fn 7 KEY 重构界面 ----
+        rect(0, 0, 128, 11, true, 1);
+        drawText('C.Fn MENU', 4, 2, 1, 0);
+        drawText('[' + (pv.cfnItem + 1) + '/7]', 92, 2, 1, 0);
+
+        rect(2, 14, 124, 38, false, 1);
+        var itemName = OLED_CFN_ITEMS[pv.cfnItem] || 'KEY LOCK';
+        var itemVal = pv.cfnItem === 6 ? (pv.keyOn ? 'ON' : 'OFF')
+          : (pv.cfnItem === 0 ? (pv.beep ? 'ON' : 'OFF')
+          : (pv.cfnItem === 4 ? String(pv.id).padStart(2, '0') : 'OFF'));
+
+        if (pv.cfnItem === 6) {
+          drawPadlockLarge(9, 25, pv.keyOn);
+          drawText('7.KEY LOCK', 30, 19, 1, 1);
+          if (pv.keyOn) {
+            rect(30, 31, 34, 15, true, 1);
+            drawText('ON', 35, 35, 2, 0);
+            drawText('SYNC', 72, 34, 1, 1);
+            drawText('PRIV', 72, 43, 1, 1);
+          } else {
+            rect(30, 31, 46, 15, false, 1);
+            drawText('OFF', 35, 35, 2, 1);
+            drawText('PUB', 84, 38, 1, 1);
+          }
+        } else {
+          drawText((pv.cfnItem + 1) + '.' + itemName, 10, 20, 1, 1);
+          rect(10, 31, 48, 15, itemVal === 'ON', 1);
+          drawText(itemVal, 16, 35, 2, itemVal !== 'ON');
+        }
+        drawText('UP/DN:ITEM SET:TOGGLE', 2, 56, 1, 1);
+      } else {
+        // ---- 主屏重构界面（顶部常驻 [🔒KEY] 徽标 + 1/512 大功率 + 9档微进度条） ----
+        // 1) 模式反白胶囊
+        var mTxt = pv.mode === 'MULTI' ? 'MLT' : pv.mode;
+        var mw = mTxt.length * 6 + 4;
+        rect(1, 1, mw, 9, true, 1);
+        drawText(mTxt, 3, 2, 1, 0);
+
+        // 2) CH / GR
+        var chStr = 'C' + String(pv.ch).padStart(2, '0');
+        drawText(chStr, mw + 4, 2, 1, 1);
+        drawText(OLED_GROUPS[pv.gr % 5], mw + 25, 2, 1, 1);
+
+        // 3) 常驻主屏 KEY 锁徽标（x=68..101）
+        if (pv.keyOn) {
+          rect(64, 1, 31, 9, true, 1);
+          drawPadlockSmall(66, 2, true, 0);
+          drawText('KEY', 74, 2, 1, 0);
+        } else {
+          rect(64, 1, 31, 9, false, 1);
+          drawText('PUB', 70, 2, 1, 1);
+        }
+
+        // 4) 4 格电量图标（跟随电量滑块）
+        var mv = (S.model && S.model.inputs && S.model.inputs.batteryMv) || S.lastBatteryMv || 3700;
+        var pct = batteryMvToPct(mv);
+        var bars = pct >= 78 ? 4 : (pct >= 52 ? 3 : (pct >= 26 ? 2 : (pct >= 8 ? 1 : 0)));
+        rect(103, 2, 21, 7, false, 1);
+        rect(124, 4, 2, 3, true, 1);
+        for (var b = 0; b < bars; b++) rect(105 + b * 4 + b, 4, 3, 3, true, 1);
+
+        // 分隔线
+        hline(1, 12, 126, 1);
+
+        // 主功率显示区 (y=16..44)
+        if (pv.mode === 'TTL') {
+          var sign = pv.ttlEv >= 0 ? '+' : '-';
+          var evAbs = Math.abs(pv.ttlEv);
+          var evStr = sign + Math.floor(evAbs / 10) + '.' + (evAbs % 10);
+          drawText(evStr, 8, 20, 3, 1);
+          drawText('EV', 88, 22, 2, 1);
+        } else {
+          var idx = Math.max(0, Math.min(90, pv.powerIdx));
+          var stopIdx = Math.floor(idx / 10);
+          var dec = idx % 10;
+          var denom = OLED_STOPS[stopIdx];
+          var mainStr = '1/' + denom;
+          var scale = mainStr.length >= 5 ? 2 : 3;
+          var topY = scale === 2 ? 22 : 18;
+          drawText(mainStr, 4, topY, scale, 1);
+          var decX = 4 + mainStr.length * 6 * scale + 2;
+          drawText('.' + dec, Math.min(decX, 94), topY + (scale === 2 ? 4 : 7), 1, 1);
+          if (denom === 512) {
+            rect(88, 16, 38, 10, false, 1);
+            drawText('1/512', 92, 18, 1, 1);
+          }
+        }
+        // 右侧无线/HSS 状态小标
+        if (pv.hss && pv.mode !== 'MULTI') drawText('HSS', 106, 29, 1, 1);
+        if (pv.rf) drawText('2.4G', 102, 38, 1, 1);
+
+        // 9 档微功率条 (y=47..51)
+        rect(3, 47, 122, 5, false, 1);
+        var fillW = Math.max(2, Math.round((pv.powerIdx / 90) * 118));
+        rect(5, 49, fillW, 1, true, 1);
+        for (var tk = 1; tk < 9; tk++) px(4 + Math.round(tk * 120 / 9), 47, 0);
+
+        // 底部遥测行 (y=55..62)
+        var sIdx = Math.floor(Math.max(0, Math.min(90, pv.powerIdx)) / 10);
+        drawText('t:' + OLED_T01[sIdx], 2, 56, 1, 1);
+        drawText('ID:' + String(pv.id).padStart(2, '0'), 54, 56, 1, 1);
+        drawText(pv.beep ? 'BEEP' : 'MUTE', 98, 56, 1, 1);
+      }
+    }
+
+    var img = ctx.createImageData(W, H);
+    for (var i = 0; i < W * H; i++) {
+      var on = fb[i] === 1;
+      var o = i * 4;
+      img.data[o] = on ? 236 : 2;
+      img.data[o + 1] = on ? 249 : 5;
+      img.data[o + 2] = on ? 255 : 10;
+      img.data[o + 3] = 255;
+    }
+    ctx.putImageData(img, 0, 0);
+    if (empty) empty.hidden = true;
+    cv.hidden = false;
+    fitCanvas(W, H);
+    $('#lcdMeta').textContent = '128×64 · 重构 UI 预览 · ' +
+      (pv.screen === 'cfn' ? 'C.Fn 7 KEY=' + (pv.keyOn ? 'ON' : 'OFF')
+        : (pv.mode + ' ' + oledFormatPower(pv.powerIdx) + (pv.keyOn ? ' · [🔒KEY]' : ' · PUB')));
+  }
+
+  function setOledView(view) {
+    S.oledView = view;
+    syncOledShellUi();
+    if (view === 'redesign') {
+      renderOledRedesign();
+    } else if (S.screen) {
+      drawScreen(S.screen);
+    }
+  }
+
+  function triggerOledStrobe() {
+    var st = $('#oledStrobe');
+    if (!st || !st.classList) return;
+    st.classList.remove('flash');
+    void st.offsetWidth;
+    st.classList.add('flash');
+  }
+
+  function applyPreviewKey(key) {
+    var pv = S.oledPreview;
+    if (key === 'power') {
+      pv.powerOn = !pv.powerOn;
+    } else if (key === 'mode') {
+      if (pv.screen === 'cfn') pv.screen = 'main';
+      else {
+        var list = ['M', 'TTL', 'MULTI'];
+        pv.mode = list[(list.indexOf(pv.mode) + 1) % list.length];
+      }
+    } else if (key === 'set') {
+      if (pv.screen === 'cfn') {
+        if (pv.cfnItem === 6) pv.keyOn = !pv.keyOn;
+        else if (pv.cfnItem === 0) pv.beep = !pv.beep;
+        else if (pv.cfnItem === 4) pv.id = (pv.id + 1) % 100;
+      } else {
+        pv.screen = 'cfn';
+        pv.cfnItem = 6;
+      }
+    } else if (key === 'up') {
+      if (pv.screen === 'cfn') pv.cfnItem = (pv.cfnItem + 1) % 7;
+      else if (pv.mode === 'TTL') pv.ttlEv = Math.min(30, pv.ttlEv + 3);
+      else pv.powerIdx = Math.min(90, pv.powerIdx + 1);
+    } else if (key === 'down') {
+      if (pv.screen === 'cfn') pv.cfnItem = (pv.cfnItem + 6) % 7;
+      else if (pv.mode === 'TTL') pv.ttlEv = Math.max(-30, pv.ttlEv - 3);
+      else pv.powerIdx = Math.max(0, pv.powerIdx - 1);
+    } else if (key === 'key2') {
+      triggerOledStrobe();
+    }
+    syncOledShellUi();
+    if (S.oledView === 'redesign') renderOledRedesign();
+  }
+
+  function stepAd100Dial(dir) {
+    S.oledDialPos = (S.oledDialPos + dir * 10) % 120;
+    var wheel = $('#ad100DialWheel');
+    if (wheel && wheel.style) wheel.style.backgroundPosition = S.oledDialPos + 'px 0';
+    var key = dir > 0 ? 'up' : 'down';
+    applyPreviewKey(key);
+    if (S.connected || S.mock) pulseKey(key);
   }
 
   function renderPeripheralPanel() {
@@ -1856,6 +2234,10 @@
   }
 
   function toggleScreenOrient() {
+    if (S.oledView !== 'panel') {
+      S.oledView = 'panel';
+      syncOledShellUi();
+    }
     S.screenRotate = !S.screenRotate;
     var btn = $('#btnScreenOrient');
     if (btn) btn.classList.toggle('active', S.screenRotate);
@@ -2118,8 +2500,10 @@
     if (slider) {
       slider.addEventListener('input', function () {
         var mv = clampInt(toInt(slider.value) == null ? 3700 : toInt(slider.value), BATTERY_MIN_MV, BATTERY_MAX_MV);
+        S.lastBatteryMv = mv;
         var bv = $('#batteryVal');
         if (bv) bv.textContent = formatBattery(mv);
+        if (S.oledView === 'redesign') renderOledRedesign();
         if (S.batteryTimer) clearTimeout(S.batteryTimer);
         S.batteryTimer = setTimeout(function () { sendBattery(mv); }, 180);
       });
@@ -2135,6 +2519,7 @@
         if (!btn) return;
         e.preventDefault();
         var key = btn.getAttribute('data-key');
+        applyPreviewKey(key);
         if ($('#pulseMode') && $('#pulseMode').checked) pulseKey(key);
         else holdKey(key);
       });
@@ -2145,6 +2530,7 @@
         if (!btn) return;
         e.preventDefault();
         var key = btn.getAttribute('data-key');
+        applyPreviewKey(key);
         if ($('#pulseMode') && $('#pulseMode').checked) pulseKey(key);
         else holdKey(key);
       });
@@ -2158,6 +2544,62 @@
     if (clearBtn) clearBtn.addEventListener('click', clearInputs);
     var orientBtn = $('#btnScreenOrient');
     if (orientBtn) orientBtn.addEventListener('click', toggleScreenOrient);
+    var oledViewBtn = $('#btnOledView');
+    if (oledViewBtn) oledViewBtn.addEventListener('click', function () {
+      var order = ['panel', 'hardware', 'redesign'];
+      var next = order[(order.indexOf(S.oledView) + 1) % order.length];
+      setOledView(next);
+      showToast(next === 'panel' ? '已切回 64×128 兼容面板视图'
+        : (next === 'hardware' ? '已切换：AD100 Pro 机身横向 128×64 OLED 视图'
+          : '已切换：AD100 Pro 机内重构 128×64 UI 交互预览（支持 1/512 + 主屏 KEY 徽标）'));
+    });
+    var mPanel = $('#btnOledModePanel');
+    if (mPanel) mPanel.addEventListener('click', function () { setOledView('panel'); });
+    var mHw = $('#btnOledModeHw');
+    if (mHw) mHw.addEventListener('click', function () { setOledView('hardware'); });
+    var mRd = $('#btnOledModeRedesign');
+    if (mRd) mRd.addEventListener('click', function () { setOledView('redesign'); });
+    var badgeKey = $('#oledBadgeKey');
+    if (badgeKey) badgeKey.addEventListener('click', function () {
+      S.oledPreview.keyOn = !S.oledPreview.keyOn;
+      setOledView('redesign');
+      showToast('重构预览 KEY 锁状态：' + (S.oledPreview.keyOn ? 'ON（主屏常驻 [🔒KEY] 徽标）' : 'OFF（公开 PUB 模式）'));
+    });
+    var badgePwr = $('#oledBadgePower');
+    if (badgePwr) badgePwr.addEventListener('click', function () {
+      S.oledPreview.mode = 'M';
+      S.oledPreview.screen = 'main';
+      S.oledPreview.powerIdx = S.oledPreview.powerIdx === 0 ? 10 : 0;
+      setOledView('redesign');
+      showToast('重构预览功率：' + oledFormatPower(S.oledPreview.powerIdx));
+    });
+    var btnCfn = $('#btnOledCfnToggle');
+    if (btnCfn) btnCfn.addEventListener('click', function () {
+      S.oledPreview.screen = S.oledPreview.screen === 'cfn' ? 'main' : 'cfn';
+      S.oledPreview.cfnItem = 6;
+      setOledView('redesign');
+    });
+    var dialCcw = $('#btnDialCcw');
+    if (dialCcw) dialCcw.addEventListener('click', function () { stepAd100Dial(-1); });
+    var dialCw = $('#btnDialCw');
+    if (dialCw) dialCw.addEventListener('click', function () { stepAd100Dial(1); });
+    var dialWheel = $('#ad100DialWheel');
+    if (dialWheel) {
+      dialWheel.addEventListener('wheel', function (e) {
+        e.preventDefault();
+        stepAd100Dial(e.deltaY < 0 ? 1 : -1);
+      }, { passive: false });
+      dialWheel.addEventListener('keydown', function (e) {
+        if (e.key === 'ArrowUp' || e.key === 'ArrowRight') { e.preventDefault(); stepAd100Dial(1); }
+        else if (e.key === 'ArrowDown' || e.key === 'ArrowLeft') { e.preventDefault(); stepAd100Dial(-1); }
+      });
+    }
+    var btnFlash = $('#btnOledTestFlash');
+    if (btnFlash) btnFlash.addEventListener('click', function () {
+      triggerOledStrobe();
+      if (S.connected || S.mock) pulseKey('key2');
+      showToast('⚡ 试闪触发（key2）');
+    });
     var rfInitBtn = $('#btnRfInit');
     if (rfInitBtn) rfInitBtn.addEventListener('click', doRfInit);
     var rfPairBtn = $('#btnRfPair');
@@ -2305,6 +2747,7 @@
     $('#batteryVal').textContent = formatBattery(3700);
     $('#phaseInfo').textContent = '—';
     $('#btnScreenOrient').classList.toggle('active', S.screenRotate);
+    syncOledShellUi();
     $('#rfStatus').innerHTML = '<div class="rf-line">等待模拟器 rf 状态…</div>';
     $('#rfIrq').textContent = 'IRQ 计数未提供';
     $('#rfSource').textContent = '—';

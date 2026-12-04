@@ -1,0 +1,13 @@
+idf_component_register(
+    SRCS
+        "app_main.c"
+        "x3pro_bridge_proto.c"
+        "brand_ble_encoders.c"
+    INCLUDE_DIRS
+        "."
+    REQUIRES
+        bt
+        driver
+        esp_timer
+        nvs_flash
+)

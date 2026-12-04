@@ -19,28 +19,33 @@ Godox **X3-S** TTL 引闪器（Sony 热靴版，与 **X3-C** 同属 X3 平台）
 | App 链接基址 | `0x08004800`（`file_offset = vaddr - 0x08004800`；前 18 KB 是厂商 bootloader，不在 bin 里） |
 | 射频 | TI CC2500 兼容 2.4 GHz GFSK；同步字寄存器 `SYNC1/SYNC0 = CC2500 reg 4/5` |
 
-## 补丁能力（默认 keybtn 版：机内开关 + 双发）
+## 补丁能力（默认 `touch_ui=True, led_mgr=True`：CH+ID 双区分 + 触屏/长按 + 主屏 KEY + 常亮灯 HYBRID + 1/1024~1.1/1）
 
-与 X3-C 的 keybtn 方案同款：
+1. **CH + ID 双区分同步字（`SYNC = KEY ^ eff_id`）**：`eff_id = 0`（当 `ID_OFF_FLAG_RAM(0x20000143) != 0` 即 `ID=OFF` 时）否则 `RAM[0x20000055] & 0x7F`（0..99）；KEY ON 双发第 1 帧、`[D5 00]` 提示音以及常亮灯控制帧均使用 **`KEY ^ eff_id`**（同密钥不同 ID 互不串扰），第 2 帧写 **`50024 // (eff_id + 1)`**，不占 CH/ID；
+2. **触屏菜单开关与主屏顶部 `KEY` 金色徽章**：复用原厂「设置 → 引闪距离」改名 **`KEY模式 / KEY Mode`**（`KEY ON`/`KEY OFF`），并经 `topbar_hook_bw=0x0800E27A` / `topbar_update_pop=0x08038488` 在主屏顶部 `x=103` 原生显示 `36×22` 金色 `#FD9F0A` `KEY` 徽章（`font_16=0x08048880`，`KEY_BADGE_RAM=0x2000109C`），KEY ON 点亮 / KEY OFF 隐藏；
+3. **掉电记忆与长按实时同步**：点击 `KEY ON`/`KEY OFF` 立即写入原生 Flash 设置区 `0x080F7800`（经 `0x08013A68`）掉电持久化；同时**长按拨轮 / M / C（PA9）≈1.5s** 联动翻转 `RAM_DIST (0x20000056)` 并置位 `0x20000134`，`100ms` UI 定时器同步刷新勾选框与主屏 `KEY` 徽章；
+4. **满发射功率锁定**：旁路 `0x080128A0`（`0x46 → 0xFF`），关闭「0-30m 降功率」衰减，开启 `KEY ON` 仍恒定 `PATABLE[0x3E]=0xFF` 1-100m 满功率发射；
+5. **机内常亮灯灯具管理 + HYBRID 闪光模式（`led_mgr=True`）**：注入 `0x080EF000`（2,028 B / 4 KiB），挂载在 Slot 13 / Page 14（`LED灯 / LED Lamp`），支持选组（`ALL/A-E`：`0x50`/`10..14`）、开关（`0x89/0x88` + `0xD3` + `0xD6=0`）、DIM（`0..100%`, `0xD1`）、CCT（`2800K..6500K`, `0xD8`）及 **Row 5 `闪灯:开/关 (Flash:ON/OFF)` HYBRID 闪光模式**：开启后空闲发 `0%` 并保存 `saved_dim`，`send_short` 捕获引闪（`0x09/0x19/0x1A/0x21`）发完闪光帧后自动发 `[A9 grp D1 saved_dim]` 恢复常亮灯目标亮度；
+6. **完整 `1/1024 ~ 1/1 ~ 1.1/1` 全功率调节**：注入 `0x080F1000`（1,361 B / 4 KiB），`0x64=1/1024 (0.0)`、`0x00=1/1 (10.0)`、`0xFE=1.1/1 (10.1)`；覆盖 `power_step(0x0801A274)`（0.1EV 102 档 / 0.3EV 32 档双向严密保留 `1/1` 不跳档）、进度条/滑块、`format_power(0x0800779C)`/`multi_fmt(0x0800FF18)`、8 项 `Min.Power` 滚轮、`step_cb`、`boot_clamp` 跨重启保护与 ALL 组限制；
+7. **可选兼容变体**：默认 **`49/49 PASS`（差异 4,557 B）**；`--opt led_mgr=false`（`_noled`，差异 2,465 B，39/39 PASS）；`--opt touch_ui=false`（`_notouch`，差异 4,235 B，38/38 PASS）；双关差异 2,143 B（28/28 PASS）；`fixed` 模式保持历史对照。
 
-1. **机内开关（长按拨轮/M/C ≈1.5s）**：切换密钥模式，**不用重新刷固件**；
-2. **密钥模式双发**：每个要发的帧发两次 —— 先 `SYNC=私有 KEY`（密钥灯收到），
-   再 `SYNC=50024/(当前ID+1)`（同 CH/同 ID 的原厂普通灯也收到）；
-3. **普通模式**：完全原厂行为（单发，不写同步字）；
-4. 开关状态 `KEY_ON` 是 **RAM 版**：关机/换电池后复位为 0（普通模式），需重新长按开启。
-
-> 可选历史版本 **v1「固定 KEY」**：同步字恒等于私有 KEY（无开关、无双发），
-> 只作为对照/保守方案保留（`keypatch/out/X3_S_v1.25_app_key<KEY>_fixed.bin`）。
-
-### 补丁点（全部原位，文件长度不变 1,012,268 B，共 539 字节差异）
+### 补丁点（全部原位，文件长度不变 1,012,268 B，默认 `touch_ui=True, led_mgr=True` 共 4,557 字节差异）
 
 | # | 地址 | 内容 | 说明 |
 |---|---|---|---|
-| 1 | `0x0801184C` | `send_short` 入口 4 B → `B.W 0x080EE000` | 每帧组帧前经过双发包装 |
-| 2 | `0x080117E8` | `send_property` 入口 4 B → `B.W 0x080EE0A0` | 同上（属性帧） |
-| 3 | `0x080EE000` | 344 B 注入：双发包装 + 蹦床 | 空闲闪存（全 0xFF、无引用） |
+| 1 | `0x0801184C` | `send_short` 入口 4 B → `B.W 0x080EE000` | 双发包装 + HYBRID 闪光恢复（`0x09/0x19/0x1A/0x21` + `0x88/0x89`） |
+| 2 | `0x080117E8` | `send_property` 入口 4 B → `B.W 0x080EE0??` | 属性帧双发（含 `0xD1/0xD3/0xD6/0xD8`） |
+| 3 | `0x080EE000` | 420 B 注入：双发包装（`KEY ^ eff_id` + `50024/(eff_id+1)`）与 HYBRID 恢复 | 空闲闪存（全 0xFF、无引用） |
 | 4 | `0x0800CBD0` | 按键扫描入口 4 B → `B.W 0x080EE400` | 每主循环扫描一次 |
-| 5 | `0x080EE400` | 186 B 注入：长按检测 → `KEY_ON ^= 1` | 空闲闪存 |
+| 5 | `0x080EE400` | 374 B 注入：PA9 长按翻转 `RAM_DIST` + `KEY^eff_id` `[D5 00]` + 保存标志 | 空闲闪存 |
+| 6 | `0x080117B4` | `dist_cb` 入口 4 B → `B.W 0x080EEC00` | 触摸点击回调钩子 |
+| 7 | `0x080EEC00` | 260 B 注入：触屏切换 `RAM_DIST`、`KEY^eff_id` 发 `[D5 00]`、存 Flash | 空闲闪存 |
+| 8 | `0x080128A0` | `46 21 → ff 21`（CC2500 PA `0x3E`） | 旁路 0-30m 衰减，锁定 0xFF 满功率 |
+| 9 | `0x080ECB14`/`0x080ECBF4`/`0x080114F4`/`0x0801150C` | 界面文本原槽替换 | `KEY Mode` / `KEY模式` / `KEY ON` / `KEY OFF` |
+| 10 | `0x08006F10` / `0x08014980` / `0x08015974` | 常亮灯 Page 14 / Slot 13 钩子 | 原生 LVGL 安全挂载，零越界 |
+| 11 | `0x080EF000` | 2,028 B 注入：常亮灯灯具管理页 + `Flash:ON/OFF`（`0x200010A0`） | 空闲闪存（4 KiB） |
+| 12 | `0x0800E27A` / `0x08038488` / `0x0800779C` / `0x0801A274` 等 18 处 | 主屏 `KEY` 徽章与 `1/1024~1/1~1.1/1` 功率钩子 | 原生顶部栏/滚轮/进度条/ALL组支持 |
+| 13 | `0x080F1000` | 1,361 B 注入：主屏 `KEY` 徽章 + 全功率引擎（`0x2000109C`） | 空闲闪存（4 KiB） |
 
 实现要点：
 
@@ -93,7 +98,7 @@ tools\python\python.exe keypatch\dev\x3s\keybtn_build.py
 
 | 文件 | 内容 |
 |---|---|
-| `keypatch/out/X3_S_v1.25_app_keyD798.bin` | **默认成品**：双发 + 长按拨轮/M/C 切换密钥 |
+| `keypatch/out/X3_S_v1.25_app_keyD798.bin` | **默认成品**：触屏 `KEY模式` 开关（掉电记忆 + PA 满功率）+ 长按同步 + 双发 |
 | `keypatch/out/X3S_v1.25_app_keyD798_container.bin` | G3 容器备用件（内嵌文件名含 `X3S`） |
 | `keypatch/out/X3_S_v1.25_app_keyD798_fixed.bin` | v1 固定 KEY（历史/保守方案，无开关） |
 
@@ -101,10 +106,10 @@ tools\python\python.exe keypatch\dev\x3s\keybtn_build.py
 
 | 场景 | 操作 |
 |---|---|
-| 开密钥 | **长按拨轮/M/C ≈1.5s** → 进入密钥模式（`KEY_ON=1`，无屏幕提示） |
-| 关密钥 | 再长按 ≈1.5s → 回普通模式（`KEY_ON=0`） |
-| 验证是否开启 | 密钥灯闪 = 密钥模式；不闪 = 普通模式（也可引闪同 CH 的普通灯对照） |
-| 重启后 | 回普通模式（RAM 开关不持久），需要再长按一次 |
+| 开密钥（触屏/长按） | **设置 → `KEY模式 (KEY Mode)` → 点击 `KEY ON`**，或 **长按拨轮/M/C ≈1.5s** → 嘀响 `[D5 00]` 进入密钥模式 |
+| 关密钥（触屏/长按） | **点击 `KEY OFF`** 或 **再长按 ≈1.5s** → 静默恢复原厂单发模式 |
+| 验证是否开启 | 界面勾选状态实时同步；密钥灯嘀响且双发闪，开启仍保持 CC2500 PA `0xFF` 1-100m 满功率 |
+| 重启后 | **掉电永久记忆**（写入 Flash `0x080F7800`；若 `--opt touch_ui=false` 则为 RAM 版重启恢复关闭） |
 
 **前提**：灯端也要刷同一把 KEY 的补丁并打开密钥开关（AD100「KEY」/ AD200「F8」/
 V1C、V860III「LIGHT=ON」）。
@@ -112,19 +117,21 @@ V1C、V860III「LIGHT=ON」）。
 ## 验证（可复现，全部 PASS）
 
 ```powershell
-tools\python\python.exe keypatch\dev\x3s\keybtn_build.py      # 构建 + 模块 verify（17 项 PASS）
+tools\python\python.exe keypatch\selftest.py --key 0xD798 --test-options --strict
+tools\python\python.exe keypatch\dev\x3s\keybtn_build.py      # 构建 + 模块 verify
 tools\python\python.exe keypatch\dev\x3s\keybtn_runtime.py    # 整机模拟器端到端（BSS/按键/双发）
 tools\python\python.exe keypatch\dev\x3s\boot_regression.py   # 原厂 vs 补丁启动回归（120 万条指令一致）
 tools\python\python.exe keypatch\dev\x3s\analyze.py           # 静态地址映射/反汇编证据
 ```
 
-* **模块 verify 17 项 PASS**：入口跳转、注入区、差异范围、原厂长按阈值未改、原厂自证、
-  KEY 关单发 / KEY 开双发 / 白名单外单发 / property 双发 / ID=99 兼容 / 长按切换 / 松开切回 /
-  短按不切换；
+* **模块 verify 49 项 PASS**（`noled` 39 项、`notouch` 38 项、`notouch+noled` 28 项 PASS）：入口跳转、注入区、差异范围、原厂长按阈值未改、
+  原厂自证、KEY 关单发 / KEY 开双发 / **KEY^eff_id CH+ID 双区分矩阵(`0/1/5/37/99/OFF`)** / LED 开关与 `0x19` 双发 / 白名单外单发 / property 双发 / ID=99 兼容 / 长按切换与 `[D5 00]` `KEY^eff_id` 同步 /
+  触屏点击 `KEY ON`/`KEY OFF` 提示音(`KEY^eff_id`)+SYNC+`save_wrap` / 非点击与忙碌屏蔽 / CC2500 PA `0x3E==0xFF` 实跑 /
+  4 套字库（EN/CN/Big45/Font16）零缺字 / **常亮灯 Tile 13 + Page 14 + HYBRID 闪灯模式(`09/19/1A/21` 自动恢复 `saved_dim`) + 主屏顶部 `KEY` 徽章 + `1/1024~1/1~1.1/1` 双向不跳档全功率测试 PASS**；
 * **整机模拟器（X3-C Unicorn 模型加载 X3-S）**：启动到 main（108,416 条指令）、
   真实按键扫描 + 注入手势、真实组帧函数 + 双发，全部 PASS；
 * **启动回归**：原厂 vs 补丁各跑 120 万条指令，最终寄存器与最近 8192 条 PC 轨迹逐条一致；
-* **未做**：整机 UI 渲染验证、实机刷写验证。
+* **未做**：X3-S 整机 UI 渲染验证（已由字库全覆盖与 Unicorn 回调验证替代，同平台 X3-C 已跑 `demo_x3.py` 启动）与实机刷写验证。
 
 ## 风险 / 未确认
 
@@ -133,7 +140,7 @@ tools\python\python.exe keypatch\dev\x3s\analyze.py           # 静态地址映�
    若实机键位不符，改 `keypatch/devices/x3s.py` 的 `BTN0_PORT/BTN0_MASK` 重生成即可。
 3. **长按阈值** 30 次扫描 ≈1.5s（与 X3-C 相同，主循环节奏未在 X3-S 实机标定）；
    手感不对改 `BTN_KEYBTN5_TICKS1` 一个常量。
-4. **KEY_ON 是 RAM 版**：重启回普通模式；后续可像 X3-C v2 那样做「设置区字节持久化」。
+4. **掉电持久化开关**：默认 `touch_ui=True` 复用原生 Flash 设置槽 `RAM_DIST (0x20000056)` 实现掉电记忆，并已旁路 CC2500 PA `0x46 → 0xFF`；原「引闪距离」降功率档位改为满功率 KEY 开关。
 5. **双发白名单**沿用 X3-C（0x09/0x1A/0x21/0x29 + property）；若 X3-S 的 Sony 热靴
    触发命令不同，可能需要在白名单里补命令（静态证据见 `keypatch/dev/x3s/NOTES.md`）。
 6. 硬件同步字不是密码学认证：SDR 抓包理论上可克隆。

@@ -24,8 +24,44 @@ import hashlib
 import importlib
 import os
 
-# 已注册的设备 id（顺序 = CLI / studio 里的展示顺序；保持与旧版一致）。
-DEVICE_IDS = ["ad100", "ad200", "ad200proii_mask", "x3c", "x3pro", "x3pros", "x3s", "v1c", "v1s", "v860iiic", "v860iiis", "ad300", "x2tc", "x2ts"]
+# 已注册的设备 id（顺序 = CLI / studio 里的展示顺序；覆盖全部 121 款官方公开固件）。
+DEVICE_IDS = [
+    # ---- AD 外拍灯 / 影室灯系列（17 台）----
+    "ad100", "ad200", "ad200a", "ad200_v1", "ad200proii_mask",
+    "ad300", "ad300proii",
+    "ad400", "ad400proii",
+    "ad600pro", "ad600proii", "ad600bmii", "ad600", "ad600m",
+    "ad1200", "p2400", "ad360iic", "ad360iin",
+    # ---- X3 / X3 Pro 触屏引闪器系列（11 台）----
+    "x3c", "x3s", "x3n", "x3f", "x3o", "x3l",
+    "x3pro", "x3pros", "x3pron", "x3prof", "x3proo",
+    # ---- XPro / XProII 引闪器系列（12 台）----
+    "xpro2c", "xpro2n", "xpro2s", "xpro2f", "xpro2o", "xpro2l",
+    "xproc", "xpron", "xpros", "xprof", "xproo", "xprop",
+    # ---- X2T 引闪器系列（10 台）----
+    "x2tc", "x2ts", "x2tc_z01", "x2tn_z01",
+    "x2tc_v1", "x2tn", "x2ts_v1", "x2tf", "x2to", "x2tp",
+    # ---- X1T / X1R / XR 经典引闪与接收器系列（13 台）----
+    "x1tc", "x1tn", "x1ts", "x1tf", "x1to",
+    "x1rc", "x1rn", "x1rs", "x1rc_g1", "x1rn_g1", "x1rs_g1",
+    "xr", "xrs",
+    # ---- V1 / V1Pro / V100 / V480 / V1mid / Lux Master 热靴灯系列（23 台）----
+    "v1c", "v1s", "v1n", "v1f", "v1o", "v1p",
+    "v1proc", "v1pron", "v1pros", "v1prof", "v1proo",
+    "v100c", "v100n", "v100s", "v100f", "v100o",
+    "v480c", "v480n", "v480s", "v480f", "v480o",
+    "v1midn", "luxmaster",
+    # ---- iT30Pro / iT32 迷你引闪与闪光灯系列（8 台）----
+    "it30proc", "it30pron", "it30pros", "it30prof", "it30proo", "it30prol",
+    "it32", "it32_wz",
+    # ---- V860III / V860II 热靴灯系列（10 台）----
+    "v860iiic", "v860iiis", "v860iiin", "v860iiif", "v860iiio",
+    "v860iic", "v860iin", "v860iis", "v860iif", "v860iio",
+    # ---- TT685 / TT350 / V350 经典机顶灯系列（16 台）----
+    "tt685c", "tt685n", "tt685s", "tt685f", "tt685o",
+    "tt350c", "tt350n", "tt350s", "tt350f", "tt350o", "tt350p",
+    "v350c", "v350n", "v350s", "v350f", "v350o",
+]
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 KEYPATCH_DIR = os.path.dirname(_HERE)          # <repo>/keypatch
@@ -36,7 +72,8 @@ ROOT = os.path.dirname(KEYPATCH_DIR)           # <repo>
 ERRORS: list[dict] = []
 
 # 一个稳定的"设备元数据契约"版本号，studio/文档可引用，方便以后加字段。
-SCHEMA_VERSION = 1
+# v2: 新增 options / usage / features.options 字段（完全向后兼容 v1）。
+SCHEMA_VERSION = 2
 
 
 def _record_error(device_id: str, stage: str, exc) -> dict:
@@ -147,9 +184,9 @@ def list_devices() -> list[dict]:
 
     每个元素：
       id / name / kind / model / firmware_version / image / base / base_hex /
-      sha256 / original_sha256 / out_name / notes / available /
+      sha256 / original_sha256 / out_name / notes / usage / options / available /
       firmware{present,path,path_abs,size,sha256_actual,matches[,error]} /
-      features{verify,container}
+      features{verify,container,options}
 
     约定：
     - `base` 是 int（补丁引擎用），`base_hex` 是 "0x08004800" 字符串（studio JSON API 用）；
@@ -179,6 +216,10 @@ def list_devices() -> list[dict]:
             sha256 = info.get("sha256")
             present = bool(firmware.get("present"))
             matches = firmware.get("matches")
+            raw_opts = info.get("options") or []
+            options_list = [dict(o) for o in raw_opts if isinstance(o, dict)]
+            raw_usage = info.get("usage")
+            usage_info = dict(raw_usage) if isinstance(raw_usage, dict) else raw_usage
             entry = {
                 "id": info.get("id", device_id),
                 "name": info.get("name") or device_id,
@@ -192,6 +233,8 @@ def list_devices() -> list[dict]:
                 "original_sha256": sha256,
                 "out_name": info.get("out_name"),
                 "notes": info.get("notes") or "",
+                "usage": usage_info,
+                "options": options_list,
                 # 现在就能生成补丁：模块在 + 固件在 + sha256 对得上（未声明 sha256 时只要求存在）
                 "available": bool(present and matches is not False),
                 "firmware": firmware,
@@ -201,6 +244,7 @@ def list_devices() -> list[dict]:
                 "features": {
                     "verify": callable(getattr(mod, "verify", None)),
                     "container": (not bool(info.get("container_builtin"))),
+                    "options": bool(options_list),
                 },
             }
         except Exception as exc:  # noqa: BLE001
