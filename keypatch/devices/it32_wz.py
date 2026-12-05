@@ -256,6 +256,14 @@ SPEC = IT30ProSpec(
         tx4_v2_dly_va=0x08030DCC,
         aux_cave_va=0x00000000,
         aux_cave_size=0,
+        od11_loop_sites=(
+            (0x0801FE22, 'bcf1ff0f01d0', 'bcf1fe0f01d2'),
+            (0x0801FE36, 'bcf1ff0f18bf', 'bcf1fe0f38bf'),
+            (0x0801FE60, 'bcf1ff0fe2d0', 'bcf1fe0fe2d2'),
+            (0x0801FE7E, 'bcf1ff0fd3d0', 'bcf1fe0fd3d2'),
+            (0x0801FE98, 'bcf1ff0fc6d0', 'bcf1fe0fc6d2'),
+            (0x0801FEAA, 'bcf1ff0f18bf', 'bcf1fe0f38bf'),
+        ),
     ),
 )
 

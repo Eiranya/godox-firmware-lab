@@ -1140,6 +1140,7 @@ class ITExtSpec:
     aux_cave_va: int = 0
     aux_cave_size: int = 0
     cl46_loop_sites: tuple[tuple[int, str, str], ...] = ()
+    od11_loop_sites: tuple[tuple[int, str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -4979,6 +4980,13 @@ def _plan_it_ext(
                     _off(lva), bytes.fromhex(lorig), bytes.fromhex(lnew),
                     "周期功率钳位循环 0x46(1/128) -> 0x64(1/1024) @ 0x%08X" % lva,
                 ))
+        if od11:
+            for ova, oorig, onew in ext.od11_loop_sites:
+                patches.append((
+                    _off(ova), bytes.fromhex(oorig), bytes.fromhex(onew),
+                    "周期功率钳位循环豁免 0xFE(1.1/1) 与 0xFF(OFF) @ 0x%08X" % ova,
+                ))
+        if u1024:
             patches.append((
                 _off(ext.slider_sync_46_va), bytes.fromhex("4ff04608"), bytes.fromhex("4ff06408"),
                 "滑块同步上限 0x46 -> 0x64 @ 0x%08X" % ext.slider_sync_46_va,
