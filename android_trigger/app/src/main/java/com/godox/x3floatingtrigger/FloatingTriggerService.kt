@@ -13,15 +13,14 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.IBinder
-import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
-import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -30,12 +29,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 
 /**
- * 悬浮窗引闪服务 v1.3.0：
- * 1. 双窗口设计：
- *    - 独立超大号圆形「⚡ 拍」悬浮快门键（76dp，可自由拖拽，横竖屏独立记忆位置，长按试闪）
- *    - 紧凑参数控制面板（支持横屏/竖屏自动适配坐标与位置、可一键折叠为小圆点）
- * 2. 横竖屏双套快门标定坐标：旋转手机自动切换竖屏/横屏标定好的原厂相机快门位置！
- * 3. v3 宽包络 3 连探针无缝粗扫 (0..720ms) + 10ms 单闪精扫锁中心 + 可选双闪抗抖动包络。
+ * 赛博朋克悬浮窗引闪服务 v2.0.0（零 Emoji · 全 Vector SVG · 防休眠 · 自动重连）
  */
 class FloatingTriggerService : Service() {
 
@@ -47,16 +41,13 @@ class FloatingTriggerService : Service() {
     private lateinit var wm: WindowManager
     private lateinit var photoMonitor: PhotoSyncMonitor
 
-    // 窗口 1：控制面板
     private var panelView: View? = null
     private lateinit var panelParams: WindowManager.LayoutParams
 
-    // 窗口 2：独立大号圆形快门按钮
     private var bigShutterView: View? = null
     private lateinit var bigShutterParams: WindowManager.LayoutParams
-    private lateinit var bigShutterInner: TextView
+    private lateinit var bigShutterCore: FrameLayout
 
-    // 窗口 3：快门位置标定红圈
     private var crosshairView: View? = null
 
     private val scheduler = Executors.newSingleThreadScheduledExecutor()
@@ -75,7 +66,8 @@ class FloatingTriggerService : Service() {
     private var minimized: Boolean = false
 
     private lateinit var fullCard: LinearLayout
-    private lateinit var miniOrb: TextView
+    private lateinit var miniOrb: LinearLayout
+    private lateinit var statusDot: View
     private lateinit var tvStatus: TextView
     private lateinit var tvOrientBadge: TextView
     private lateinit var tvDelay: TextView
@@ -83,19 +75,24 @@ class FloatingTriggerService : Service() {
     private lateinit var tvDoubleChip: TextView
     private lateinit var tvDiag: TextView
     private lateinit var tvPower: TextView
-    private lateinit var btnSweep: TextView
-    private lateinit var btnCalib: TextView
+    private lateinit var btnSweep: LinearLayout
+    private lateinit var tvSweepLabel: TextView
+    private lateinit var ivSweepIcon: ImageView
+    private lateinit var tvCalibLabel: TextView
+    private lateinit var btnLamp: LinearLayout
     private lateinit var extraPanel: LinearLayout
 
     private val statusListener: (String, Boolean) -> Unit = { msg, ok ->
         panelView?.post {
             val shortMsg = when {
-                ok && msg.contains("X3 Pro", ignoreCase = true) -> "X3Pro BLE"
+                ok && msg.contains("X3 Pro", ignoreCase = true) -> "X3PRO BLE"
                 ok && msg.contains("X3", ignoreCase = true) -> "X3 USB"
-                else -> msg.take(14)
+                else -> "OFFLINE"
             }
-            tvStatus.text = if (ok) "● $shortMsg" else "○ $shortMsg"
-            tvStatus.setTextColor(Color.parseColor(if (ok) "#4ADE80" else "#FBBF24"))
+            tvStatus.text = shortMsg
+            val c = if (ok) CyberUi.GREEN else CyberUi.AMBER
+            tvStatus.setTextColor(Color.parseColor(c))
+            (statusDot.background as? GradientDrawable)?.setColor(Color.parseColor(c))
         }
     }
 
@@ -120,7 +117,6 @@ class FloatingTriggerService : Service() {
         createControlPanel()
         createBigShutterButton()
         TriggerHub.addListener(statusListener)
-        // 启动时立即自动检测引闪器，并每 2.5 秒巡检热插拔断线自动重连
         TriggerHub.autoDetectAndConnect(this, force = true)
         scheduler.scheduleAtFixedRate({
             if (!TriggerHub.connected) {
@@ -131,12 +127,11 @@ class FloatingTriggerService : Service() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        // 横屏 <-> 竖屏旋转时，自动切换快门坐标、重置大按钮到对应方向记忆位置并防止面板越界
         val land = newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE || Prefs.isLandscape(this)
         panelView?.post {
             refreshOrientationBadge(land)
             val dm = resources.displayMetrics
-            panelParams.x = panelParams.x.coerceIn(dp(6), (dm.widthPixels - dp(220)).coerceAtLeast(dp(6)))
+            panelParams.x = panelParams.x.coerceIn(dp(6), (dm.widthPixels - dp(230)).coerceAtLeast(dp(6)))
             panelParams.y = panelParams.y.coerceIn(dp(20), (dm.heightPixels - dp(120)).coerceAtLeast(dp(20)))
             panelView?.let { runCatching { wm.updateViewLayout(it, panelParams) } }
 
@@ -145,7 +140,7 @@ class FloatingTriggerService : Service() {
             bigShutterParams.y = by.coerceIn(dp(20), (dm.heightPixels - dp(84)).coerceAtLeast(dp(20)))
             bigShutterView?.let { runCatching { wm.updateViewLayout(it, bigShutterParams) } }
 
-            setDiag(if (land) "已切换【横屏】快门坐标" else "已切换【竖屏】快门坐标", "#7DD3FC")
+            setDiag(if (land) "ORIENT: H" else "ORIENT: V", CyberUi.CYAN)
         }
     }
 
@@ -164,13 +159,13 @@ class FloatingTriggerService : Service() {
 
     private fun buildNotification(): Notification {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val ch = NotificationChannel(CH_ID, "神牛悬浮引闪器", NotificationManager.IMPORTANCE_LOW)
+            val ch = NotificationChannel(CH_ID, "GODOX X3 TRIGGER", NotificationManager.IMPORTANCE_LOW)
             (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).createNotificationChannel(ch)
         }
         return NotificationCompat.Builder(this, CH_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("神牛 X3/X3Pro 悬浮引闪运行中")
-            .setContentText("支持横竖屏独立快门标定 · 独立大号圆形快门按钮")
+            .setContentTitle("GODOX X3 / X3 PRO")
+            .setContentText("OVERLAY ACTIVE")
             .setOngoing(true)
             .build()
     }
@@ -183,19 +178,10 @@ class FloatingTriggerService : Service() {
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
-    private fun dp(v: Int): Int =
-        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
-
-    private fun makeBg(colorHex: String, radiusDp: Int = 14, strokeHex: String? = null, strokeDp: Int = 1): GradientDrawable =
-        GradientDrawable().apply {
-            setColor(Color.parseColor(colorHex))
-            if (strokeHex != null) setStroke(dp(strokeDp), Color.parseColor(strokeHex))
-            cornerRadius = dp(radiusDp).toFloat()
-        }
+    private fun dp(v: Int): Int = CyberUi.dp(this, v)
 
     /**
-     * 窗口 2：独立超大号圆形快门按钮（76dp x 76dp）
-     * 短按 = 同步拍照 + 引闪；长按 = TEST 试闪；按住拖动可任意摆放。
+     * 窗口 2：独立 76dp 霓虹圆形快门键（全 SVG 闪电，短按同步拍摄，长按 TEST 试闪，拖动定位）
      */
     private fun createBigShutterButton() {
         val land = Prefs.isLandscape(this)
@@ -215,20 +201,30 @@ class FloatingTriggerService : Service() {
         }
 
         val outerRing = FrameLayout(this).apply {
-            background = makeBg("#770B1220", 44, "#CC00D4FF", 2)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#8806080F"))
+                setStroke(dp(2), Color.parseColor("#CC00F0FF"))
+            }
             setPadding(dp(6), dp(6), dp(6), dp(6))
         }
-        bigShutterInner = TextView(this).apply {
-            text = "⚡\n拍"
-            textSize = 17f
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#050A14"))
-            background = makeBg("#F200D4FF", 36, "#BAE6FD", 2)
-            width = dp(66)
-            height = dp(66)
+
+        bigShutterCore = FrameLayout(this).apply {
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                intArrayOf(Color.parseColor(CyberUi.CYAN), Color.parseColor(CyberUi.BLUE))
+            ).apply {
+                shape = GradientDrawable.OVAL
+                setStroke(dp(2), Color.parseColor("#E0F2FE"))
+            }
+            layoutParams = FrameLayout.LayoutParams(dp(64), dp(64))
+            addView(
+                CyberUi.icon(this@FloatingTriggerService, R.drawable.ic_cyber_bolt, 28, CyberUi.BG).apply {
+                    layoutParams = FrameLayout.LayoutParams(dp(28), dp(28), Gravity.CENTER)
+                }
+            )
         }
-        outerRing.addView(bigShutterInner)
+        outerRing.addView(bigShutterCore)
 
         var initX = 0
         var initY = 0
@@ -246,8 +242,8 @@ class FloatingTriggerService : Service() {
                     touchY = ev.rawY
                     downTime = System.currentTimeMillis()
                     moved = false
-                    bigShutterInner.scaleX = 0.92f
-                    bigShutterInner.scaleY = 0.92f
+                    bigShutterCore.scaleX = 0.90f
+                    bigShutterCore.scaleY = 0.90f
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
@@ -262,15 +258,15 @@ class FloatingTriggerService : Service() {
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    bigShutterInner.scaleX = 1.0f
-                    bigShutterInner.scaleY = 1.0f
+                    bigShutterCore.scaleX = 1.0f
+                    bigShutterCore.scaleY = 1.0f
                     if (moved) {
                         Prefs.setBigBtnPos(this, bigShutterParams.x, bigShutterParams.y, Prefs.isLandscape(this))
                     } else if (ev.action == MotionEvent.ACTION_UP) {
                         val heldMs = System.currentTimeMillis() - downTime
                         if (heldMs >= 550) {
                             val ok = TriggerHub.fire(1)
-                            setDiag(if (ok) "⚡ 长按试闪 (TEST) 成功" else "❌ 引闪器未连接", if (ok) "#4ADE80" else "#F87171")
+                            setDiag(if (ok) "TEST FIRE OK" else "TRIGGER OFFLINE", if (ok) CyberUi.GREEN else CyberUi.RED)
                         } else {
                             triggerSyncedShot()
                         }
@@ -286,7 +282,7 @@ class FloatingTriggerService : Service() {
     }
 
     /**
-     * 窗口 1：紧凑控制面板（支持折叠、横竖屏标识、自动测延迟、双闪保险）
+     * 窗口 1：赛博朋克紧凑悬浮控制台
      */
     private fun createControlPanel() {
         panelParams = WindowManager.LayoutParams(
@@ -300,21 +296,21 @@ class FloatingTriggerService : Service() {
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             x = dp(10)
-            y = dp(70)
+            y = dp(64)
         }
 
         val wrapper = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
-        // 面板最小化圆点（不影响大号独立快门按钮！）
-        miniOrb = TextView(this).apply {
-            text = "⚙"
-            textSize = 18f
+        miniOrb = LinearLayout(this).apply {
             gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#00D4FF"))
-            background = makeBg("#E60B1220", 20, "#00D4FF", 1)
-            width = dp(40)
-            height = dp(40)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#E606080F"))
+                setStroke(dp(1), Color.parseColor(CyberUi.CYAN))
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(42), dp(42))
             visibility = View.GONE
+            addView(CyberUi.icon(this@FloatingTriggerService, R.drawable.ic_cyber_settings, 20, CyberUi.CYAN))
             setOnClickListener { setMinimized(false) }
         }
         enableDrag(miniOrb, panelParams, wrapper, allowClick = true)
@@ -322,7 +318,7 @@ class FloatingTriggerService : Service() {
 
         fullCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = makeBg("#E60B1220", 14, "#5500D4FF", 1)
+            background = CyberUi.box(this@FloatingTriggerService, "#E606080F", "#8800F0FF", 14, 1)
             setPadding(dp(9), dp(7), dp(9), dp(8))
         }
 
@@ -331,84 +327,125 @@ class FloatingTriggerService : Service() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
+        statusDot = CyberUi.statusDot(this, if (TriggerHub.connected) CyberUi.GREEN else CyberUi.AMBER, 7).apply {
+            (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(5)
+        }
         tvStatus = TextView(this).apply {
-            text = "○ ${TriggerHub.lastStatus}"
+            text = if (TriggerHub.connected) "X3 READY" else "OFFLINE"
             textSize = 10.5f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor("#FBBF24"))
-            maxWidth = dp(112)
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor(if (TriggerHub.connected) CyberUi.GREEN else CyberUi.AMBER))
             isSingleLine = true
         }
         tvOrientBadge = TextView(this).apply {
-            textSize = 9.5f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor("#BAE6FD"))
-            background = makeBg("#0F2942", 5, "#38BDF8")
-            setPadding(dp(5), dp(2), dp(5), dp(2))
+            textSize = 10f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor(CyberUi.CYAN))
+            background = CyberUi.box(this@FloatingTriggerService, "#0C2135", CyberUi.CYAN, 5, 1)
+            setPadding(dp(5), dp(1), dp(5), dp(1))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginStart = dp(6)
+                marginEnd = dp(6)
+            }
+        }
+        header.addView(statusDot)
+        header.addView(tvStatus, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        header.addView(tvOrientBadge)
+        header.addView(makeSvgMiniBtn(R.drawable.ic_cyber_min, CyberUi.SUBTEXT) { setMinimized(true) })
+        header.addView(makeSvgMiniBtn(R.drawable.ic_cyber_settings, CyberUi.CYAN) {
+            expandedSettings = !expandedSettings
+            extraPanel.visibility = if (expandedSettings) View.VISIBLE else View.GONE
+        })
+        header.addView(makeSvgMiniBtn(R.drawable.ic_cyber_close, CyberUi.RED, marginEndDp = 0) { stopSelf() })
+        enableDrag(header, panelParams, wrapper)
+        fullCard.addView(header)
+
+        // 工具行：SYNC + TEST + 2X + AUTO
+        val toolRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(7), 0, dp(6))
+        }
+        ivSweepIcon = CyberUi.icon(this, R.drawable.ic_cyber_radar, 14, CyberUi.BG).apply {
+            (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(4)
+        }
+        tvSweepLabel = TextView(this).apply {
+            text = "SYNC"
+            textSize = 11f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor(CyberUi.BG))
+        }
+        btnSweep = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            background = CyberUi.gradientBox(this@FloatingTriggerService, CyberUi.CYAN, CyberUi.BLUE, 8)
+            setPadding(dp(9), dp(5), dp(9), dp(5))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { marginEnd = dp(4) }
-        }
-        header.addView(tvStatus, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        header.addView(tvOrientBadge)
-        header.addView(makeMiniBtn("—") { setMinimized(true) })
-        header.addView(makeMiniBtn("⚙") {
-            expandedSettings = !expandedSettings
-            extraPanel.visibility = if (expandedSettings) View.VISIBLE else View.GONE
-        })
-        header.addView(makeMiniBtn("✕") { stopSelf() })
-        enableDrag(header, panelParams, wrapper)
-        fullCard.addView(header)
-
-        // 工具行：✨宽域测延迟 + TEST + 双闪开关 + 自动纠偏
-        val toolRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(6), 0, dp(5))
-        }
-        btnSweep = TextView(this).apply {
-            text = "✨自动测延迟"
-            textSize = 11.5f
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#0B0D12"))
-            background = makeBg("#38BDF8", 8)
-            setPadding(dp(9), dp(6), dp(9), dp(6))
+            addView(ivSweepIcon)
+            addView(tvSweepLabel)
             setOnClickListener { toggleAutoSweep() }
         }
-        val btnTest = makeMiniBtn("TEST") {
-            val ok = TriggerHub.fire(1)
-            setDiag(if (ok) "⚡ TEST 发送成功" else "❌ TEST 失败：请先连 X3/X3Pro", if (ok) "#4ADE80" else "#F87171")
+        val btnTest = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            background = CyberUi.box(this@FloatingTriggerService, CyberUi.SURFACE_ALT, CyberUi.BORDER, 8)
+            setPadding(dp(7), dp(5), dp(7), dp(5))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(4) }
+            addView(CyberUi.icon(this@FloatingTriggerService, R.drawable.ic_cyber_bolt, 13, CyberUi.CYAN).apply {
+                (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(3)
+            })
+            addView(TextView(this@FloatingTriggerService).apply {
+                text = "TEST"
+                textSize = 10.5f
+                typeface = Typeface.MONOSPACE
+                setTextColor(Color.parseColor(CyberUi.TEXT))
+            })
+            setOnClickListener {
+                val ok = TriggerHub.fire(1)
+                setDiag(if (ok) "TEST OK" else "TRIGGER OFFLINE", if (ok) CyberUi.GREEN else CyberUi.RED)
+            }
         }
         tvDoubleChip = TextView(this).apply {
             textSize = 10.5f
-            typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(6), dp(5), dp(6), dp(5))
+            typeface = Typeface.MONOSPACE
+            setPadding(dp(7), dp(5), dp(7), dp(5))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(4) }
             setOnClickListener {
                 doubleFlashOn = !doubleFlashOn
                 Prefs.setDoubleFlashEnabled(this@FloatingTriggerService, doubleFlashOn)
                 refreshChips()
-                setDiag(if (doubleFlashOn) "⚡⚡ 双闪抗抖动已开 (Δt & +16ms)" else "单闪模式", "#FBBF24")
+                setDiag(if (doubleFlashOn) "2X FLASH ON (+16ms)" else "1X FLASH", CyberUi.AMBER)
             }
         }
         tvAutoChip = TextView(this).apply {
             textSize = 10.5f
-            typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(6), dp(5), dp(6), dp(5))
+            typeface = Typeface.MONOSPACE
+            setPadding(dp(7), dp(5), dp(7), dp(5))
             setOnClickListener {
                 autoMonitorOn = !autoMonitorOn
                 Prefs.setAutoMonitorEnabled(this@FloatingTriggerService, autoMonitorOn)
                 refreshChips()
             }
         }
-        toolRow.addView(btnSweep, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(4) })
+        toolRow.addView(btnSweep)
         toolRow.addView(btnTest)
-        toolRow.addView(tvDoubleChip, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(3) })
+        toolRow.addView(tvDoubleChip)
         toolRow.addView(tvAutoChip)
         fullCard.addView(toolRow)
 
-        // 延迟微调行：-50 -10 Δt +10 +50
+        // 延迟微调行
         val delayRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -416,64 +453,79 @@ class FloatingTriggerService : Service() {
         tvDelay = TextView(this).apply {
             text = "Δt ${delayMs}ms"
             textSize = 12f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor("#F8FAFC"))
-            setPadding(dp(5), 0, dp(5), 0)
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor(CyberUi.CYAN))
+            setPadding(dp(6), 0, dp(6), 0)
         }
-        delayRow.addView(makeMiniBtn("-50") { adjustDelay(-50) })
-        delayRow.addView(makeMiniBtn("-10") { adjustDelay(-10) })
+        delayRow.addView(makeMonoBtn("-50") { adjustDelay(-50) })
+        delayRow.addView(makeMonoBtn("-10") { adjustDelay(-10) })
         delayRow.addView(tvDelay)
-        delayRow.addView(makeMiniBtn("+10") { adjustDelay(10) })
-        delayRow.addView(makeMiniBtn("+50") { adjustDelay(50) })
+        delayRow.addView(makeMonoBtn("+10") { adjustDelay(10) })
+        delayRow.addView(makeMonoBtn("+50", marginEndDp = 0) { adjustDelay(50) })
         fullCard.addView(delayRow)
 
-        // 实时诊断状态条
+        // 单行极简状态读数
         tvDiag = TextView(this).apply {
-            text = "大圆键拍照(长按试闪) · 点⚙标定当前方向快门"
-            textSize = 10.5f
-            setTextColor(Color.parseColor("#93C5FD"))
+            text = "READY"
+            textSize = 10f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor(CyberUi.SUBTEXT))
             setPadding(dp(2), dp(5), dp(2), 0)
-            maxWidth = dp(255)
+            maxWidth = dp(248)
             isSingleLine = true
         }
         fullCard.addView(tvDiag)
 
-        // 折叠设置区
+        // 折叠扩展区
         extraPanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
             setPadding(0, dp(7), 0, 0)
         }
-        btnCalib = TextView(this).apply {
-            textSize = 12f
+
+        val quickRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        tvCalibLabel = TextView(this).apply {
+            textSize = 11.5f
             typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor(CyberUi.CYAN))
+        }
+        val btnCalib = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
-            background = makeBg("#1E3A8A", 9, "#3B82F6")
+            background = CyberUi.box(this@FloatingTriggerService, "#0C2135", CyberUi.CYAN, 8)
             setPadding(dp(10), dp(7), dp(10), dp(7))
+            addView(CyberUi.icon(this@FloatingTriggerService, R.drawable.ic_cyber_target, 15, CyberUi.CYAN).apply {
+                (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(5)
+            })
+            addView(tvCalibLabel)
             setOnClickListener { showCrosshairCalibrator() }
         }
-        extraPanel.addView(btnCalib)
-
-        val btnAi = TextView(this).apply {
-            text = "🎨 幻梦 AI 修图（直修刚拍照片）"
-            textSize = 12f
-            typeface = Typeface.DEFAULT_BOLD
+        val btnAi = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#FBBF24"))
-            background = makeBg("#261D0D", 9, "#F59E0B")
+            background = CyberUi.box(this@FloatingTriggerService, "#240C1E", CyberUi.MAGENTA, 8)
             setPadding(dp(10), dp(7), dp(10), dp(7))
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(6)
-            }
+            addView(CyberUi.icon(this@FloatingTriggerService, R.drawable.ic_cyber_spark, 15, CyberUi.MAGENTA).apply {
+                (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(5)
+            })
+            addView(TextView(this@FloatingTriggerService).apply {
+                text = "AI 修图"
+                textSize = 11.5f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.parseColor(CyberUi.MAGENTA))
+            })
             setOnClickListener {
-                val i = Intent(this@FloatingTriggerService, AiRetouchActivity::class.java).apply {
+                startActivity(Intent(this@FloatingTriggerService, AiRetouchActivity::class.java).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                startActivity(i)
+                })
             }
         }
-        extraPanel.addView(btnAi)
+        quickRow.addView(btnCalib, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
+        quickRow.addView(btnAi, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        extraPanel.addView(quickRow)
 
         val pwrRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -481,40 +533,38 @@ class FloatingTriggerService : Service() {
             setPadding(0, dp(6), 0, 0)
         }
         tvPower = TextView(this).apply {
-            text = "A组:${formatPower(groupAPwr)}"
+            text = "A ${formatPower(groupAPwr)}"
             textSize = 11.5f
-            setTextColor(Color.parseColor("#E2E8F0"))
-            setPadding(dp(5), 0, dp(5), 0)
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor(CyberUi.TEXT))
+            setPadding(dp(8), 0, dp(8), 0)
         }
-        pwrRow.addView(makeMiniBtn("A-") { adjustGroupAPower(-10) })
-        pwrRow.addView(tvPower)
-        pwrRow.addView(makeMiniBtn("A+") { adjustGroupAPower(10) })
-        pwrRow.addView(makeMiniBtn("造型灯") {
+        btnLamp = makeSvgMiniBtn(R.drawable.ic_cyber_lamp, CyberUi.SUBTEXT, marginEndDp = 0) {
             modelingOn = !modelingOn
             TriggerHub.setModelingLamp(modelingOn)
-            setDiag(if (modelingOn) "💡 造型灯 ON" else "造型灯 OFF", "#FBBF24")
-        })
+            refreshLampBtn()
+            setDiag(if (modelingOn) "LAMP ON" else "LAMP OFF", CyberUi.AMBER)
+        }
+        pwrRow.addView(makeMonoBtn("A-") { adjustGroupAPower(-10) })
+        pwrRow.addView(tvPower)
+        pwrRow.addView(makeMonoBtn("A+") { adjustGroupAPower(10) })
+        pwrRow.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+        pwrRow.addView(btnLamp)
         extraPanel.addView(pwrRow)
 
-        extraPanel.addView(TextView(this).apply {
-            text = "测延迟建议：闪光灯设 1/32~1/64 · 专业模式快门 1/15s · MF 对焦"
-            textSize = 10f
-            setTextColor(Color.parseColor("#94A3B8"))
-            setPadding(0, dp(5), 0, 0)
-        })
         fullCard.addView(extraPanel)
-
         wrapper.addView(fullCard)
         panelView = wrapper
         wm.addView(wrapper, panelParams)
 
         refreshChips()
+        refreshLampBtn()
         refreshOrientationBadge(Prefs.isLandscape(this))
     }
 
     private fun refreshOrientationBadge(landscape: Boolean) {
-        tvOrientBadge.text = if (landscape) "横屏" else "竖屏"
-        btnCalib.text = if (landscape) "🎯 标定【横屏】原厂快门位置" else "🎯 标定【竖屏】原厂快门位置"
+        tvOrientBadge.text = if (landscape) "H" else "V"
+        tvCalibLabel.text = if (landscape) "横屏标定" else "竖屏标定"
     }
 
     private fun setMinimized(min: Boolean) {
@@ -524,28 +574,42 @@ class FloatingTriggerService : Service() {
     }
 
     private fun refreshChips() {
-        tvAutoChip.text = if (autoMonitorOn) "自动:开" else "自动:关"
-        tvAutoChip.setTextColor(Color.parseColor(if (autoMonitorOn) "#4ADE80" else "#94A3B8"))
-        tvAutoChip.background = makeBg(if (autoMonitorOn) "#14532D" else "#1E293B", 6, if (autoMonitorOn) "#22C55E" else "#334155")
+        tvAutoChip.text = if (autoMonitorOn) "AUTO" else "MAN"
+        tvAutoChip.setTextColor(Color.parseColor(if (autoMonitorOn) CyberUi.GREEN else CyberUi.MUTED))
+        tvAutoChip.background = CyberUi.box(this, if (autoMonitorOn) "#072617" else CyberUi.SURFACE_ALT, if (autoMonitorOn) CyberUi.GREEN else CyberUi.BORDER, 8)
 
-        tvDoubleChip.text = if (doubleFlashOn) "双闪:开" else "单闪"
-        tvDoubleChip.setTextColor(Color.parseColor(if (doubleFlashOn) "#FDE047" else "#94A3B8"))
-        tvDoubleChip.background = makeBg(if (doubleFlashOn) "#422006" else "#1E293B", 6, if (doubleFlashOn) "#F59E0B" else "#334155")
+        tvDoubleChip.text = if (doubleFlashOn) "2X" else "1X"
+        tvDoubleChip.setTextColor(Color.parseColor(if (doubleFlashOn) CyberUi.AMBER else CyberUi.MUTED))
+        tvDoubleChip.background = CyberUi.box(this, if (doubleFlashOn) "#2B1E05" else CyberUi.SURFACE_ALT, if (doubleFlashOn) CyberUi.AMBER else CyberUi.BORDER, 8)
     }
 
-    private fun makeMiniBtn(label: String, onClick: () -> Unit): TextView =
+    private fun refreshLampBtn() {
+        btnLamp.background = CyberUi.box(this, if (modelingOn) "#2B1E05" else CyberUi.SURFACE_ALT, if (modelingOn) CyberUi.AMBER else CyberUi.BORDER, 7)
+        (btnLamp.getChildAt(0) as? ImageView)?.setColorFilter(Color.parseColor(if (modelingOn) CyberUi.AMBER else CyberUi.SUBTEXT))
+    }
+
+    private fun makeSvgMiniBtn(resId: Int, tintHex: String, marginEndDp: Int = 4, onClick: () -> Unit): LinearLayout =
+        LinearLayout(this).apply {
+            gravity = Gravity.CENTER
+            background = CyberUi.box(this@FloatingTriggerService, CyberUi.SURFACE_ALT, CyberUi.BORDER, 7)
+            layoutParams = LinearLayout.LayoutParams(dp(26), dp(26)).apply { marginEnd = dp(marginEndDp) }
+            addView(CyberUi.icon(this@FloatingTriggerService, resId, 14, tintHex))
+            setOnClickListener { onClick() }
+        }
+
+    private fun makeMonoBtn(label: String, marginEndDp: Int = 4, onClick: () -> Unit): TextView =
         TextView(this).apply {
             text = label
             textSize = 11f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor("#E2E8F0"))
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor(CyberUi.TEXT))
             gravity = Gravity.CENTER
-            background = makeBg("#1F2735", 6, "#334155")
-            setPadding(dp(7), dp(5), dp(7), dp(5))
+            background = CyberUi.box(this@FloatingTriggerService, CyberUi.SURFACE_ALT, CyberUi.BORDER, 7)
+            setPadding(dp(8), dp(4), dp(8), dp(4))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { marginEnd = dp(3) }
+            ).apply { marginEnd = dp(marginEndDp) }
             setOnClickListener { onClick() }
         }
 
@@ -560,7 +624,7 @@ class FloatingTriggerService : Service() {
     private fun adjustGroupAPower(delta: Int) {
         groupAPwr = (groupAPwr + delta).coerceIn(0, 100)
         Prefs.setGroupAPower(this, groupAPwr)
-        tvPower.text = "A组:${formatPower(groupAPwr)}"
+        tvPower.text = "A ${formatPower(groupAPwr)}"
         TriggerHub.setGroupPower(0, groupAPwr)
     }
 
@@ -570,39 +634,32 @@ class FloatingTriggerService : Service() {
         return "1/$denom"
     }
 
-    private fun setDiag(msg: String, colorHex: String = "#93C5FD") {
+    private fun setDiag(msg: String, colorHex: String = CyberUi.CYAN) {
         panelView?.post {
             tvDiag.text = msg
             tvDiag.setTextColor(Color.parseColor(colorHex))
         }
     }
 
-    /**
-     * 单次协同拍摄（自动按当前横/竖屏取快门坐标；支持单闪或双闪抗抖动包络）
-     */
     private fun triggerSyncedShot() {
         if (sweeping.get()) {
-            setDiag("正在自动扫描延迟中，请稍候...", "#FBBF24")
+            setDiag("SWEEPING...", CyberUi.AMBER)
             return
         }
         val acc = ShutterAccessibilityService.instance
         if (acc == null) {
-            setDiag("❌ 无障碍未开启！请先在系统设置打开", "#F87171")
+            setDiag("NEED ACCESSIBILITY", CyberUi.RED)
             return
         }
         val land = Prefs.isLandscape(this)
         val (sx, sy) = Prefs.getShutterPos(this, land)
         val prevPhotoId = if (autoMonitorOn) (photoMonitor.queryLatestPhoto()?.id ?: -1L) else -1L
         val curDelay = delayMs.toLong()
-        setDiag("${if (land) "横" else "竖"}(${sx.toInt()},${sy.toInt()}) Δt=${curDelay}ms...", "#FBBF24")
+        setDiag("${if (land) "H" else "V"}(${sx.toInt()},${sy.toInt()}) Δt=${curDelay}ms", CyberUi.AMBER)
 
-        val dispatched = acc.tapShutter(
-            sx,
-            sy,
-            onCancelled = { setDiag("⚠️ 快门手势被取消，请重新标定", "#F87171") }
-        )
+        val dispatched = acc.tapShutter(sx, sy, onCancelled = { setDiag("GESTURE CANCELLED", CyberUi.RED) })
         if (!dispatched) {
-            setDiag("❌ 无障碍手势派发失败", "#F87171")
+            setDiag("TAP FAILED", CyberUi.RED)
             return
         }
 
@@ -612,14 +669,14 @@ class FloatingTriggerService : Service() {
                 scheduler.schedule({ TriggerHub.fire(1) }, 16L, TimeUnit.MILLISECONDS)
             }
             if (!ok) {
-                setDiag("⚠️ 快门已点，但引闪器未连接", "#FBBF24")
+                setDiag("SHOT OK / NO TRIGGER", CyberUi.AMBER)
                 return@schedule
             }
             if (!autoMonitorOn) {
-                setDiag("✅ 拍摄+引闪完成 (Δt=${curDelay}ms)", "#4ADE80")
+                setDiag("FIRED Δt=${curDelay}ms", CyberUi.GREEN)
                 return@schedule
             }
-            setDiag("🔍 差分测光监测中...", "#93C5FD")
+            setDiag("ANALYZING...", CyberUi.CYAN)
             worker.execute {
                 val analysis = photoMonitor.waitForNewPhotoAndAnalyze(
                     previousId = prevPhotoId,
@@ -627,15 +684,15 @@ class FloatingTriggerService : Service() {
                     timeoutMs = 2600L
                 )
                 if (analysis == null) {
-                    setDiag("✅ 引闪完成 (未读到新照，请授相册权限)", "#94A3B8")
+                    setDiag("FIRED (NO MEDIA)", CyberUi.SUBTEXT)
                 } else {
                     if (analysis.suggestedDeltaMs != 0) {
                         setDelayAbsolute(delayMs + analysis.suggestedDeltaMs)
                     }
                     val color = when (analysis.verdict) {
-                        SyncAnalyzer.SyncVerdict.PERFECT -> "#4ADE80"
-                        SyncAnalyzer.SyncVerdict.NO_FLASH -> "#F87171"
-                        else -> "#FBBF24"
+                        SyncAnalyzer.SyncVerdict.PERFECT -> CyberUi.GREEN
+                        SyncAnalyzer.SyncVerdict.NO_FLASH -> CyberUi.RED
+                        else -> CyberUi.AMBER
                     }
                     setDiag(analysis.summary, color)
                 }
@@ -643,30 +700,24 @@ class FloatingTriggerService : Service() {
         }, curDelay, TimeUnit.MILLISECONDS)
     }
 
-    /**
-     * v3 宽包络无缝粗扫 (0..720ms) + 10ms 单闪精扫锁中心：
-     * - 阶段 0：不引闪拍 1 张环境光基准照
-     * - 阶段 1：12 档 60ms 步进，每档在 [T, T+20ms, T+40ms] 发 3 连轻探针（无缝覆盖 0..720ms 零死角！）
-     * - 阶段 2：命中后切回单闪，在 [hitT-10 .. hitT+50] 以 10ms 步进精测，能量加权质心锁定曝光窗口正中！
-     */
     private fun toggleAutoSweep() {
         if (sweeping.get()) {
             sweeping.set(false)
-            setDiag("已停止自动测延迟", "#94A3B8")
-            panelView?.post { btnSweep.text = "✨自动测延迟" }
+            setDiag("SWEEP STOPPED", CyberUi.SUBTEXT)
+            panelView?.post { tvSweepLabel.text = "SYNC" }
             return
         }
         val acc = ShutterAccessibilityService.instance
         if (acc == null) {
-            setDiag("❌ 请先开启无障碍快门服务再测延迟", "#F87171")
+            setDiag("NEED ACCESSIBILITY", CyberUi.RED)
             return
         }
         if (!TriggerHub.connected) {
-            setDiag("❌ 请先连接 X3 或 X3 Pro 引闪器", "#F87171")
+            setDiag("TRIGGER OFFLINE", CyberUi.RED)
             return
         }
         sweeping.set(true)
-        panelView?.post { btnSweep.text = "■停止" }
+        panelView?.post { tvSweepLabel.text = "STOP" }
         val land = Prefs.isLandscape(this)
         val (sx, sy) = Prefs.getShutterPos(this, land)
 
@@ -695,23 +746,21 @@ class FloatingTriggerService : Service() {
 
         worker.execute {
             try {
-                // 阶段 0：无闪光基准照
-                setDiag("✨ [0/2] 采集环境光基准(不闪)...", "#7DD3FC")
+                setDiag("[0/2] BASELINE...", CyberUi.CYAN)
                 val baseZones = shootWithPulseOffsets(emptyList())
                 if (baseZones == null) {
-                    setDiag("❌ 未读到相机照片！请标定快门并授相册权限", "#F87171")
+                    setDiag("NO PHOTO / CALIBRATE", CyberUi.RED)
                     return@execute
                 }
                 cachedBaseline = baseZones
                 Thread.sleep(380)
 
-                // 阶段 1：宽包络 3 连探针无缝粗扫 0..720ms
                 var hitStartMs: Int? = null
                 var bestCoarseDelta = -999.0
                 val starts = SyncAnalyzer.WIDE_PROBE_STARTS_MS
                 for ((idx, startMs) in starts.withIndex()) {
                     if (!sweeping.get()) break
-                    setDiag("✨ [1/2] 宽扫 ${idx + 1}/${starts.size} (${startMs}~${startMs + 40}ms)...", "#7DD3FC")
+                    setDiag("[1/2] PROBE ${idx + 1}/${starts.size} ${startMs}ms", CyberUi.CYAN)
                     val pulses = SyncAnalyzer.WIDE_PROBE_OFFSETS_MS.map { startMs + it }
                     val zones = shootWithPulseOffsets(pulses)
                     if (zones != null) {
@@ -719,7 +768,7 @@ class FloatingTriggerService : Service() {
                         if (a.deltaLuma > bestCoarseDelta) bestCoarseDelta = a.deltaLuma
                         if (a.verdict != SyncAnalyzer.SyncVerdict.NO_FLASH) {
                             hitStartMs = startMs
-                            setDiag("★ 宽扫命中 ${startMs}~${startMs + 40}ms (Δ+${a.deltaLuma.toInt()}) 进精扫!", "#4ADE80")
+                            setDiag("HIT ${startMs}~${startMs + 40}ms Δ+${a.deltaLuma.toInt()}", CyberUi.GREEN)
                             Thread.sleep(450)
                             break
                         }
@@ -728,18 +777,17 @@ class FloatingTriggerService : Service() {
                 }
 
                 if (hitStartMs == null) {
-                    val msg = "❌ 0~720ms 未检到闪光(最大Δ${bestCoarseDelta.toInt()}) 请降ISO/快门1/15s"
+                    val msg = "NO FLASH 0~720ms (MAX Δ${bestCoarseDelta.toInt()})"
                     Prefs.setLastCalibSummary(this, msg)
-                    setDiag(msg, "#F87171")
+                    setDiag(msg, CyberUi.RED)
                     return@execute
                 }
 
-                // 阶段 2：在命中区间内 15ms 步进单闪精扫，越过前帘起扫期锁定全画幅均匀区！
                 val fineSamples = mutableListOf<SyncAnalyzer.SweepSample>()
                 val fineList = SyncAnalyzer.buildFineSweep(hitStartMs)
                 for ((idx, tMs) in fineList.withIndex()) {
                     if (!sweeping.get()) break
-                    setDiag("✨ [2/2] 精扫 ${idx + 1}/${fineList.size} (${tMs}ms)...", "#38BDF8")
+                    setDiag("[2/2] FINE ${idx + 1}/${fineList.size} ${tMs}ms", CyberUi.CYAN)
                     val zones = shootWithPulseOffsets(listOf(tMs))
                     if (zones != null) {
                         val a = SyncAnalyzer.analyzeWithBaseline(zones, baseZones)
@@ -751,14 +799,13 @@ class FloatingTriggerService : Service() {
                     Thread.sleep(420)
                 }
 
-                // 若精扫末尾仍是前帘偏早半边亮 (TOO_EARLY)，自动向右延伸找真正的全亮区！
                 val hasPerfectAlready = fineSamples.any { it.analysis.verdict == SyncAnalyzer.SyncVerdict.PERFECT }
                 val lastSample = fineSamples.maxByOrNull { it.delayMs }
                 if (sweeping.get() && !hasPerfectAlready && lastSample != null && lastSample.analysis.verdict == SyncAnalyzer.SyncVerdict.TOO_EARLY) {
                     val extList = SyncAnalyzer.buildExtendRightSweep(lastSample.delayMs)
                     for ((idx, tMs) in extList.withIndex()) {
                         if (!sweeping.get()) break
-                        setDiag("✨ [延伸] 避开前帘 ${idx + 1}/${extList.size} (${tMs}ms)...", "#38BDF8")
+                        setDiag("[EXT] ${idx + 1}/${extList.size} ${tMs}ms", CyberUi.CYAN)
                         val zones = shootWithPulseOffsets(listOf(tMs))
                         if (zones != null) {
                             val a = SyncAnalyzer.analyzeWithBaseline(zones, baseZones)
@@ -773,20 +820,20 @@ class FloatingTriggerService : Service() {
                 if (best != null && best.hitFlash) {
                     setDelayAbsolute(best.bestDelayMs)
                     val a = best.bestSample.analysis
-                    val tag = if (best.hasPerfectFrame) "🟢全亮锁定" else "🟡已推离前帘"
-                    val msg = "$tag Δt=${best.bestDelayMs}ms (Δ+${a.deltaLuma.toInt()} 匀${(a.uniformity * 100).toInt()}%)"
-                    Prefs.setLastCalibSummary(this, "$msg · 推荐1/8s单闪")
-                    setDiag(msg, if (best.hasPerfectFrame) "#4ADE80" else "#FBBF24")
+                    val tag = if (best.hasPerfectFrame) "LOCKED" else "PUSHED"
+                    val msg = "$tag Δt=${best.bestDelayMs}ms (Δ+${a.deltaLuma.toInt()} ${(a.uniformity * 100).toInt()}%)"
+                    Prefs.setLastCalibSummary(this, msg)
+                    setDiag(msg, if (best.hasPerfectFrame) CyberUi.GREEN else CyberUi.AMBER)
                 } else {
                     val fallback = hitStartMs + 45
                     setDelayAbsolute(fallback)
-                    val msg = "⚡ 建议 Δt=${fallback}ms (快门调至1/8s并切回单闪)"
+                    val msg = "EST Δt=${fallback}ms"
                     Prefs.setLastCalibSummary(this, msg)
-                    setDiag(msg, "#FBBF24")
+                    setDiag(msg, CyberUi.AMBER)
                 }
             } finally {
                 sweeping.set(false)
-                panelView?.post { btnSweep.text = "✨自动测延迟" }
+                panelView?.post { tvSweepLabel.text = "SYNC" }
             }
         }
     }
@@ -802,34 +849,42 @@ class FloatingTriggerService : Service() {
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             overlayWindowType(),
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = (sx - dp(26)).toInt()
-            y = (sy - dp(26)).toInt()
+            x = (sx - dp(28)).toInt()
+            y = (sy - dp(28)).toInt()
         }
 
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
         }
-        val target = TextView(this).apply {
-            text = "⊕"
-            textSize = 30f
-            setTextColor(Color.parseColor("#EF4444"))
-            gravity = Gravity.CENTER
-            background = makeBg("#66EF4444", 26, "#FCA5A5")
-            width = dp(52)
-            height = dp(52)
+        val target = FrameLayout(this).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#55FF2A85"))
+                setStroke(dp(2), Color.parseColor(CyberUi.MAGENTA))
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(56), dp(56))
+            addView(CyberUi.icon(this@FloatingTriggerService, R.drawable.ic_cyber_target, 28, CyberUi.TEXT).apply {
+                layoutParams = FrameLayout.LayoutParams(dp(28), dp(28), Gravity.CENTER)
+            })
         }
         val btnLock = TextView(this).apply {
-            text = if (land) "锁定横屏快门" else "锁定竖屏快门"
+            text = if (land) "LOCK H" else "LOCK V"
             textSize = 11f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.WHITE)
-            background = makeBg("#DC2626", 8)
-            setPadding(dp(9), dp(4), dp(9), dp(4))
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor(CyberUi.TEXT))
+            background = CyberUi.box(this@FloatingTriggerService, CyberUi.MAGENTA, CyberUi.MAGENTA, 8)
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(4) }
             setOnClickListener {
                 val curLand = Prefs.isLandscape(this@FloatingTriggerService)
                 val loc = IntArray(2)
@@ -838,7 +893,7 @@ class FloatingTriggerService : Service() {
                 val cy = loc[1] + target.height / 2f
                 Prefs.setShutterPos(this@FloatingTriggerService, cx, cy, curLand)
                 removeCrosshair()
-                setDiag("🎯 已锁定${if (curLand) "横屏" else "竖屏"}快门 (${cx.toInt()},${cy.toInt()})", "#4ADE80")
+                setDiag("LOCKED ${if (curLand) "H" else "V"}(${cx.toInt()},${cy.toInt()})", CyberUi.GREEN)
             }
         }
         box.addView(target)
@@ -846,7 +901,6 @@ class FloatingTriggerService : Service() {
         enableDrag(target, cp, box)
         crosshairView = box
         wm.addView(box, cp)
-        Toast.makeText(this, "拖动红圈对准${if (land) "横屏" else "竖屏"}原厂快门，点锁定", Toast.LENGTH_LONG).show()
     }
 
     private fun removeCrosshair() {

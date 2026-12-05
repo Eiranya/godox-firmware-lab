@@ -5,14 +5,12 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
 import android.provider.Settings
 import android.text.InputType
-import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -27,44 +25,39 @@ import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 
 /**
- * 独立引闪器管理页面（幻梦青蓝风格 · 全程常亮不休眠）：
- * 集中管理 X3 (Type-C USB) / X3 Pro (BLE 蓝牙) 自动连接、USB 诊断、权限检查清单与同步延迟设置。
+ * 独立引闪器管理台（赛博朋克风格 · 零 Emoji · 全 Vector SVG · 零冗长文字）
  */
 class TriggerManageActivity : AppCompatActivity() {
 
     private var selectedMode: DeviceMode = DeviceMode.X3_USB
 
-    private lateinit var tvConnBadge: TextView
-    private lateinit var tvConnDetail: TextView
-    private lateinit var tabX3: TextView
-    private lateinit var tabX3Pro: TextView
-    private lateinit var bleCodeBox: LinearLayout
+    private lateinit var tvStatusTag: TextView
+    private lateinit var tvDiagLine: TextView
+    private lateinit var tabUsb: LinearLayout
+    private lateinit var tabBle: LinearLayout
+    private lateinit var bleRow: LinearLayout
     private lateinit var etBleCode: EditText
 
-    private lateinit var tvPermOverlay: TextView
-    private lateinit var tvPermAcc: TextView
-    private lateinit var tvPermMedia: TextView
-    private lateinit var tvDelaySummary: TextView
-    private lateinit var tvAutoToggle: TextView
-    private lateinit var tvLastCalib: TextView
+    private lateinit var permOverlayCard: LinearLayout
+    private lateinit var permAccCard: LinearLayout
+    private lateinit var permMediaCard: LinearLayout
+    private lateinit var tvDelayVal: TextView
+    private lateinit var chipAuto: LinearLayout
+    private lateinit var chipDouble: LinearLayout
 
     private val statusListener: (String, Boolean) -> Unit = { msg, ok ->
         runOnUiThread {
-            tvConnBadge.text = if (ok) "● 已连接" else "○ 未连接"
-            tvConnBadge.setTextColor(Color.parseColor(if (ok) "#34D399" else "#38BDF8"))
-            tvConnBadge.background = pillBg(
-                if (ok) "#0F2E24" else "#082F49",
-                if (ok) "#34D399" else "#00D4FF"
-            )
-            tvConnDetail.text = msg
+            tvStatusTag.text = if (ok) "ONLINE" else "OFFLINE"
+            tvStatusTag.setTextColor(Color.parseColor(if (ok) CyberUi.GREEN else CyberUi.SUBTEXT))
+            tvDiagLine.text = msg
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        window.statusBarColor = Color.parseColor("#0B1220")
-        window.navigationBarColor = Color.parseColor("#0B1220")
+        window.statusBarColor = Color.parseColor(CyberUi.BG)
+        window.navigationBarColor = Color.parseColor(CyberUi.BG)
         selectedMode = Prefs.getMode(this)
         buildUi()
         TriggerHub.addListener(statusListener)
@@ -74,7 +67,7 @@ class TriggerManageActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         TriggerHub.autoDetectAndConnect(this)
-        refreshDashboard()
+        refreshState()
     }
 
     override fun onDestroy() {
@@ -82,347 +75,277 @@ class TriggerManageActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
-    private fun dp(v: Int): Int =
-        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
-
-    private fun cardBg(fill: String = "#131F33", stroke: String = "#243349", radiusDp: Int = 14): GradientDrawable =
-        GradientDrawable().apply {
-            setColor(Color.parseColor(fill))
-            setStroke(dp(1), Color.parseColor(stroke))
-            cornerRadius = dp(radiusDp).toFloat()
-        }
-
-    private fun pillBg(fill: String, stroke: String): GradientDrawable =
-        GradientDrawable().apply {
-            setColor(Color.parseColor(fill))
-            setStroke(dp(1), Color.parseColor(stroke))
-            cornerRadius = dp(99).toFloat()
-        }
-
     private fun buildUi() {
         val scroll = ScrollView(this).apply {
-            setBackgroundColor(Color.parseColor("#0B1220"))
+            setBackgroundColor(Color.parseColor(CyberUi.BG))
             isFillViewport = true
         }
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(16), dp(16), dp(28))
+            setPadding(CyberUi.dp(16), CyberUi.dp(16), CyberUi.dp(16), CyberUi.dp(24))
         }
 
         // 顶栏
-        val topBar = LinearLayout(this).apply {
+        val top = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, dp(14))
+            setPadding(0, 0, 0, CyberUi.dp(16))
         }
-        val btnBack = TextView(this).apply {
-            text = "← 返回"
-            textSize = 13f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor("#B8C5D6"))
-            background = cardBg("#111C2E", "#243349", 8)
-            setPadding(dp(10), dp(6), dp(10), dp(6))
-            setOnClickListener { finish() }
-        }
-        val title = TextView(this).apply {
-            text = "⚡ 引闪器管理"
+        top.addView(CyberUi.iconBtn(this, R.drawable.ic_cyber_back, CyberUi.TEXT) { finish() })
+        top.addView(TextView(this).apply {
+            text = "TRIGGER"
             textSize = 18f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor("#F1F5F9"))
-            setPadding(dp(10), 0, 0, 0)
+            letterSpacing = 0.14f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor(CyberUi.TEXT))
+            setPadding(CyberUi.dp(12), 0, 0, 0)
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        tvStatusTag = TextView(this).apply {
+            text = "OFFLINE"
+            textSize = 11.5f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor(CyberUi.SUBTEXT))
+            background = CyberUi.box(this@TriggerManageActivity, CyberUi.SURFACE, CyberUi.BORDER, 8)
+            setPadding(CyberUi.dp(10), CyberUi.dp(5), CyberUi.dp(10), CyberUi.dp(5))
         }
-        tvConnBadge = TextView(this).apply {
-            text = "○ 未连接"
-            textSize = 12f
-            typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(12), dp(6), dp(12), dp(6))
-            background = pillBg("#082F49", "#00D4FF")
-            setTextColor(Color.parseColor("#38BDF8"))
-        }
-        topBar.addView(btnBack)
-        topBar.addView(title, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        topBar.addView(tvConnBadge)
-        root.addView(topBar)
+        top.addView(tvStatusTag)
+        root.addView(top)
 
-        // 卡片 1：连接管理
-        val connCard = makeCard("① 引闪器连接（支持自动检测热插拔）")
-        val modeTabs = LinearLayout(this).apply {
+        // ==================== 模块 1：硬件通道 ====================
+        val connBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = CyberUi.box(this@TriggerManageActivity, CyberUi.SURFACE, CyberUi.BORDER, 14)
+            setPadding(CyberUi.dp(14), CyberUi.dp(14), CyberUi.dp(14), CyberUi.dp(14))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = CyberUi.dp(12)
+            }
+        }
+        val seg = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            background = cardBg("#0F1A2B", "#243349", 10)
-            setPadding(dp(4), dp(4), dp(4), dp(4))
+            background = CyberUi.box(this@TriggerManageActivity, CyberUi.BG, CyberUi.BORDER, 10)
+            setPadding(CyberUi.dp(4), CyberUi.dp(4), CyberUi.dp(4), CyberUi.dp(4))
         }
-        tabX3 = TextView(this).apply {
-            text = "⚡ X3 (Type-C)"
-            textSize = 13f
-            gravity = Gravity.CENTER
-            setPadding(dp(8), dp(10), dp(8), dp(10))
-            setOnClickListener { selectMode(DeviceMode.X3_USB) }
-        }
-        tabX3Pro = TextView(this).apply {
-            text = "📶 X3 Pro (BLE)"
-            textSize = 13f
-            gravity = Gravity.CENTER
-            setPadding(dp(8), dp(10), dp(8), dp(10))
-            setOnClickListener { selectMode(DeviceMode.X3PRO_BLE) }
-        }
-        modeTabs.addView(tabX3, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        modeTabs.addView(tabX3Pro, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        connCard.addView(modeTabs)
+        tabUsb = CyberUi.chip(this, "X3 USB", R.drawable.ic_cyber_usb, CyberUi.BG, CyberUi.BG, CyberUi.SUBTEXT, true) {
+            selectMode(DeviceMode.X3_USB)
+        }.apply { gravity = Gravity.CENTER }
+        tabBle = CyberUi.chip(this, "X3PRO BLE", R.drawable.ic_cyber_ble, CyberUi.BG, CyberUi.BG, CyberUi.SUBTEXT, true) {
+            selectMode(DeviceMode.X3PRO_BLE)
+        }.apply { gravity = Gravity.CENTER }
+        seg.addView(tabUsb, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        seg.addView(tabBle, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        connBox.addView(seg)
 
-        bleCodeBox = LinearLayout(this).apply {
+        bleRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(10), 0, 0)
+            setPadding(0, CyberUi.dp(10), 0, 0)
         }
-        bleCodeBox.addView(TextView(this).apply {
-            text = "6位蓝牙密码："
-            textSize = 13f
-            setTextColor(Color.parseColor("#B8C5D6"))
+        bleRow.addView(TextView(this).apply {
+            text = "PIN"
+            textSize = 12f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor(CyberUi.SUBTEXT))
+            setPadding(0, 0, CyberUi.dp(10), 0)
         })
         etBleCode = EditText(this).apply {
             inputType = InputType.TYPE_CLASS_NUMBER
             setText(Prefs.getBleCode(this@TriggerManageActivity))
             setTextColor(Color.WHITE)
+            typeface = Typeface.MONOSPACE
             textSize = 14f
-            background = cardBg("#0F1A2B", "#344663", 8)
-            setPadding(dp(12), dp(8), dp(12), dp(8))
+            background = CyberUi.box(this@TriggerManageActivity, CyberUi.BG, CyberUi.BORDER, 8)
+            setPadding(CyberUi.dp(12), CyberUi.dp(8), CyberUi.dp(12), CyberUi.dp(8))
         }
-        bleCodeBox.addView(etBleCode, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        connCard.addView(bleCodeBox)
+        bleRow.addView(etBleCode, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        connBox.addView(bleRow)
 
-        tvConnDetail = TextView(this).apply {
+        tvDiagLine = TextView(this).apply {
             text = TriggerHub.lastStatus
-            textSize = 12f
-            setTextColor(Color.parseColor("#94A3B8"))
-            setPadding(dp(2), dp(10), dp(2), dp(10))
+            textSize = 11.5f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor(CyberUi.SUBTEXT))
+            setPadding(0, CyberUi.dp(10), 0, CyberUi.dp(10))
         }
-        connCard.addView(tvConnDetail)
+        connBox.addView(tvDiagLine)
 
-        val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val btnConnect = makeActionBtn("手动连接", "#00D4FF", "#050A14") {
+        val actRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val bConn = CyberUi.neonButton(this, "连接", R.drawable.ic_cyber_bolt) {
             if (selectedMode == DeviceMode.X3_USB) {
                 TriggerHub.switchTo(X3UsbTransport(applicationContext))
             } else {
-                if (!ensureBlePermissions()) return@makeActionBtn
+                if (!ensureBlePermissions()) return@neonButton
                 val code = etBleCode.text.toString().trim().padStart(6, '0').take(6)
                 Prefs.setBleCode(this, code)
                 TriggerHub.switchTo(X3ProBleTransport(applicationContext, code))
             }
         }
-        val btnTest = makeActionBtn("⚡ 试闪", "#1C2A40", "#F1F5F9") {
+        val bTest = CyberUi.chip(this, "TEST", R.drawable.ic_cyber_bolt, CyberUi.SURFACE_ALT, CyberUi.BORDER, CyberUi.TEXT, true) {
             val ok = TriggerHub.fire(1)
-            Toast.makeText(this, if (ok) "⚡ 引闪已触发" else "请先连接引闪器", Toast.LENGTH_SHORT).show()
-        }
-        val btnUsbDiag = makeActionBtn("🔍 USB诊断", "#1C2A40", "#38BDF8") {
-            tvConnDetail.text = X3UsbTransport(applicationContext).inspectUsbBus()
-        }
-        btnRow.addView(btnConnect, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.2f).apply { marginEnd = dp(8) })
-        btnRow.addView(btnTest, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f).apply { marginEnd = dp(8) })
-        btnRow.addView(btnUsbDiag, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f))
-        connCard.addView(btnRow)
-        root.addView(connCard)
+            tvDiagLine.text = if (ok) "FIRE TX OK" else "NOT CONNECTED"
+        }.apply { gravity = Gravity.CENTER }
+        val bScan = CyberUi.chip(this, "USB", R.drawable.ic_cyber_usb, CyberUi.SURFACE_ALT, CyberUi.BORDER, CyberUi.CYAN, true) {
+            tvDiagLine.text = X3UsbTransport(applicationContext).inspectUsbBus()
+        }.apply { gravity = Gravity.CENTER }
+        actRow.addView(bConn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f).apply { marginEnd = CyberUi.dp(8) })
+        actRow.addView(bTest, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.85f).apply { marginEnd = CyberUi.dp(8) })
+        actRow.addView(bScan, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.85f))
+        connBox.addView(actRow)
+        root.addView(connBox)
 
-        // 卡片 2：权限检查
-        val permCard = makeCard("② 系统权限检查")
-        tvPermOverlay = makePermRow(permCard, "悬浮窗覆盖权限", "去授权") {
-            if (!Settings.canDrawOverlays(this)) {
-                startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
-            } else Toast.makeText(this, "已开启", Toast.LENGTH_SHORT).show()
-        }
-        tvPermAcc = makePermRow(permCard, "无障碍快门联动", "去开启") {
-            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-        }
-        tvPermMedia = makePermRow(permCard, "相册读写权限 (测光/保存)", "去授权") {
-            requestMediaPermission()
-        }
-        permCard.addView(TextView(this).apply {
-            text = "💡 OPPO / 一加手机：请在系统设置开启「OTG 连接」，并在应用信息右上角「允许受限设置」后再开无障碍。"
-            textSize = 11.5f
-            setTextColor(Color.parseColor("#94A3B8"))
-            setPadding(0, dp(8), 0, 0)
-        })
-        root.addView(permCard)
-
-        // 卡片 3：同步延迟状态
-        val syncCard = makeCard("③ 闪光同步延迟与自动监测")
-        val syncTop = LinearLayout(this).apply {
+        // ==================== 模块 2：三项权限矩阵 ====================
+        val permGrid = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        tvDelaySummary = TextView(this).apply {
-            textSize = 15f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor("#F1F5F9"))
-        }
-        tvAutoToggle = TextView(this).apply {
-            textSize = 12f
-            typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(12), dp(6), dp(12), dp(6))
-            setOnClickListener {
-                Prefs.setAutoMonitorEnabled(this@TriggerManageActivity, !Prefs.isAutoMonitorEnabled(this@TriggerManageActivity))
-                refreshDashboard()
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = CyberUi.dp(12)
             }
         }
-        syncTop.addView(tvDelaySummary, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        syncTop.addView(tvAutoToggle)
-        syncCard.addView(syncTop)
-
-        tvLastCalib = TextView(this).apply {
-            textSize = 12f
-            setTextColor(Color.parseColor("#94A3B8"))
-            setPadding(0, dp(8), 0, 0)
-        }
-        syncCard.addView(tvLastCalib)
-        root.addView(syncCard)
-
-        // 快捷启动悬浮窗
-        val btnLaunch = makeActionBtn("📷 启动悬浮窗并进入原厂相机", "#00D4FF", "#050A14") {
+        permOverlayCard = makePermTile("悬浮窗") {
             if (!Settings.canDrawOverlays(this)) {
-                Toast.makeText(this, "请先授予悬浮窗权限", Toast.LENGTH_SHORT).show()
-                return@makeActionBtn
+                startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+            }
+        }
+        permAccCard = makePermTile("无障碍") {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }
+        permMediaCard = makePermTile("相册") {
+            requestMediaPermission()
+        }
+        permGrid.addView(permOverlayCard, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = CyberUi.dp(8) })
+        permGrid.addView(permAccCard, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = CyberUi.dp(8) })
+        permGrid.addView(permMediaCard, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        root.addView(permGrid)
+
+        // ==================== 模块 3：同步延迟台 ====================
+        val syncBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = CyberUi.box(this@TriggerManageActivity, CyberUi.SURFACE, CyberUi.BORDER, 14)
+            setPadding(CyberUi.dp(14), CyberUi.dp(14), CyberUi.dp(14), CyberUi.dp(14))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = CyberUi.dp(14)
+            }
+        }
+        val syncHead = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, CyberUi.dp(10))
+        }
+        tvDelayVal = TextView(this).apply {
+            text = "120 ms"
+            textSize = 24f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor(CyberUi.CYAN))
+        }
+        chipAuto = CyberUi.chip(this, "AUTO", R.drawable.ic_cyber_radar, CyberUi.SURFACE_ALT, CyberUi.BORDER, CyberUi.SUBTEXT, true) {
+            Prefs.setAutoMonitorEnabled(this, !Prefs.isAutoMonitorEnabled(this))
+            refreshState()
+        }
+        chipDouble = CyberUi.chip(this, "2X", R.drawable.ic_cyber_bolt, CyberUi.SURFACE_ALT, CyberUi.BORDER, CyberUi.SUBTEXT, true) {
+            Prefs.setDoubleFlashEnabled(this, !Prefs.isDoubleFlashEnabled(this))
+            refreshState()
+        }
+        syncHead.addView(tvDelayVal, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        syncHead.addView(chipAuto, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = CyberUi.dp(6) })
+        syncHead.addView(chipDouble)
+        syncBox.addView(syncHead)
+
+        val stepRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        listOf(-50, -10, 10, 50).forEachIndexed { idx, delta ->
+            val lbl = if (delta > 0) "+$delta" else "$delta"
+            val c = CyberUi.chip(this, lbl, null, CyberUi.BG, CyberUi.BORDER, CyberUi.TEXT, true) {
+                Prefs.setDelayMs(this, Prefs.getDelayMs(this) + delta)
+                refreshState()
+            }.apply { gravity = Gravity.CENTER }
+            stepRow.addView(c, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                if (idx < 3) marginEnd = CyberUi.dp(6)
+            })
+        }
+        syncBox.addView(stepRow)
+        root.addView(syncBox)
+
+        // 启动悬浮窗直达
+        root.addView(CyberUi.neonButton(this, "启动悬浮窗", R.drawable.ic_cyber_camera, CyberUi.CYAN, CyberUi.VIOLET, CyberUi.BG) {
+            if (!Settings.canDrawOverlays(this)) {
+                Toast.makeText(this, "请先开启悬浮窗", Toast.LENGTH_SHORT).show()
+                return@neonButton
             }
             ContextCompat.startForegroundService(this, Intent(this, FloatingTriggerService::class.java))
             runCatching { startActivity(Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)) }
-        }.apply {
-            textSize = 15f
-            setPadding(dp(14), dp(14), dp(14), dp(14))
-        }
-        root.addView(btnLaunch)
+        })
 
         scroll.addView(root)
         setContentView(scroll)
         selectMode(selectedMode)
     }
 
-    private fun makeCard(title: String): LinearLayout {
-        val card = LinearLayout(this).apply {
+    private fun makePermTile(title: String, onClick: () -> Unit): LinearLayout =
+        LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = cardBg()
-            setPadding(dp(14), dp(12), dp(14), dp(14))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(12) }
-        }
-        card.addView(TextView(this).apply {
-            text = title
-            textSize = 13.5f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor("#F1F5F9"))
-            setPadding(0, 0, 0, dp(10))
-        })
-        return card
-    }
-
-    private fun makePermRow(parent: LinearLayout, label: String, btnText: String, onClick: () -> Unit): TextView {
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(5), 0, dp(5))
-        }
-        val tv = TextView(this).apply {
-            text = label
-            textSize = 13f
-            setTextColor(Color.parseColor("#B8C5D6"))
-        }
-        val btn = TextView(this).apply {
-            text = btnText
-            textSize = 12f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor("#00D4FF"))
-            background = pillBg("#082F49", "#00D4FF")
-            setPadding(dp(12), dp(5), dp(12), dp(5))
-            setOnClickListener { onClick() }
-        }
-        row.addView(tv, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        row.addView(btn)
-        parent.addView(row)
-        return tv
-    }
-
-    private fun makeActionBtn(label: String, bgHex: String, fgHex: String, onClick: () -> Unit): TextView =
-        TextView(this).apply {
-            text = label
-            textSize = 13.5f
-            typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
-            setTextColor(Color.parseColor(fgHex))
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor(bgHex))
-                cornerRadius = dp(11).toFloat()
-            }
-            setPadding(dp(12), dp(11), dp(12), dp(11))
+            background = CyberUi.box(this@TriggerManageActivity, CyberUi.SURFACE, CyberUi.BORDER, 12)
+            setPadding(CyberUi.dp(8), CyberUi.dp(12), CyberUi.dp(8), CyberUi.dp(12))
+            addView(CyberUi.icon(this@TriggerManageActivity, R.drawable.ic_cyber_check, 18, CyberUi.MUTED))
+            addView(TextView(this@TriggerManageActivity).apply {
+                text = title
+                textSize = 12f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.parseColor(CyberUi.SUBTEXT))
+                setPadding(0, CyberUi.dp(6), 0, 0)
+            })
             setOnClickListener { onClick() }
         }
+
+    private fun stylePermTile(tile: LinearLayout, granted: Boolean) {
+        tile.background = CyberUi.box(
+            this,
+            if (granted) "#08241C" else CyberUi.SURFACE,
+            if (granted) CyberUi.GREEN else CyberUi.BORDER,
+            12
+        )
+        val iv = tile.getChildAt(0) as android.widget.ImageView
+        iv.setColorFilter(Color.parseColor(if (granted) CyberUi.GREEN else CyberUi.MUTED))
+        val tv = tile.getChildAt(1) as TextView
+        tv.setTextColor(Color.parseColor(if (granted) CyberUi.GREEN else CyberUi.SUBTEXT))
+    }
 
     private fun selectMode(mode: DeviceMode) {
         selectedMode = mode
         Prefs.setMode(this, mode)
-        val isUsb = mode == DeviceMode.X3_USB
-        tabX3.background = if (isUsb) cardBg("#0C3550", "#00D4FF", 8) else null
-        tabX3.setTextColor(Color.parseColor(if (isUsb) "#00D4FF" else "#94A3B8"))
-        tabX3.typeface = if (isUsb) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-
-        tabX3Pro.background = if (!isUsb) cardBg("#0C3550", "#00D4FF", 8) else null
-        tabX3Pro.setTextColor(Color.parseColor(if (!isUsb) "#00D4FF" else "#94A3B8"))
-        tabX3Pro.typeface = if (!isUsb) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-
-        bleCodeBox.visibility = if (isUsb) View.GONE else View.VISIBLE
+        val usb = mode == DeviceMode.X3_USB
+        tabUsb.background = CyberUi.box(this, if (usb) "#0A2A3D" else CyberUi.BG, if (usb) CyberUi.CYAN else CyberUi.BG, 8)
+        tabBle.background = CyberUi.box(this, if (!usb) "#0A2A3D" else CyberUi.BG, if (!usb) CyberUi.CYAN else CyberUi.BG, 8)
+        bleRow.visibility = if (usb) View.GONE else View.VISIBLE
     }
 
-    private fun refreshDashboard() {
-        val hasOverlay = Settings.canDrawOverlays(this)
-        val hasAcc = ShutterAccessibilityService.isRunning()
-        val hasMedia = hasMediaPermission()
-
-        tvPermOverlay.text = (if (hasOverlay) "✅ " else "⭕ ") + "悬浮窗覆盖权限"
-        tvPermOverlay.setTextColor(Color.parseColor(if (hasOverlay) "#34D399" else "#B8C5D6"))
-
-        tvPermAcc.text = (if (hasAcc) "✅ " else "⭕ ") + "无障碍快门联动"
-        tvPermAcc.setTextColor(Color.parseColor(if (hasAcc) "#34D399" else "#B8C5D6"))
-
-        tvPermMedia.text = (if (hasMedia) "✅ " else "⭕ ") + "相册读写权限 (测光/保存)"
-        tvPermMedia.setTextColor(Color.parseColor(if (hasMedia) "#34D399" else "#B8C5D6"))
-
-        val d = Prefs.getDelayMs(this)
-        val autoOn = Prefs.isAutoMonitorEnabled(this)
-        tvDelaySummary.text = "当前同步延迟：Δt = ${d} ms"
-        tvAutoToggle.text = if (autoOn) "自动纠偏: 开" else "自动纠偏: 关"
-        tvAutoToggle.setTextColor(Color.parseColor(if (autoOn) "#34D399" else "#94A3B8"))
-        tvAutoToggle.background = pillBg(
-            if (autoOn) "#0F2E24" else "#1C2A40",
-            if (autoOn) "#34D399" else "#344663"
-        )
-        tvLastCalib.text = Prefs.getLastCalibSummary(this)
-    }
-
-    private fun hasMediaPermission(): Boolean {
+    private fun refreshState() {
+        val ov = Settings.canDrawOverlays(this)
+        val ac = ShutterAccessibilityService.isRunning()
         val perm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             Manifest.permission.READ_MEDIA_IMAGES
-        } else {
-            Manifest.permission.READ_EXTERNAL_STORAGE
-        }
-        return ContextCompat.checkSelfPermission(this, perm) == PackageManager.PERMISSION_GRANTED
+        } else Manifest.permission.READ_EXTERNAL_STORAGE
+        val md = ContextCompat.checkSelfPermission(this, perm) == PackageManager.PERMISSION_GRANTED
+        stylePermTile(permOverlayCard, ov)
+        stylePermTile(permAccCard, ac)
+        stylePermTile(permMediaCard, md)
+
+        tvDelayVal.text = "${Prefs.getDelayMs(this)} ms"
+        val autoOn = Prefs.isAutoMonitorEnabled(this)
+        val dblOn = Prefs.isDoubleFlashEnabled(this)
+        chipAuto.background = CyberUi.box(this, if (autoOn) "#08241C" else CyberUi.SURFACE_ALT, if (autoOn) CyberUi.GREEN else CyberUi.BORDER, 9)
+        chipDouble.background = CyberUi.box(this, if (dblOn) "#2A0E2C" else CyberUi.SURFACE_ALT, if (dblOn) CyberUi.MAGENTA else CyberUi.BORDER, 9)
     }
 
     private fun requestMediaPermission() {
         val perm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             Manifest.permission.READ_MEDIA_IMAGES
-        } else {
-            Manifest.permission.READ_EXTERNAL_STORAGE
-        }
+        } else Manifest.permission.READ_EXTERNAL_STORAGE
         ActivityCompat.requestPermissions(this, arrayOf(perm), 2002)
     }
 
     private fun ensureBlePermissions(): Boolean {
         val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
-        } else {
-            arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
-        }
-        val missing = perms.filter {
-            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
-        }
+        } else arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
+        val missing = perms.filter { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }
         if (missing.isNotEmpty()) {
             ActivityCompat.requestPermissions(this, missing.toTypedArray(), 2001)
             return false

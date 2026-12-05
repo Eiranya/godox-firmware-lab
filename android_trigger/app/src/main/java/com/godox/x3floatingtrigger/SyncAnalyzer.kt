@@ -179,12 +179,12 @@ object SyncAnalyzer {
             peakDelta < peakThreshold && effectiveDelta < noFlashThreshold -> FrameAnalysis(
                 shot, deltaAvg, uniformity, score,
                 SyncVerdict.NO_FLASH, 0,
-                "🔴 未吃上闪光 (Δ亮 ${deltaAvg.roundToInt()})"
+                "NO FLASH (Δ${deltaAvg.roundToInt()})"
             )
             uniformity >= 0.74 && effectiveDelta >= noFlashThreshold -> FrameAnalysis(
                 shot, deltaAvg, uniformity, score,
                 SyncVerdict.PERFECT, 0,
-                "🟢 全画幅同步 (+${effectiveDelta.roundToInt()} 匀${(uniformity * 100).roundToInt()}%)"
+                "SYNC OK (+${effectiveDelta.roundToInt()} ${(uniformity * 100).roundToInt()}%)"
             )
             mainDiff > 14.0 -> {
                 val step = when {
@@ -195,7 +195,7 @@ object SyncAnalyzer {
                 FrameAnalysis(
                     shot, deltaAvg, uniformity, score,
                     SyncVerdict.TOO_EARLY, +step,
-                    "🟡 前帘偏早半边亮 (+${effectiveDelta.roundToInt()}) → 应 +${step}ms"
+                    "EARLY (+${effectiveDelta.roundToInt()}) -> +${step}ms"
                 )
             }
             mainDiff < -14.0 -> {
@@ -207,18 +207,18 @@ object SyncAnalyzer {
                 FrameAnalysis(
                     shot, deltaAvg, uniformity, score,
                     SyncVerdict.TOO_LATE, -step,
-                    "🟡 后帘偏晚半边亮 (+${effectiveDelta.roundToInt()}) → 应 -${step}ms"
+                    "LATE (+${effectiveDelta.roundToInt()}) -> -${step}ms"
                 )
             }
             (dMid > dTop + 14.0 && dMid > dBot + 14.0) || (dCenter > dLeft + 14.0 && dCenter > dRight + 14.0) -> FrameAnalysis(
                 shot, deltaAvg, uniformity, score,
                 SyncVerdict.BAND_MIDDLE, 0,
-                "🟠 中间亮带 (+${effectiveDelta.roundToInt()}) · 请把快门调慢至1/8s"
+                "BAND (+${effectiveDelta.roundToInt()}) · 1/8s"
             )
             else -> FrameAnalysis(
                 shot, deltaAvg, uniformity, score,
                 SyncVerdict.PERFECT, 0,
-                "🟢 已同步 (+${effectiveDelta.roundToInt()} 匀${(uniformity * 100).roundToInt()}%)"
+                "SYNC OK (+${effectiveDelta.roundToInt()} ${(uniformity * 100).roundToInt()}%)"
             )
         }
     }

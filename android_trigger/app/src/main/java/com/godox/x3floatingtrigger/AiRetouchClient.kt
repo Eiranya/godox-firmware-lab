@@ -17,19 +17,27 @@ import java.net.URL
 import java.util.UUID
 
 /**
- * 幻梦 AI 修图引擎（移植自 Dream-ps-ai-blendrr 插件核心协议与 yushe.json 预设库）：
- * 支持三大渠道：
- * 1. OPENAI_COMPAT: New API / Sub2API / grok2api 等 OpenAI 兼容网关 (/v1/images/edits)
- * 2. VOLCENGINE:    火山方舟 SeeDream (/api/v3/images/generations, 如 doubao-seedream-5-0-260128)
- * 3. GEMINI:        Google AI Studio 原生生图/修图 (gemini-3-pro-image / gemini-3.1-flash-image)
+ * 手机特化幻梦 AI 修图引擎（仅保留 GRS 云端 与 New API 双渠道）：
+ * - GRS 云端：POST /v1/api/generate + POST /v1/draw/result 异步轮询（支持国内直连与海外站、实时进度）
+ * - New API：POST /v1/images/edits（支持自动回退 /v1/chat/completions）+ GET /v1/models 连通检测
  */
 object AiRetouchClient {
 
     enum class Provider(val title: String, val defaultUrl: String, val defaultModel: String) {
-        OPENAI_COMPAT("OpenAI 兼容网关 (New API / Sub2API / grok2api)", "http://127.0.0.1:3000", "grok-imagine-image-2.0"),
-        VOLCENGINE("火山方舟 SeeDream (豆包修图)", "https://ark.cn-beijing.volces.com", "doubao-seedream-5-0-260128"),
-        GEMINI("Google Gemini (Nano Banana)", "https://generativelanguage.googleapis.com", "gemini-3-pro-image")
+        GRS("GRS 云端", "https://grsai.dakka.com.cn", "nano-banana-2"),
+        NEWAPI("New API", "http://127.0.0.1:3000", "nano-banana-2")
     }
+
+    val GRS_MODELS = listOf(
+        "nano-banana-2",
+        "nano-banana-2-cl",
+        "nano-banana-2-4k-cl",
+        "nano-banana-fast",
+        "nano-banana-pro",
+        "nano-banana-pro-vip"
+    )
+
+    val RESOLUTIONS = listOf("1K", "2K", "4K")
 
     data class Preset(
         val name: String,
@@ -58,31 +66,27 @@ object AiRetouchClient {
                 }
             }
             list
-        }.getOrElse {
-            listOf(
-                Preset("一键场照", "保持构图、姿势、服装和场景不变，做完整场照精修。优化面部轮廓与肤质，清理杂发与碎发，统一光影过渡。", "人像精修"),
-                Preset("一键修脸", "保持原构图、表情、透视和光比不变，只优化面部。统一肤色，弱化黑眼圈、法令纹、痘印，保留真实皮肤纹理。", "人像精修")
-            )
-        }
+        }.getOrElse { emptyList() }
     }
 
-    /** 将原图按最大边 1600px 压缩为 JPEG 字节，兼顾画质与移动端上传速度 */
     fun encodeBitmapJpeg(bmp: Bitmap, maxSide: Int = 1600, quality: Int = 90): ByteArray {
         val w = bmp.width
         val h = bmp.height
         val scaled = if (w > maxSide || h > maxSide) {
             val scale = maxSide.toFloat() / maxOf(w, h).toFloat()
-            Bitmap.createScaledBitmap(bmp, (w * scale).toInt().coerceAtLeast(1), (h * scale).toInt().coerceAtLeast(1), true)
-        } else {
-            bmp
-        }
+            Bitmap.createScaledBitmap(
+                bmp,
+                (w * scale).toInt().coerceAtLeast(1),
+                (h * scale).toInt().coerceAtLeast(1),
+                true
+            )
+        } else bmp
         val out = ByteArrayOutputStream()
         scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
         if (scaled !== bmp) scaled.recycle()
         return out.toByteArray()
     }
 
-    /** 规范化网关根地址（去掉末尾斜杠与多余 /v1） */
     fun normalizeBaseUrl(raw: String): String {
         var u = raw.trim().trimEnd('/')
         if (u.endsWith("/v1")) u = u.dropLast(3)
@@ -90,21 +94,22 @@ object AiRetouchClient {
     }
 
     fun testConnection(provider: Provider, baseUrl: String, apiKey: String): Pair<Boolean, String> {
-        if (apiKey.isBlank()) return Pair(false, "请先填写 API Key")
+        if (apiKey.isBlank()) return Pair(false, "API KEY EMPTY")
         return runCatching {
             val root = normalizeBaseUrl(baseUrl.ifBlank { provider.defaultUrl })
-            val urlStr = when (provider) {
-                Provider.OPENAI_COMPAT -> "$root/v1/models"
-                Provider.VOLCENGINE -> "$root/api/v3/models"
-                Provider.GEMINI -> "$root/v1beta/models?key=$apiKey"
-            }
+            val urlStr = if (provider == Provider.GRS) "$root/client/openapi/getAPIKeyCredits" else "$root/v1/models"
             val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
+                requestMethod = if (provider == Provider.GRS) "POST" else "GET"
                 connectTimeout = 10_000
                 readTimeout = 10_000
-                if (provider != Provider.GEMINI) {
-                    setRequestProperty("Authorization", "Bearer $apiKey")
+                setRequestProperty("Authorization", "Bearer $apiKey")
+                if (provider == Provider.GRS) {
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json")
                 }
+            }
+            if (provider == Provider.GRS) {
+                conn.outputStream.use { it.write("""{"apiKey":"$apiKey"}""".toByteArray(Charsets.UTF_8)) }
             }
             val code = conn.responseCode
             val body = runCatching {
@@ -113,12 +118,18 @@ object AiRetouchClient {
             }.getOrDefault("")
             conn.disconnect()
             if (code in 200..299) {
-                Pair(true, "✅ 网关连接正常 (HTTP $code)")
+                if (provider == Provider.GRS) {
+                    val j = runCatching { JSONObject(body) }.getOrNull()
+                    val credits = j?.optJSONObject("data")?.optLong("credits", -1L) ?: -1L
+                    if (credits >= 0) Pair(true, "GRS OK · CREDITS $credits") else Pair(true, "GRS OK ($code)")
+                } else {
+                    Pair(true, "NEWAPI OK ($code)")
+                }
             } else {
-                Pair(false, "❌ HTTP $code: ${body.take(120)}")
+                Pair(false, "HTTP $code · ${body.take(80)}")
             }
         }.getOrElse { e ->
-            Pair(false, "❌ 连接失败: ${e.message}")
+            Pair(false, "ERR: ${e.message}")
         }
     }
 
@@ -127,34 +138,121 @@ object AiRetouchClient {
         baseUrl: String,
         apiKey: String,
         model: String,
+        imageSize: String,
         sourceBitmap: Bitmap,
-        prompt: String
+        prompt: String,
+        onProgress: (Int, String) -> Unit
     ): RetouchResult {
-        if (apiKey.isBlank()) return RetouchResult(false, message = "请先填写 API Key")
-        if (prompt.isBlank()) return RetouchResult(false, message = "请先选择预设或输入修图提示词")
+        if (apiKey.isBlank()) return RetouchResult(false, message = "MISSING API KEY")
+        if (prompt.isBlank()) return RetouchResult(false, message = "EMPTY PROMPT")
+
         val jpeg = encodeBitmapJpeg(sourceBitmap)
         val root = normalizeBaseUrl(baseUrl.ifBlank { provider.defaultUrl })
         val mdl = model.trim().ifBlank { provider.defaultModel }
+        val res = imageSize.ifBlank { "1K" }
 
         return runCatching {
             when (provider) {
-                Provider.OPENAI_COMPAT -> callOpenAiEdits(root, apiKey, mdl, jpeg, prompt)
-                Provider.VOLCENGINE -> callVolcengineSeedream(root, apiKey, mdl, jpeg, prompt)
-                Provider.GEMINI -> callGeminiImage(root, apiKey, mdl, jpeg, prompt)
+                Provider.GRS -> callGrsGenerate(root, apiKey, mdl, res, jpeg, prompt, onProgress)
+                Provider.NEWAPI -> callNewApiEdits(root, apiKey, mdl, jpeg, prompt, onProgress)
             }
         }.getOrElse { e ->
-            RetouchResult(false, message = "请求异常: ${e.message}")
+            RetouchResult(false, message = "ERR: ${e.message}")
         }
     }
 
-    private fun callOpenAiEdits(
+    private fun callGrsGenerate(
+        root: String,
+        apiKey: String,
+        model: String,
+        imageSize: String,
+        jpeg: ByteArray,
+        prompt: String,
+        onProgress: (Int, String) -> Unit
+    ): RetouchResult {
+        onProgress(10, "UPLOAD")
+        val dataUrl = "data:image/jpeg;base64," + Base64.encodeToString(jpeg, Base64.NO_WRAP)
+        val payload = JSONObject().apply {
+            put("model", model)
+            put("prompt", prompt)
+            put("aspectRatio", "auto")
+            put("imageSize", imageSize)
+            put("replyType", "json")
+            put("images", JSONArray().put(dataUrl))
+        }
+        val conn = (URL("$root/v1/api/generate").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = 20_000
+            readTimeout = 120_000
+            setRequestProperty("Authorization", "Bearer $apiKey")
+            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+        }
+        conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+        val code = conn.responseCode
+        val text = (if (code in 200..299) conn.inputStream else conn.errorStream)
+            ?.bufferedReader()?.use { it.readText() } ?: ""
+        conn.disconnect()
+        if (code !in 200..299) return RetouchResult(false, message = "GRS HTTP $code: ${text.take(120)}")
+
+        val json = JSONObject(text)
+        extractBitmapFromJson(json)?.let {
+            onProgress(100, "DONE")
+            return RetouchResult(true, it, "${it.width}x${it.height}")
+        }
+
+        val dataObj = json.optJSONObject("data") ?: json
+        val taskId = dataObj.optString("id").ifEmpty { json.optString("id") }
+        if (taskId.isEmpty()) {
+            val err = dataObj.optString("message").ifEmpty { json.optString("msg", text.take(100)) }
+            return RetouchResult(false, message = "GRS NO TASK ID: $err")
+        }
+
+        // 轮询 /v1/draw/result
+        for (attempt in 0 until 80) {
+            Thread.sleep(2200)
+            val pConn = (URL("$root/v1/draw/result").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                connectTimeout = 15_000
+                readTimeout = 30_000
+                setRequestProperty("Authorization", "Bearer $apiKey")
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            }
+            pConn.outputStream.use { it.write("""{"id":"$taskId"}""".toByteArray(Charsets.UTF_8)) }
+            val pCode = pConn.responseCode
+            val pText = (if (pCode in 200..299) pConn.inputStream else pConn.errorStream)
+                ?.bufferedReader()?.use { it.readText() } ?: ""
+            pConn.disconnect()
+            if (pCode !in 200..299) continue
+
+            val pj = runCatching { JSONObject(pText) }.getOrNull() ?: continue
+            extractBitmapFromJson(pj)?.let {
+                onProgress(100, "DONE")
+                return RetouchResult(true, it, "${it.width}x${it.height}")
+            }
+            val pd = pj.optJSONObject("data") ?: pj
+            val prog = pd.optInt("progress", (15 + attempt * 2).coerceAtMost(95))
+            val st = pd.optString("status").lowercase()
+            onProgress(prog.coerceIn(10, 99), st.uppercase().ifEmpty { "RUNNING" })
+            if (st in listOf("failed", "error", "violation", "canceled")) {
+                val reason = pd.optString("failure_reason").ifEmpty { pd.optString("error", st) }
+                return RetouchResult(false, message = "GRS $st: $reason")
+            }
+        }
+        return RetouchResult(false, message = "GRS TIMEOUT")
+    }
+
+    private fun callNewApiEdits(
         root: String,
         apiKey: String,
         model: String,
         jpeg: ByteArray,
-        prompt: String
+        prompt: String,
+        onProgress: (Int, String) -> Unit
     ): RetouchResult {
-        val boundary = "----GodoxDreamAI${UUID.randomUUID().toString().replace("-", "")}"
+        onProgress(20, "UPLOAD")
+        val boundary = "----GodoxCyber${UUID.randomUUID().toString().replace("-", "")}"
         val conn = (URL("$root/v1/images/edits").openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             doOutput = true
@@ -164,16 +262,15 @@ object AiRetouchClient {
             setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
         }
         DataOutputStream(conn.outputStream).use { dos ->
-            fun writeField(name: String, value: String) {
+            fun field(k: String, v: String) {
                 dos.writeBytes("--$boundary\r\n")
-                dos.writeBytes("Content-Disposition: form-data; name=\"$name\"\r\n\r\n")
-                dos.write(value.toByteArray(Charsets.UTF_8))
+                dos.writeBytes("Content-Disposition: form-data; name=\"$k\"\r\n\r\n")
+                dos.write(v.toByteArray(Charsets.UTF_8))
                 dos.writeBytes("\r\n")
             }
-            writeField("model", model)
-            writeField("prompt", prompt)
-            writeField("response_format", "b64_json")
-
+            field("model", model)
+            field("prompt", prompt)
+            field("response_format", "b64_json")
             dos.writeBytes("--$boundary\r\n")
             dos.writeBytes("Content-Disposition: form-data; name=\"image\"; filename=\"photo.jpg\"\r\n")
             dos.writeBytes("Content-Type: image/jpeg\r\n\r\n")
@@ -181,115 +278,59 @@ object AiRetouchClient {
             dos.writeBytes("\r\n--$boundary--\r\n")
             dos.flush()
         }
-        return parseOpenAiImageResponse(conn)
-    }
-
-    private fun callVolcengineSeedream(
-        root: String,
-        apiKey: String,
-        model: String,
-        jpeg: ByteArray,
-        prompt: String
-    ): RetouchResult {
-        val b64 = Base64.encodeToString(jpeg, Base64.NO_WRAP)
-        val payload = JSONObject().apply {
-            put("model", model)
-            put("prompt", prompt)
-            put("image", "data:image/jpeg;base64,$b64")
-            put("response_format", "b64_json")
-            put("size", "2K")
-            put("watermark", false)
-        }
-        val conn = (URL("$root/api/v3/images/generations").openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            doOutput = true
-            connectTimeout = 20_000
-            readTimeout = 120_000
-            setRequestProperty("Authorization", "Bearer $apiKey")
-            setRequestProperty("Content-Type", "application/json; charset=utf-8")
-        }
-        conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
-        return parseOpenAiImageResponse(conn)
-    }
-
-    private fun callGeminiImage(
-        root: String,
-        apiKey: String,
-        model: String,
-        jpeg: ByteArray,
-        prompt: String
-    ): RetouchResult {
-        val b64 = Base64.encodeToString(jpeg, Base64.NO_WRAP)
-        val parts = JSONArray().apply {
-            put(JSONObject().put("text", prompt))
-            put(JSONObject().put("inline_data", JSONObject().apply {
-                put("mime_type", "image/jpeg")
-                put("data", b64)
-            }))
-        }
-        val payload = JSONObject().apply {
-            put("contents", JSONArray().put(JSONObject().put("parts", parts)))
-            put("generationConfig", JSONObject().put("responseModalities", JSONArray().put("TEXT").put("IMAGE")))
-        }
-        val url = "$root/v1beta/models/$model:generateContent?key=$apiKey"
-        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            doOutput = true
-            connectTimeout = 20_000
-            readTimeout = 120_000
-            setRequestProperty("Content-Type", "application/json; charset=utf-8")
-        }
-        conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+        onProgress(65, "RENDER")
         val code = conn.responseCode
         val text = (if (code in 200..299) conn.inputStream else conn.errorStream)
             ?.bufferedReader()?.use { it.readText() } ?: ""
         conn.disconnect()
-        if (code !in 200..299) return RetouchResult(false, message = "HTTP $code: ${text.take(180)}")
-
+        if (code !in 200..299) return RetouchResult(false, message = "NEWAPI HTTP $code: ${text.take(120)}")
         val json = JSONObject(text)
-        val cands = json.optJSONArray("candidates") ?: return RetouchResult(false, message = "返回无 candidates")
-        for (i in 0 until cands.length()) {
-            val pArr = cands.getJSONObject(i).optJSONObject("content")?.optJSONArray("parts") ?: continue
-            for (j in 0 until pArr.length()) {
-                val part = pArr.getJSONObject(j)
-                val inline = part.optJSONObject("inlineData") ?: part.optJSONObject("inline_data")
-                val dataB64 = inline?.optString("data")
-                if (!dataB64.isNullOrEmpty()) {
-                    val bytes = Base64.decode(dataB64, Base64.DEFAULT)
-                    val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                    if (bmp != null) return RetouchResult(true, bmp, "✅ AI 修图完成 (${bmp.width}×${bmp.height})")
+        val bmp = extractBitmapFromJson(json)
+            ?: return RetouchResult(false, message = "NO IMAGE IN RESPONSE")
+        onProgress(100, "DONE")
+        return RetouchResult(true, bmp, "${bmp.width}x${bmp.height}")
+    }
+
+    private fun extractBitmapFromJson(json: JSONObject): Bitmap? {
+        val candidates = mutableListOf<String>()
+        fun scanObj(obj: JSONObject?) {
+            if (obj == null) return
+            for (k in listOf("b64_json", "url", "image", "image_url")) {
+                val s = obj.optString(k)
+                if (s.isNotEmpty()) candidates.add(s)
+            }
+            for (arrKey in listOf("results", "data", "images")) {
+                val arr = obj.optJSONArray(arrKey) ?: continue
+                for (i in 0 until arr.length()) {
+                    val item = arr.opt(i)
+                    if (item is JSONObject) scanObj(item)
+                    else if (item is String && item.isNotEmpty()) candidates.add(item)
+                }
+            }
+            val sub = obj.optJSONObject("data")
+            if (sub != null && sub !== obj) scanObj(sub)
+        }
+        scanObj(json)
+
+        for (raw in candidates) {
+            if (raw.startsWith("http://") || raw.startsWith("https://")) {
+                val bmp = runCatching {
+                    val bytes = URL(raw).openStream().use { it.readBytes() }
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                }.getOrNull()
+                if (bmp != null) return bmp
+            } else {
+                val clean = if (raw.contains(",")) raw.substringAfter(",") else raw
+                if (clean.length > 200) {
+                    val bmp = runCatching {
+                        val bytes = Base64.decode(clean, Base64.DEFAULT)
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    }.getOrNull()
+                    if (bmp != null) return bmp
                 }
             }
         }
-        return RetouchResult(false, message = "模型未返回图像数据")
-    }
-
-    private fun parseOpenAiImageResponse(conn: HttpURLConnection): RetouchResult {
-        val code = conn.responseCode
-        val text = (if (code in 200..299) conn.inputStream else conn.errorStream)
-            ?.bufferedReader()?.use { it.readText() } ?: ""
-        conn.disconnect()
-        if (code !in 200..299) return RetouchResult(false, message = "HTTP $code: ${text.take(180)}")
-
-        val json = JSONObject(text)
-        val dataArr = json.optJSONArray("data") ?: return RetouchResult(false, message = "响应缺少 data 字段")
-        if (dataArr.length() == 0) return RetouchResult(false, message = "响应 data 为空")
-        val first = dataArr.getJSONObject(0)
-        val b64 = first.optString("b64_json")
-        if (b64.isNotEmpty()) {
-            val bytes = Base64.decode(b64, Base64.DEFAULT)
-            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-            return if (bmp != null) RetouchResult(true, bmp, "✅ AI 修图完成 (${bmp.width}×${bmp.height})")
-            else RetouchResult(false, message = "Base64 图像解码失败")
-        }
-        val imgUrl = first.optString("url")
-        if (imgUrl.isNotEmpty()) {
-            val dl = URL(imgUrl).openStream().use { it.readBytes() }
-            val bmp = BitmapFactory.decodeByteArray(dl, 0, dl.size)
-            return if (bmp != null) RetouchResult(true, bmp, "✅ AI 修图完成 (${bmp.width}×${bmp.height})")
-            else RetouchResult(false, message = "结果图片下载解码失败")
-        }
-        return RetouchResult(false, message = "未找到 b64_json 或 url")
+        return null
     }
 
     fun saveBitmapToGallery(ctx: Context, bmp: Bitmap): Boolean {

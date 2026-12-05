@@ -1,14 +1,16 @@
 package com.godox.x3floatingtrigger
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
 import android.provider.Settings
-import android.util.TypedValue
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.LinearLayout
@@ -19,37 +21,38 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 
 /**
- * 幻梦 · 神牛 X3/X3Pro 极简主界面（参考幻梦 AI 青蓝暗色主题）：
- * - 全程屏幕常亮不休眠 (FLAG_KEEP_SCREEN_ON)
- * - 自动检测并连接 X3 Type-C / X3 Pro BLE 引闪器
- * - 三大清晰入口：「📷 去拍摄（进入原厂相机+悬浮引闪）」「🎨 去修图（幻梦AI插件）」「⚡ 引闪器管理」
+ * 赛博朋克极简主中枢（零 Emoji · 全 Vector SVG · 零冗余说明）：
+ * - 顶栏：品牌 + 实时引闪器连接状态胶囊
+ * - 主区：SHOOT 去拍摄 / RETOUCH 幻梦 AI 修图
+ * - 底栏：TRIGGER 独立引闪管理 + 三项权限状态灯
  */
 class MainActivity : AppCompatActivity() {
 
-    private lateinit var tvConnPill: TextView
-    private lateinit var tvSyncBadge: TextView
+    private lateinit var connDot: View
+    private lateinit var tvConnLabel: TextView
+    private lateinit var tvDelayReadout: TextView
+    private lateinit var dotOverlay: View
+    private lateinit var dotAcc: View
+    private lateinit var dotMedia: View
 
     private val statusListener: (String, Boolean) -> Unit = { msg, ok ->
         runOnUiThread {
             val label = when {
-                ok && msg.contains("X3 Pro", ignoreCase = true) -> "● 已连接 X3 Pro (BLE)"
-                ok && msg.contains("X3", ignoreCase = true) -> "● 已连接 X3 (Type-C)"
-                else -> "○ $msg"
+                ok && msg.contains("X3 Pro", ignoreCase = true) -> "X3PRO BLE"
+                ok && msg.contains("X3", ignoreCase = true) -> "X3 USB"
+                else -> "OFFLINE"
             }
-            tvConnPill.text = label
-            tvConnPill.setTextColor(Color.parseColor(if (ok) "#34D399" else "#38BDF8"))
-            tvConnPill.background = pillBg(
-                if (ok) "#0F2E24" else "#082F49",
-                if (ok) "#34D399" else "#00D4FF"
-            )
+            tvConnLabel.text = label
+            tvConnLabel.setTextColor(Color.parseColor(if (ok) CyberUi.GREEN else CyberUi.SUBTEXT))
+            connDot.background = CyberUi.box(this, if (ok) CyberUi.GREEN else CyberUi.MUTED, if (ok) CyberUi.GREEN else CyberUi.MUTED, 99, 0)
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        window.statusBarColor = Color.parseColor("#0B1220")
-        window.navigationBarColor = Color.parseColor("#0B1220")
+        window.statusBarColor = Color.parseColor(CyberUi.BG)
+        window.navigationBarColor = Color.parseColor(CyberUi.BG)
         buildUi()
         TriggerHub.addListener(statusListener)
         handleUsbIntent(intent)
@@ -64,7 +67,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         TriggerHub.autoDetectAndConnect(this)
-        tvSyncBadge.text = "当前同步延迟 Δt = ${Prefs.getDelayMs(this)} ms · 屏幕常亮防休眠"
+        refreshStatus()
     }
 
     override fun onDestroy() {
@@ -79,182 +82,210 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun dp(v: Int): Int =
-        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
-
-    private fun pillBg(fill: String, stroke: String): GradientDrawable =
-        GradientDrawable().apply {
-            setColor(Color.parseColor(fill))
-            setStroke(dp(1), Color.parseColor(stroke))
-            cornerRadius = dp(99).toFloat()
-        }
-
-    private fun cardBg(fill: String = "#131F33", stroke: String = "#243349", radiusDp: Int = 16): GradientDrawable =
-        GradientDrawable().apply {
-            setColor(Color.parseColor(fill))
-            setStroke(dp(1), Color.parseColor(stroke))
-            cornerRadius = dp(radiusDp).toFloat()
-        }
-
-    private fun gradientCard(startHex: String, endHex: String, radiusDp: Int = 18): GradientDrawable =
-        GradientDrawable(
-            GradientDrawable.Orientation.TL_BR,
-            intArrayOf(Color.parseColor(startHex), Color.parseColor(endHex))
-        ).apply {
-            cornerRadius = dp(radiusDp).toFloat()
-        }
-
     private fun buildUi() {
         val scroll = ScrollView(this).apply {
-            setBackgroundColor(Color.parseColor("#0B1220"))
+            setBackgroundColor(Color.parseColor(CyberUi.BG))
             isFillViewport = true
         }
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(26), dp(20), dp(28))
+            setPadding(CyberUi.dp(18), CyberUi.dp(20), CyberUi.dp(18), CyberUi.dp(24))
         }
 
-        // 顶部品牌
-        val header = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, 0, 0, dp(22))
-        }
-        header.addView(TextView(this).apply {
-            text = "DREAM AI · GODOX X3 STUDIO"
-            textSize = 11f
-            letterSpacing = 0.16f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor("#00D4FF"))
-        })
-        header.addView(TextView(this).apply {
-            text = "幻梦引闪修图工作台"
-            textSize = 24f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor("#F1F5F9"))
-            setPadding(0, dp(4), 0, dp(10))
-        })
-
-        // 实时连接状态胶囊（点击直接进引闪器管理）
-        tvConnPill = TextView(this).apply {
-            text = "○ 正在自动检测引闪器..."
-            textSize = 12.5f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor("#38BDF8"))
-            background = pillBg("#082F49", "#00D4FF")
-            setPadding(dp(14), dp(7), dp(14), dp(7))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-            setOnClickListener {
-                startActivity(Intent(this@MainActivity, TriggerManageActivity::class.java))
-            }
-        }
-        header.addView(tvConnPill)
-        root.addView(header)
-
-        // ==================== 主入口 1：去拍摄（原厂相机 + 悬浮引闪） ====================
-        val shootCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = gradientCard("#00D4FF", "#0077FF", 18)
-            setPadding(dp(20), dp(22), dp(20), dp(22))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(14) }
-            setOnClickListener { openCameraWithFloatingTrigger() }
-        }
-        shootCard.addView(TextView(this).apply {
-            text = "📷  去拍摄"
-            textSize = 22f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor("#050A14"))
-        })
-        shootCard.addView(TextView(this).apply {
-            text = "启动悬浮引闪器并进入原厂相机专业模式 · 支持横竖屏与自动测同步"
-            textSize = 13f
-            setTextColor(Color.parseColor("#0B1220"))
-            setPadding(0, dp(6), 0, 0)
-        })
-        root.addView(shootCard)
-
-        // ==================== 主入口 2：去修图（完整幻梦 AI 插件） ====================
-        val retouchCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = cardBg("#131F33", "#00D4FF", 18)
-            setPadding(dp(20), dp(22), dp(20), dp(22))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(14) }
-            setOnClickListener {
-                startActivity(Intent(this@MainActivity, AiRetouchActivity::class.java))
-            }
-        }
-        retouchCard.addView(TextView(this).apply {
-            text = "🎨  去修图 · 幻梦 AI"
-            textSize = 21f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor("#F1F5F9"))
-        })
-        retouchCard.addView(TextView(this).apply {
-            text = "完整幻梦 AI 插件界面 · 仅保留 GRS 与 New API 渠道 · 内置全套场照/人像预设"
-            textSize = 12.5f
-            setTextColor(Color.parseColor("#B8C5D6"))
-            setPadding(0, dp(6), 0, 0)
-        })
-        root.addView(retouchCard)
-
-        // ==================== 独立入口 3：引闪器管理 ====================
-        val manageCard = LinearLayout(this).apply {
+        // ==================== 顶栏：品牌 + 硬件状态胶囊 ====================
+        val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = cardBg("#111C2E", "#243349", 14)
-            setPadding(dp(18), dp(16), dp(18), dp(16))
+            setPadding(0, 0, 0, CyberUi.dp(22))
+        }
+        val brandCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        brandCol.addView(TextView(this).apply {
+            text = "CYBER // STUDIO"
+            textSize = 10.5f
+            letterSpacing = 0.22f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor(CyberUi.CYAN))
+        })
+        brandCol.addView(TextView(this).apply {
+            text = "GODOX X3"
+            textSize = 24f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor(CyberUi.TEXT))
+        })
+
+        val connPill = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = CyberUi.box(this@MainActivity, CyberUi.SURFACE, CyberUi.BORDER, 99)
+            setPadding(CyberUi.dp(12), CyberUi.dp(7), CyberUi.dp(12), CyberUi.dp(7))
+            setOnClickListener { startActivity(Intent(this@MainActivity, TriggerManageActivity::class.java)) }
+        }
+        connDot = CyberUi.statusDot(this, CyberUi.MUTED, 8).apply {
+            (layoutParams as LinearLayout.LayoutParams).marginEnd = CyberUi.dp(7)
+        }
+        tvConnLabel = TextView(this).apply {
+            text = "OFFLINE"
+            textSize = 11.5f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor(CyberUi.SUBTEXT))
+        }
+        connPill.addView(connDot)
+        connPill.addView(tvConnLabel)
+
+        topBar.addView(brandCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        topBar.addView(connPill)
+        root.addView(topBar)
+
+        // ==================== 主卡 1：SHOOT / 去拍摄 ====================
+        val shootCard = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = CyberUi.gradientBox(this@MainActivity, "#0A2238", "#0D1322", 16, CyberUi.CYAN)
+            setPadding(CyberUi.dp(20), CyberUi.dp(26), CyberUi.dp(20), CyberUi.dp(26))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(18) }
-            setOnClickListener {
-                startActivity(Intent(this@MainActivity, TriggerManageActivity::class.java))
-            }
+            ).apply { bottomMargin = CyberUi.dp(14) }
+            setOnClickListener { openCameraWithFloatingTrigger() }
         }
-        val mCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        mCol.addView(TextView(this).apply {
-            text = "⚡  引闪器管理与权限设置"
-            textSize = 15.5f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor("#F1F5F9"))
-        })
-        mCol.addView(TextView(this).apply {
-            text = "X3 Type-C / X3 Pro 蓝牙连接 · USB 诊断 · 无障碍与悬浮窗权限"
-            textSize = 12f
-            setTextColor(Color.parseColor("#94A3B8"))
-            setPadding(0, dp(3), 0, 0)
-        })
-        manageCard.addView(mCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        manageCard.addView(TextView(this).apply {
-            text = "›"
-            textSize = 24f
-            setTextColor(Color.parseColor("#00D4FF"))
-        })
-        root.addView(manageCard)
-
-        // 底部简洁状态提示
-        tvSyncBadge = TextView(this).apply {
-            textSize = 12f
+        val camIconWrap = LinearLayout(this).apply {
             gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#5E7090"))
+            background = CyberUi.gradientBox(this@MainActivity, CyberUi.CYAN, CyberUi.BLUE, 14)
+            val s = CyberUi.dp(56)
+            layoutParams = LinearLayout.LayoutParams(s, s).apply { marginEnd = CyberUi.dp(18) }
+            addView(CyberUi.icon(this@MainActivity, R.drawable.ic_cyber_camera, 28, CyberUi.BG))
         }
-        root.addView(tvSyncBadge)
+        val shootInfo = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        shootInfo.addView(TextView(this).apply {
+            text = "SHOOT"
+            textSize = 11f
+            letterSpacing = 0.2f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor(CyberUi.CYAN))
+        })
+        shootInfo.addView(TextView(this).apply {
+            text = "去拍摄"
+            textSize = 22f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor(CyberUi.TEXT))
+        })
+        tvDelayReadout = TextView(this).apply {
+            text = "SYNC 120ms"
+            textSize = 12f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor(CyberUi.SUBTEXT))
+            setPadding(0, CyberUi.dp(4), 0, 0)
+        }
+        shootInfo.addView(tvDelayReadout)
+        shootCard.addView(camIconWrap)
+        shootCard.addView(shootInfo, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        root.addView(shootCard)
+
+        // ==================== 主卡 2：RETOUCH / 幻梦 AI 修图 ====================
+        val aiCard = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = CyberUi.gradientBox(this@MainActivity, "#260B28", "#0D1322", 16, CyberUi.MAGENTA)
+            setPadding(CyberUi.dp(20), CyberUi.dp(26), CyberUi.dp(20), CyberUi.dp(26))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = CyberUi.dp(14) }
+            setOnClickListener { startActivity(Intent(this@MainActivity, AiRetouchActivity::class.java)) }
+        }
+        val aiIconWrap = LinearLayout(this).apply {
+            gravity = Gravity.CENTER
+            background = CyberUi.gradientBox(this@MainActivity, CyberUi.MAGENTA, CyberUi.VIOLET, 14)
+            val s = CyberUi.dp(56)
+            layoutParams = LinearLayout.LayoutParams(s, s).apply { marginEnd = CyberUi.dp(18) }
+            addView(CyberUi.icon(this@MainActivity, R.drawable.ic_cyber_spark, 28, CyberUi.TEXT))
+        }
+        val aiInfo = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        aiInfo.addView(TextView(this).apply {
+            text = "DREAM AI"
+            textSize = 11f
+            letterSpacing = 0.2f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor(CyberUi.MAGENTA))
+        })
+        aiInfo.addView(TextView(this).apply {
+            text = "去修图"
+            textSize = 22f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor(CyberUi.TEXT))
+        })
+        aiInfo.addView(TextView(this).apply {
+            text = "GRS · NEWAPI"
+            textSize = 12f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor(CyberUi.SUBTEXT))
+            setPadding(0, CyberUi.dp(4), 0, 0)
+        })
+        aiCard.addView(aiIconWrap)
+        aiCard.addView(aiInfo, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        root.addView(aiCard)
+
+        // ==================== 底卡 3：TRIGGER / 独立引闪器管理 ====================
+        val trigCard = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = CyberUi.box(this@MainActivity, CyberUi.SURFACE, CyberUi.BORDER, 14)
+            setPadding(CyberUi.dp(16), CyberUi.dp(16), CyberUi.dp(16), CyberUi.dp(16))
+            setOnClickListener { startActivity(Intent(this@MainActivity, TriggerManageActivity::class.java)) }
+        }
+        val trigIcon = CyberUi.icon(this, R.drawable.ic_cyber_bolt, 22, CyberUi.CYAN).apply {
+            (layoutParams as LinearLayout.LayoutParams).marginEnd = CyberUi.dp(12)
+        }
+        val trigTitle = TextView(this).apply {
+            text = "引闪器管理"
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor(CyberUi.TEXT))
+        }
+        val permDots = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        dotOverlay = CyberUi.statusDot(this, CyberUi.MUTED, 7).apply {
+            (layoutParams as LinearLayout.LayoutParams).marginEnd = CyberUi.dp(5)
+        }
+        dotAcc = CyberUi.statusDot(this, CyberUi.MUTED, 7).apply {
+            (layoutParams as LinearLayout.LayoutParams).marginEnd = CyberUi.dp(5)
+        }
+        dotMedia = CyberUi.statusDot(this, CyberUi.MUTED, 7)
+        permDots.addView(dotOverlay)
+        permDots.addView(dotAcc)
+        permDots.addView(dotMedia)
+
+        trigCard.addView(trigIcon)
+        trigCard.addView(trigTitle, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        trigCard.addView(permDots)
+        root.addView(trigCard)
 
         scroll.addView(root)
         setContentView(scroll)
     }
 
+    private fun refreshStatus() {
+        tvDelayReadout.text = "SYNC ${Prefs.getDelayMs(this)}ms"
+        val ov = Settings.canDrawOverlays(this)
+        val ac = ShutterAccessibilityService.isRunning()
+        val perm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Manifest.permission.READ_MEDIA_IMAGES
+        } else Manifest.permission.READ_EXTERNAL_STORAGE
+        val md = ContextCompat.checkSelfPermission(this, perm) == PackageManager.PERMISSION_GRANTED
+
+        fun setDot(v: View, ok: Boolean) {
+            v.background = CyberUi.box(this, if (ok) CyberUi.GREEN else CyberUi.RED, if (ok) CyberUi.GREEN else CyberUi.RED, 99, 0)
+        }
+        setDot(dotOverlay, ov)
+        setDot(dotAcc, ac)
+        setDot(dotMedia, md)
+    }
+
     private fun openCameraWithFloatingTrigger() {
         if (!Settings.canDrawOverlays(this)) {
-            Toast.makeText(this, "请先在「引闪器管理」开启悬浮窗权限", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "需开启悬浮窗权限", Toast.LENGTH_SHORT).show()
             startActivity(Intent(this, TriggerManageActivity::class.java))
             return
         }

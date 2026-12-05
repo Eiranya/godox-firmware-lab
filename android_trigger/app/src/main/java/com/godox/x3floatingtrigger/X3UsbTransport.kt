@@ -189,7 +189,7 @@ class X3UsbTransport(private val context: Context) : TriggerTransport {
         val list = usbManager.deviceList.values
         if (list.isEmpty()) return "USB OTG 总线无设备（请检查数据线是否支持 OTG、X3 是否已开机）"
         return list.joinToString("\n") { d ->
-            val match = if (d.vendorId == TriggerProtocol.X3_USB_VID && d.productId == TriggerProtocol.X3_USB_PID) " [★X3匹配]" else ""
+            val match = if (d.vendorId == TriggerProtocol.X3_USB_VID && d.productId == TriggerProtocol.X3_USB_PID) " [X3]" else ""
             val perm = if (usbManager.hasPermission(d)) "已授权" else "未授权"
             "VID=0x%04X PID=0x%04X (%s, ifc=%d, %s)%s".format(
                 d.vendorId, d.productId, d.productName ?: d.deviceName, d.interfaceCount, perm, match
