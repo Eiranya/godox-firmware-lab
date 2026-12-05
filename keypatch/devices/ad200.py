@@ -53,6 +53,7 @@ if _KEYPATCH_DIR not in sys.path:
 
 import common  # noqa: E402
 import antireplay  # noqa: E402
+import ext_8192  # noqa: E402
 
 # ---------------------------------------------------------------- 设备描述
 DEVICE = {
@@ -117,6 +118,7 @@ DEVICE = {
             "filename_tag": {True: "ui", False: "noui"},
         },
         antireplay.ANTI_REPLAY_OPTION,
+        dict(ext_8192.UNLOCK_8192_OPTION),
     ],
 }
 
@@ -1840,7 +1842,11 @@ def apply(data: bytes, key: int, full: bool = True,
           options: dict | None = None) -> tuple[bytes, list[dict]]:
     """把原厂镜像打上 AD200 Pro 私有密钥 + 三层抗重放 + 16 组 + U-9.1 + 1/1024(1/512) + 1.1/1 + 段码屏 UI 补丁。"""
     key = common.validate_key(key)
-    unlock_512, unlock_1024, ui_redesign, overdrive_11, anti_replay = _resolve_flags(full, options)
+    unlock_8192 = bool(full and common.normalize_options(DEVICE, options).get("unlock_8192", False))
+    if unlock_8192:
+        unlock_512, unlock_1024, ui_redesign, overdrive_11, anti_replay = True, True, True, True, True
+    else:
+        unlock_512, unlock_1024, ui_redesign, overdrive_11, anti_replay = _resolve_flags(full, options)
 
     if len(data) != ORIGINAL_SIZE:
         raise ValueError("原厂固件长度应为 %d 字节，实际 %d（固件版本不对？）"
@@ -1924,7 +1930,11 @@ def apply(data: bytes, key: int, full: bool = True,
             "after": _hex(patched_bytes) if len(patched_bytes) <= 16 else _hex(patched_bytes[:8]) + " …(%d B)" % len(patched_bytes),
             "desc": desc,
         })
-    return bytes(out), log
+    patched = bytes(out)
+    if unlock_8192:
+        patched, log8 = ext_8192.apply_ad200_8192(patched, key)
+        log.extend(log8)
+    return patched, log
 
 
 # ---------------------------------------------------------------- Unicorn 调用级 harness
@@ -2283,21 +2293,28 @@ def verify(patched: bytes, key: int, full: bool = True,
     key = common.validate_key(key)
     if not full:
         eff_full = False
-        unlock_512, unlock_1024, ui_redesign, overdrive_11, anti_replay = False, False, False, False, False
+        unlock_512, unlock_1024, ui_redesign, overdrive_11, anti_replay, unlock_8192 = False, False, False, False, False, False
     elif options is not None:
         eff_full = True
         unlock_512, unlock_1024, ui_redesign, overdrive_11, anti_replay = _resolve_flags(True, options)
+        unlock_8192 = bool(common.normalize_options(DEVICE, options).get("unlock_8192", False))
     else:
         eff_full = (bytes(patched[_off(0x08004604):_off(0x08004604) + 2]) == bytes.fromhex("0820"))
         if eff_full:
             b_ae6 = bytes(patched[_off(0x08004AE6):_off(0x08004AE6) + 2])
-            unlock_1024 = (b_ae6 == bytes.fromhex("6421"))
+            unlock_8192 = (b_ae6 == bytes.fromhex("8221"))
+            unlock_1024 = True if unlock_8192 else (b_ae6 == bytes.fromhex("6421"))
             unlock_512 = True if unlock_1024 else (b_ae6 == bytes.fromhex("5a21"))
             ui_redesign = (bytes(patched[_off(0x08009480):_off(0x08009480) + 4]) != bytes.fromhex("03f014fc"))
             overdrive_11 = (bytes(patched[_off(0x0800B16C):_off(0x0800B16C) + 4]) == struct.pack("<I", 9000))
             anti_replay = (patched[_off(CFN_MAX_TABLE_ADDR + FLAG_IDX)] == KEY_FLAG_AR_VALUE)
         else:
-            unlock_512, unlock_1024, ui_redesign, overdrive_11, anti_replay = False, False, False, False, False
+            unlock_512, unlock_1024, ui_redesign, overdrive_11, anti_replay, unlock_8192 = False, False, False, False, False, False
+    if unlock_8192:
+        res8 = [(len(patched) == ORIGINAL_SIZE,
+                 "固件长度 %d 字节（应为 %d，原位补丁）" % (len(patched), ORIGINAL_SIZE))]
+        res8.extend(ext_8192.verify_ad200_8192(patched))
+        return res8
     use_1024 = unlock_1024
     use_512 = use_1024 or unlock_512
     use_od11 = overdrive_11

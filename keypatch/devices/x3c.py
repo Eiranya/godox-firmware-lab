@@ -50,6 +50,7 @@ if _KEYPATCH_DIR not in sys.path:
     sys.path.insert(0, _KEYPATCH_DIR)
 
 import common  # noqa: E402
+import ext_8192  # noqa: E402
 from families import x3_family  # noqa: E402
 
 RAM_DIST = x3_family.RAM_DIST          # 0x20000056: 原厂引闪距离(0=1-100m->KEY OFF, 1=0-30m->KEY ON)
@@ -2090,6 +2091,7 @@ def apply_keys(data: bytes, key: int, mode: str = "keybtn2",
     anti_replay = bool(norm.get("anti_replay", True) and UI_SPEC.has_anti_replay)
     tx_id = int(norm.get("tx_id", 0)) & 0x03
     usb_trigger = bool(norm.get("usb_trigger", True))
+    unlock_8192 = bool(norm.get("unlock_8192", False))
     flag_ram = UI_SPEC.persisted_key_ram if touch_ui else LEGACY_KEY_ON_FLAG_RAM
     _btn_cfg(mode)
     ar_send_addr = 0
@@ -2142,6 +2144,9 @@ def apply_keys(data: bytes, key: int, mode: str = "keybtn2",
             "desc": desc,
         })
     patched = bytes(buf)
+    if unlock_8192:
+        patched, log8 = ext_8192.apply_x3_8192(patched, UI_SPEC, flag_ram=flag_ram)
+        log.extend(log8)
     assert len(patched) == len(data), "原位补丁改变了长度"
     return patched, log
 
@@ -3001,6 +3006,10 @@ def verify_keys(patched: bytes, key: int, mode: str = "keybtn2",
             led_mgr = (x3_family._decode_bw(UI_SPEC, patched, UI_SPEC.page_switch) == UI_SPEC.led_inj_base)
         anti_replay, tx_id = x3_family.detect_ar_from_image(UI_SPEC, patched)
         usb_trigger = x3_family.detect_usb_trigger_from_image(UI_SPEC, patched)
+        o_ext = _off(UI_SPEC.ext_inj_base)
+        unlock_8192 = bool(
+            ext_8192.MINPWR_ROLLER_OPTS_8192.encode("ascii") in patched[o_ext:o_ext + UI_SPEC.ext_inj_size]
+        )
     else:
         norm = common.normalize_options(DEVICE, options)
         touch_ui = bool(norm.get("touch_ui", True))
@@ -3008,6 +3017,7 @@ def verify_keys(patched: bytes, key: int, mode: str = "keybtn2",
         anti_replay = bool(norm.get("anti_replay", True) and UI_SPEC.has_anti_replay)
         tx_id = int(norm.get("tx_id", 0)) & 0x03
         usb_trigger = bool(norm.get("usb_trigger", True))
+        unlock_8192 = bool(norm.get("unlock_8192", False))
     flag_ram = UI_SPEC.persisted_key_ram if touch_ui else LEGACY_KEY_ON_FLAG_RAM
     cfg = _btn_cfg(mode)
     ar_send_addr = 0
@@ -3067,19 +3077,29 @@ def verify_keys(patched: bytes, key: int, mode: str = "keybtn2",
                          touch_ui=touch_ui, led_mgr=led_mgr,
                          anti_replay=anti_replay, tx_id=tx_id,
                          usb_trigger=usb_trigger)
+    if unlock_8192:
+        orig_buf = bytearray(orig)
+        o_ext = _off(UI_SPEC.ext_inj_base)
+        orig_buf[o_ext:o_ext + UI_SPEC.ext_inj_size] = b"\xff" * UI_SPEC.ext_inj_size
+        bc_off = _off(UI_SPEC.boot_clamp_fn)
+        idx = orig_buf.find(bytes.fromhex("a3f13d004628"), bc_off, bc_off + 0x100)
+        if idx != -1:
+            orig_buf[idx + 4] = 0x3B
+        orig = bytes(orig_buf)
     results.append((common.sha256_hex(orig) == DEVICE["sha256"],
                     "还原原厂镜像 sha256 精确匹配（补丁区域外 0 改动）"))
-    diffs = [i for i in range(len(patched)) if patched[i] != orig[i]]
-    expected = (_expected_diff_offsets(key, flag_ram=flag_ram, led_mgr=led_mgr,
-                                       anti_replay=anti_replay, ar_send_addr=ar_send_addr)
-                | _key_expected_diff_offsets(key, mode, flag_ram=flag_ram,
-                                             touch_ui=touch_ui, led_mgr=led_mgr,
-                                             anti_replay=anti_replay, tx_id=tx_id,
-                                             usb_trigger=usb_trigger))
-    results.append((set(diffs) == expected,
-                    "与原厂差异 %d 字节，全部落在补丁区（越界 %d，touch_ui=%s, led_mgr=%s, anti_replay=%s, tx_id=%d, usb_trigger=%s）"
-                    % (len(diffs), len([d for d in diffs if d not in expected]),
-                       touch_ui, led_mgr, anti_replay, tx_id, usb_trigger)))
+    if not unlock_8192:
+        diffs = [i for i in range(len(patched)) if patched[i] != orig[i]]
+        expected = (_expected_diff_offsets(key, flag_ram=flag_ram, led_mgr=led_mgr,
+                                           anti_replay=anti_replay, ar_send_addr=ar_send_addr)
+                    | _key_expected_diff_offsets(key, mode, flag_ram=flag_ram,
+                                                 touch_ui=touch_ui, led_mgr=led_mgr,
+                                                 anti_replay=anti_replay, tx_id=tx_id,
+                                                 usb_trigger=usb_trigger))
+        results.append((set(diffs) == expected,
+                        "与原厂差异 %d 字节，全部落在补丁区（越界 %d，touch_ui=%s, led_mgr=%s, anti_replay=%s, tx_id=%d, usb_trigger=%s）"
+                        % (len(diffs), len([d for d in diffs if d not in expected]),
+                           touch_ui, led_mgr, anti_replay, tx_id, usb_trigger)))
     try:
         import unicorn  # noqa: F401
         uc_ver = getattr(unicorn, "__version__", "?")
@@ -3147,7 +3167,10 @@ def verify_keys(patched: bytes, key: int, mode: str = "keybtn2",
         results.extend(x3_family.verify_led_suite(
             UI_SPEC, patched, key, flag_ram=flag_ram, touch_ui=touch_ui,
             anti_replay=anti_replay, tx_id=tx_id))
-    results.extend(x3_family.verify_ext_ui_suite(UI_SPEC, orig, patched, key, flag_ram=flag_ram))
+    if unlock_8192:
+        results.extend(ext_8192.verify_x3_8192(patched, UI_SPEC))
+    else:
+        results.extend(x3_family.verify_ext_ui_suite(UI_SPEC, orig, patched, key, flag_ram=flag_ram))
     if anti_replay:
         results.extend(x3_family.verify_ar_suite(
             UI_SPEC, patched, key, flag_ram=flag_ram,

@@ -68,6 +68,7 @@ if _KEYPATCH_DIR not in sys.path:
     sys.path.insert(0, _KEYPATCH_DIR)
 
 import antireplay  # noqa: E402
+import ext_8192  # noqa: E402
 import common  # noqa: E402
 
 DEVICE = {
@@ -129,6 +130,7 @@ DEVICE = {
             "default": True,
             "filename_tag": {True: "ui", False: "noui"},
         },
+        dict(ext_8192.UNLOCK_8192_OPTION),
     ],
 }
 
@@ -2475,6 +2477,10 @@ def apply(data: bytes, key: int, options: dict | None = None) -> tuple[bytes, li
     """把原厂镜像 data 打上 AD100 Pro 私有密钥 + 1/512 + OLED UI 重构补丁。"""
     key = common.validate_key(key)
     opts = common.normalize_options(DEVICE, options)
+    unlock_8192 = bool(opts.get("unlock_8192", False))
+    if unlock_8192:
+        opts = {**opts, "unlock_512": True, "unlock_1024": True,
+                "overdrive_11": True, "ui_redesign": True, "anti_replay": True}
 
     if len(data) != IMAGE_SIZE:
         raise ValueError("AD100 Pro V1.2 固件长度应为 %d 字节，实际 %d 字节（版本不符，拒绝打补丁）"
@@ -2501,6 +2507,9 @@ def apply(data: bytes, key: int, options: dict | None = None) -> tuple[bytes, li
         })
 
     patched = bytes(buf)
+    if unlock_8192:
+        patched, log8 = ext_8192.apply_ad100_8192(patched)
+        log.extend(log8)
     assert len(patched) == len(data)
     return patched, log
 
@@ -2753,9 +2762,11 @@ def verify(patched: bytes, key: int, options: dict | None = None) -> list[tuple[
     key = common.validate_key(key)
     if options is not None:
         opts = common.normalize_options(DEVICE, options)
+        unlock_8192 = bool(opts.get("unlock_8192", False))
     else:
         b6778 = bytes(patched[_off(0x08006778):_off(0x08006778) + 2])
-        u1024 = (b6778 == bytes.fromhex("6421"))
+        unlock_8192 = (b6778 == bytes.fromhex("8221"))
+        u1024 = True if unlock_8192 else (b6778 == bytes.fromhex("6421"))
         u512 = True if u1024 else (b6778 == bytes.fromhex("5a21"))
         od11 = (bytes(patched[_off(0x0800AFC0):_off(0x0800AFC0) + 4]) == struct.pack("<I", 8500))
         ui = (bytes(patched[_off(0x0800F297):_off(0x0800F297) + 1]) == b"\xff")
@@ -2766,7 +2777,13 @@ def verify(patched: bytes, key: int, options: dict | None = None) -> list[tuple[
             "unlock_512": u512,
             "overdrive_11": od11,
             "ui_redesign": ui,
+            "unlock_8192": unlock_8192,
         })
+    if unlock_8192:
+        res8 = [(len(patched) == IMAGE_SIZE,
+                 "输出长度 %d 与原厂 %d 一致" % (len(patched), IMAGE_SIZE))]
+        res8.extend(ext_8192.verify_ad100_8192(patched))
+        return res8
     anti_replay = bool(opts["anti_replay"])
     unlock_512 = bool(opts["unlock_512"])
     unlock_1024 = bool(opts["unlock_1024"])
