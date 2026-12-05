@@ -454,6 +454,45 @@ _ATK_PILL_BITMAP = bytes([
 ])
 
 
+def _find_tx_hss46_sites(rom: bytes) -> list[tuple[int, int]]:
+    """自动定位 Master TX 高速同步(HSS) 1/128 (0x46) 功率钳位点，返回 [(cmp_va, mov_va), ...]。
+
+    仅匹配前 12 字节内紧邻 `lsls rY, rY, #0x1b; bpl`（HSS 位判定）的 `cmp rX, #0x46; bls ...; movs rX, #0x46`，
+    精准覆盖 V860III 全 5 卡口 Master TX 引闪下限钳位，绝不误伤造型灯或子闪光灯。
+    """
+    out: list[tuple[int, int]] = []
+    n = len(rom)
+    for off in range(16, n - 10, 2):
+        hw0 = struct.unpack_from("<H", rom, off)[0]
+        if (hw0 & 0xF8FF) != 0x2846:
+            continue
+        r = (hw0 >> 8) & 7
+        hw1, hw2 = struct.unpack_from("<HH", rom, off + 2)
+        if (hw1 & 0xFF00) != 0xD900:
+            continue
+        mov46 = 0x2046 | (r << 8)
+        cmpff = 0x28FF | (r << 8)
+        mov_off = None
+        if hw2 == mov46:
+            mov_off = off + 4
+        elif hw2 == cmpff:
+            hw3, hw4 = struct.unpack_from("<HH", rom, off + 6)
+            if (hw3 & 0xFF00) == 0xD000 and hw4 == mov46:
+                mov_off = off + 8
+        if mov_off is None:
+            continue
+        # 确认前 12 字节内存在 lsls rY, rY, #0x1b (0x06C0..0x06FF) + bpl (0xD5xx)
+        has_hss = False
+        for back in range(off - 12, off - 2, 2):
+            hb0, hb1 = struct.unpack_from("<HH", rom, back)
+            if (hb0 & 0xFFC0) == 0x06C0 and (hb1 & 0xFF00) == 0xD500:
+                has_hss = True
+                break
+        if has_hss:
+            out.append((BASE + off, BASE + mov_off))
+    return out
+
+
 def _find_t81_m50_sites(
     rom: bytes,
     t81: int,
@@ -856,6 +895,7 @@ def _discover_dotmatrix_sites(rom: bytes) -> dict:
         "big_sites": big_sites,
         "sml_site": sml0,
         "font16y": f16y,
+        "tx_hss46_sites": _find_tx_hss46_sites(rom),
     }
 
 
@@ -3565,6 +3605,10 @@ def build_all_patches(
         assert orig_rom[_off(cam_a)] == 0x50 and orig_rom[_off(cam_a + 4)] == 0x50
         patches.append((cam_a, b"\x50", b"\x64", f"热靴相机同步比较上限 @0x{cam_a:08X} 0x50 -> 0x64"))
         patches.append((cam_a + 4, b"\x50", b"\x64", f"热靴相机同步夹紧上限 @0x{cam_a + 4:08X} 0x50 -> 0x64"))
+        for c46, m46 in dm.get("tx_hss46_sites", ()):
+            assert orig_rom[_off(c46)] == 0x46 and orig_rom[_off(m46)] == 0x46
+            patches.append((c46, b"\x46", b"\x64", f"Master TX HSS 比较上限 @0x{c46:08X} 0x46(1/128) -> 0x64(1/1024)"))
+            patches.append((m46, b"\x46", b"\x64", f"Master TX HSS 夹紧上限 @0x{m46:08X} 0x46(1/128) -> 0x64(1/1024)"))
 
     return patches, dm, ext
 
