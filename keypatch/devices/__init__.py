@@ -26,8 +26,8 @@ import os
 
 # 已注册的设备 id（顺序 = CLI / studio 里的展示顺序；覆盖全部 121 款官方公开固件）。
 DEVICE_IDS = [
-    # ---- AD 外拍灯 / 影室灯系列（17 台）----
-    "ad100", "ad200", "ad200a", "ad200_v1", "ad200proii_mask",
+    # ---- AD 外拍灯 / 影室灯系列（18 台）----
+    "ad100", "ad100proii", "ad200", "ad200a", "ad200_v1", "ad200proii_mask",
     "ad300", "ad300proii",
     "ad400", "ad400proii",
     "ad600pro", "ad600proii", "ad600bmii", "ad600", "ad600m",

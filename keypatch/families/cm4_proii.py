@@ -984,6 +984,8 @@ class ProIIStudioSpec:
     mask_gates: tuple[MaskGate, ...]
     power_note: str
     ext: ProIIExtSpec | None = None
+    poll_base_reg: int = 6
+    poll_strb_va: int | None = None
 
 
 @dataclass(frozen=True)
@@ -1253,7 +1255,7 @@ def build_proii_vt_hook(spec: ProIIStudioSpec) -> bytes:
     code += bytes.fromhex("0246")                              # +04: mov  r2, r0
     code += t16_cbz(3, va + len(code), va + 0x0A)              # +06: cbz  r3, +0x0A (skip adds)
     code += bytes.fromhex("8032")                              # +08: adds r2, #0x80
-    code += t16_ldrb_imm(1, 6, spec.cache_off)                 # +0A: ldrb r1, [r6, #cache_off]
+    code += t16_ldrb_imm(1, spec.poll_base_reg, spec.cache_off)   # +0A: ldrb r1, [r6/r7, #cache_off]
     code += bytes.fromhex("7047")                              # +0C: bx   lr
     assert len(code) == 14 <= VT_HOOK_SIZE
     return bytes(code)
@@ -5696,12 +5698,13 @@ def _plan_proii(
             "NOP 冗余 ID 重载，确保缓存字节保存含 KEY 位的状态",
         ))
 
-    strb_va = (spec.poll_nop_va + 2) if spec.poll_nop_va is not None else (spec.poll_hook_va + 8)
-    strb_orig = struct.pack("<H", 0x7030 | (spec.cache_off << 6))
-    strb_new = struct.pack("<H", 0x7032 | (spec.cache_off << 6))
+    strb_va = (spec.poll_strb_va if spec.poll_strb_va is not None
+               else ((spec.poll_nop_va + 2) if spec.poll_nop_va is not None else (spec.poll_hook_va + 8)))
+    strb_orig = struct.pack("<H", 0x7000 | (spec.poll_base_reg << 3) | (spec.cache_off << 6))
+    strb_new = struct.pack("<H", 0x7002 | (spec.poll_base_reg << 3) | (spec.cache_off << 6))
     patches.append((
         _off(strb_va), strb_orig, strb_new,
-        "主循环缓存写回改用 strb r2, [r6, #0x%02X]（保存 ID|KEY位，r0 纯净传入 sync2）" % spec.cache_off,
+        "主循环缓存写回改用 strb r2, [r%d, #0x%02X]（保存 ID|KEY位，r0 纯净传入 sync2）" % (spec.poll_base_reg, spec.cache_off),
     ))
 
     for g in spec.mask_gates:
@@ -5924,7 +5927,7 @@ def _emu_proii_poll_immediate(
 ) -> tuple[bool, int, int, dict[int, int]]:
     from unicorn import UC_HOOK_CODE
     from unicorn.arm_const import (
-        UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R4, UC_ARM_REG_R6,
+        UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R4, UC_ARM_REG_R6, UC_ARM_REG_R7,
         UC_ARM_REG_PC, UC_ARM_REG_SP, UC_ARM_REG_LR,
     )
 
@@ -5941,7 +5944,7 @@ def _emu_proii_poll_immediate(
     uc.mem_write(sp_frame, struct.pack("<6I", 0, 0, 0, 0, 0, SENTINEL | 1))
     uc.reg_write(UC_ARM_REG_SP, sp_frame)
     uc.reg_write(UC_ARM_REG_R4, spec.settings_addr)
-    uc.reg_write(UC_ARM_REG_R6, spec.rf_state_addr)
+    uc.reg_write(UC_ARM_REG_R7 if spec.poll_base_reg == 7 else UC_ARM_REG_R6, spec.rf_state_addr)
 
     regs: dict[int, int] = {}
     called = [False]
