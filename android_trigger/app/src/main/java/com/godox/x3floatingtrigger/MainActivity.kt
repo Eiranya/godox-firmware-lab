@@ -154,6 +154,15 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(btnTestFire)
 
+        val btnInspectUsb = Button(this).apply {
+            text = "🔍 诊断 Type-C USB 设备"
+            setOnClickListener {
+                val info = X3UsbTransport(applicationContext).inspectUsbBus()
+                tvConnStatus.text = "USB 总线检测:\n$info"
+            }
+        }
+        root.addView(btnInspectUsb)
+
         val btnOverlayPerm = Button(this).apply {
             text = "3. 授予悬浮窗权限"
             setOnClickListener {

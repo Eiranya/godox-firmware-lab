@@ -35,13 +35,23 @@ class ShutterAccessibilityService : AccessibilityService() {
         if (instance === this) instance = null
     }
 
-    fun tapShutter(x: Float, y: Float, onDispatched: (() -> Unit)? = null): Boolean {
+    fun tapShutter(
+        x: Float,
+        y: Float,
+        onCompleted: (() -> Unit)? = null,
+        onCancelled: (() -> Unit)? = null
+    ): Boolean {
         val path = Path().apply { moveTo(x, y) }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, 12L)
+        // 45ms 轻触确保各品牌原厂相机稳定识别为有效快门点击
+        val stroke = GestureDescription.StrokeDescription(path, 0L, 45L)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
         return dispatchGesture(gesture, object : GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription?) {
-                onDispatched?.invoke()
+                onCompleted?.invoke()
+            }
+
+            override fun onCancelled(gestureDescription: GestureDescription?) {
+                onCancelled?.invoke()
             }
         }, null)
     }
