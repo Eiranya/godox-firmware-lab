@@ -1139,6 +1139,7 @@ class ITExtSpec:
     # 可选次级代码洞（仅 it30pros 空间裕量扩展时自动启用）
     aux_cave_va: int = 0
     aux_cave_size: int = 0
+    cl46_loop_sites: tuple[tuple[int, str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -4972,6 +4973,11 @@ def _plan_it_ext(
                 patches.append((
                     _off(cva), bytes.fromhex("462884bf4620"), bytes.fromhex("642884bf6420"),
                     "M 档步进调用方钳位 0x46 -> 0x64 @ 0x%08X" % cva,
+                ))
+            for lva, lorig, lnew in ext.cl46_loop_sites:
+                patches.append((
+                    _off(lva), bytes.fromhex(lorig), bytes.fromhex(lnew),
+                    "周期功率钳位循环 0x46(1/128) -> 0x64(1/1024) @ 0x%08X" % lva,
                 ))
             patches.append((
                 _off(ext.slider_sync_46_va), bytes.fromhex("4ff04608"), bytes.fromhex("4ff06408"),

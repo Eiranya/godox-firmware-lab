@@ -449,8 +449,13 @@ def _id99_regions(key: int, led_mgr: bool = True,
 def _detect_mode(patched: bytes) -> str:
     if len(patched) != SPEC.image_size:
         return "keybtn"
-    o = SPEC.keyscan_fn - SPEC.base
-    return "keybtn" if bytes(patched[o:o + 4]) != SPEC.keyscan_orig else "id99"
+    o_ks = SPEC.keyscan_fn - SPEC.base
+    if bytes(patched[o_ks:o_ks + 4]) != SPEC.keyscan_orig:
+        return "keybtn"
+    o_ui = SPEC.ui_dist_set_fn - SPEC.base
+    if bytes(patched[o_ui:o_ui + len(SPEC.ui_dist_set_orig)]) != SPEC.ui_dist_set_orig:
+        return "keybtn"
+    return "id99"
 
 
 def apply(data: bytes, key: int, options: dict | None = None) -> tuple[bytes, list[dict]]:

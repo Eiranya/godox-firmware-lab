@@ -284,12 +284,11 @@ SPEC = {
         "ee_load_orig": 'df91cf91',
         "ee_save_end": 0x6D18,
         "ee_save_orig": 'cf911f91',
-        "gr_btn": {
-            "addr": 0xC5CC,
-            "end": 0xC5E4,
-            "ret": True,
-            "orig_hex": '809191388f5f843018f480939138089581e0809391380895',
-        },
+        "gr_btns": [
+            {'addr': 0x0C664, 'end': 0x0C674, 'ret': True, 'orig_hex': '809191388f5f80939138843008f065cf'},
+            {'addr': 0x0C69A, 'end': 0x0C6AA, 'ret': True, 'orig_hex': '809191388f5f80939138843008f071cf'},
+            {'addr': 0x0C5F2, 'end': 0x0C608, 'ret': False, 'orig_hex': '809191388f5f843018f48093913803c081e080939138'},
+        ],
         "draw_gr_fn": 0x3F82,
         "draw_gr_sw": 0x3F8E,
         "draw_gr_sw_end": 0x3FCE,
