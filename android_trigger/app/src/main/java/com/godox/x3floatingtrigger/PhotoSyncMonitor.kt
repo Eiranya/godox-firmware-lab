@@ -7,9 +7,8 @@ import android.graphics.BitmapFactory
 import android.provider.MediaStore
 
 /**
- * 相册最新照片测光监测器：
- * 配合原厂相机专业模式拍摄后，自动从 MediaStore 读取刚写入的最新照片缩略采样（约 96px 宽），
- * 交由 SyncAnalyzer 计算上/中/下三区亮度与卷帘同步得分。
+ * 相册最新照片测光监测器 v2：
+ * 支持提取 6 区亮度（垂直上/中/下 + 水平左/中/右），并与无闪光环境基准照做差分同步分析。
  */
 class PhotoSyncMonitor(private val context: Context) {
 
@@ -29,38 +28,40 @@ class PhotoSyncMonitor(private val context: Context) {
                 null,
                 sort
             )?.use { c ->
-                if (c.moveToFirst()) {
-                    PhotoRef(c.getLong(0), c.getLong(1))
-                } else null
+                if (c.moveToFirst()) PhotoRef(c.getLong(0), c.getLong(1)) else null
             }
         }.getOrNull()
     }
 
-    /**
-     * 轮询等待新照片落盘（默认最多等 timeoutMs，每 180ms 查一次），并完成三区亮度分析。
-     */
-    fun waitForNewPhotoAndAnalyze(
+    fun waitForNewPhotoZones(
         previousId: Long,
-        timeoutMs: Long = 2600L
-    ): SyncAnalyzer.FrameAnalysis? {
+        timeoutMs: Long = 2800L
+    ): SyncAnalyzer.ZoneMetrics? {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
             val latest = queryLatestPhoto()
             if (latest != null && latest.id > previousId) {
-                // 稍微等 120ms 确保相机写完 JPEG 文件尾部
-                Thread.sleep(120)
-                val analysis = analyzePhotoById(latest.id)
-                if (analysis != null) return analysis
+                Thread.sleep(130)
+                val zones = extractZonesById(latest.id)
+                if (zones != null) return zones
             }
-            Thread.sleep(180)
+            Thread.sleep(160)
         }
         return null
     }
 
-    fun analyzePhotoById(photoId: Long): SyncAnalyzer.FrameAnalysis? {
+    fun waitForNewPhotoAndAnalyze(
+        previousId: Long,
+        baseline: SyncAnalyzer.ZoneMetrics? = null,
+        timeoutMs: Long = 2800L
+    ): SyncAnalyzer.FrameAnalysis? {
+        val zones = waitForNewPhotoZones(previousId, timeoutMs) ?: return null
+        return SyncAnalyzer.analyzeWithBaseline(zones, baseline)
+    }
+
+    fun extractZonesById(photoId: Long): SyncAnalyzer.ZoneMetrics? {
         val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, photoId)
         return runCatching {
-            // 先读尺寸计算降采样率，内存占用 < 50 KB
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             context.contentResolver.openInputStream(uri)?.use {
                 BitmapFactory.decodeStream(it, null, bounds)
@@ -90,10 +91,9 @@ class PhotoSyncMonitor(private val context: Context) {
                     val r = (p ushr 16) and 0xFF
                     val g = (p ushr 8) and 0xFF
                     val b = p and 0xFF
-                    // Rec.601 亮度近似
                     luma[i] = (77 * r + 150 * g + 29 * b) ushr 8
                 }
-                SyncAnalyzer.analyzeLumaGrid(luma, w, h)
+                SyncAnalyzer.extractZones(luma, w, h)
             } finally {
                 bmp.recycle()
             }
