@@ -381,7 +381,7 @@ ORIG_SITES = {
     # fmt_power & 独立 Home KEY 徽标（绝不改动原厂 Mask 图标 0x0803671C / 0x080371B2 / 0x08039FA4）
     0x08014904: bytes.fromhex("5a29"),
     0x0801490E: bytes.fromhex("1af03ef9"),
-    0x080365FA: bytes.fromhex("f8f791fa"),
+    0x08019924: bytes.fromhex("15f033f9"),
     0x08014914: bytes.fromhex("23784ff00a0cc3f1"),
     0x0803B51C: bytes.fromhex("fc280608"),
     0x08036494: bytes.fromhex("0078814209d1"),
@@ -1811,14 +1811,14 @@ def _build_all_patches(key: int, opts: dict) -> tuple[list[tuple[int, bytes, str
         wa.rsb_i(0, 0, 0x64)
         wa.b(0x0800EBCE)
     if unlock_1024:
-        # 0x080365FA: 从 1/1024(27px 字库，缺 T/L) 切回 TTL 模式时恢复原厂 60px 字库再尾调 lv_label_set_text
+        # 0x08019924: 从 1/1024(27px 字库，缺 T/L) 切回 TTL 模式时恢复原厂 60px 字库再尾调 0x0802EB8E
         wa.label("fmt_ttl_restore_font")
         wa.push([0, 1, 2, 3], lr=True)
         wa.ldr_lit(1, FONT_DENOM_60)
         wa.movs(2, 0)
         wa.bl(FN_LV_SET_FONT)
         wa.pop([0, 1, 2, 3], lr=True)
-        wa.b(FN_LV_LABEL_TEXT)
+        wa.b(0x0802EB8E)
     area_w_bytes, wlabels = wa.build()
     if area_w_bytes:
         meta["labels_area_w"] = wlabels
@@ -2358,8 +2358,8 @@ def _build_all_patches(key: int, opts: dict) -> tuple[list[tuple[int, bytes, str
         resolved.extend([
             (0x0801490E, _t_b_w(0x0801490E, mlabels["fmt_off_restore_font"], link=True),
              "fmt_power OFF 分支恢复原厂 60px 字库（避免从 1/1024 切 OFF 缺字）"),
-            (0x080365FA, _t_b_w(0x080365FA, wlabels["fmt_ttl_restore_font"], link=True),
-             "TTL 模式标签刷新恢复原厂 60px 字库（避免从 1/1024 切 TTL 缺字/字体错乱）"),
+            (0x08019924, _t_b_w(0x08019924, wlabels["fmt_ttl_restore_font"], link=True),
+             "TTL 主功率标签(0x20000384) 刷新恢复原厂 60px 字库（避免从 1/1024 切 TTL 缺字且绝不污染左上角图标）"),
         ])
 
     if unlock_1024 or overdrive_11:

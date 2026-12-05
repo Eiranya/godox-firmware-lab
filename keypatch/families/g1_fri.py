@@ -3425,11 +3425,69 @@ def _emit_famb_flash_ext(
                         f"无线从灯 GR 按键 16 组扩展 #{idx_gb+1} -> 0x{gb_addr:05X}"))
 
     # draw_group_box switch 原位替换 (56..64B 充裕空间)
-    # 注：AvrEmu 帧缓冲实测 draw_mid('0') 与 draw_bgr('A') 同 x 时中心仅差 0.5px，无需偏移 r22（原 subi r22,2 导致 0-9 偏左 2px）
+    # 注：V860II / TT685 实机帧缓冲显示 draw_mid('0'..'9') 底部紧贴下框(上空2px下空0px)，
+    # 用轻量 helper draw_gr_num_up1 在 draw_mid 后将 6 列数字像素上移 1px（保留上下边框），实现精确上下各留 1px 居中！
+    _FAMB_GR_FB_BASE = {
+        "v860iic": 0x32CB, "v860iin": 0x3052, "v860iis": 0x2EFA, "v860iif": 0x2FD4, "v860iio": 0x2F06,
+        "tt685c":  0x32CC, "tt685n":  0x3053, "tt685s":  0x2CF8, "tt685f":  0x2DD2, "tt685o":  0x2D04,
+    }
+    gr_fb_base = _FAMB_GR_FB_BASE.get(spec["id"])
+    if gr_fb_base is not None:
+        def _mk_draw_gr_num_up1(addr: int) -> bytes:
+            a = _AvrAsm(addr)
+            a.emit(_avr_push(24))
+            a.emit(_avr_push(22))
+            a.emit(_avr_call(draw_mid))
+            a.emit(_avr_pop(22))
+            a.emit(_avr_pop(24))
+            a.emit(_avr_ldi(26, gr_fb_base & 0xFF))
+            a.emit(_avr_ldi(27, (gr_fb_base >> 8) & 0xFF))
+            a.emit(_avr_add(26, 22))
+            a.emit(_avr_adc(27, 1))
+            a.emit(_avr_and(24, 24))
+            a.breq("pg_done")
+            a.label("pg_lp")
+            a.emit(_avr_subi(26, 0x60))   # +160 (0x00A0 = -0xFF60)
+            a.emit(_avr_sbci(27, 0xFF))
+            a.emit(_avr_dec(24))
+            a.brne("pg_lp")
+            a.label("pg_done")
+            a.emit(_avr_movw(30, 26))
+            a.emit(_avr_subi(30, 0x60))
+            a.emit(_avr_sbci(31, 0xFF))
+            a.emit(_avr_ldi(25, 6))
+            a.label("col_lp")
+            a.emit(_avr_ld_x(18))
+            a.emit(_avr_mov(19, 18))
+            a.emit(_avr_andi(19, 0x01))   # 保留底边框 bit0
+            a.emit(_avr_andi(18, 0xFE))
+            a.emit(_avr_lsl(18))          # 数字低页像素上移 1px，bit7->C
+            a.emit(_avr_ldi(21, 0))
+            a.emit(_avr_rol(21))          # r21 = C (跨页位)
+            a.emit(_avr_add(18, 19))      # 合回底边框
+            a.emit(_avr_st_x_inc(18))
+            a.emit(_avr_ldd_z(18, 0))
+            a.emit(_avr_mov(19, 18))
+            a.emit(_avr_andi(19, 0xF0))   # 保留顶边框 bit4..7
+            a.emit(_avr_andi(18, 0x0F))
+            a.emit(_avr_lsl(18))
+            a.emit(_avr_andi(18, 0x0F))
+            a.emit(_avr_add(18, 21))
+            a.emit(_avr_add(18, 19))
+            a.emit(_avr_st_z(18))
+            a.emit(_avr_adiw(30, 1))
+            a.emit(_avr_dec(25))
+            a.brne("col_lp")
+            a.emit(_avr_ret())
+            return a.link()
+        draw_gr_num_fn = pool.alloc_code(_mk_draw_gr_num_up1, "组框 0..9 数字上移 1px 居中绘制")
+    else:
+        draw_gr_num_fn = draw_mid
+
     dgs_orig = bytes.fromhex(fe["draw_gr_sw_orig"])
     adg = _AvrAsm(fe["draw_gr_sw"])
     if not gr_1b:
-        # Canon (0-based): 0..5 -> A..F (draw_big_gr_fn); 6..15 -> '0'..'9' (draw_mid_fn)
+        # Canon (0-based): 0..5 -> A..F (draw_big_gr_fn); 6..15 -> '0'..'9' (draw_gr_num_fn)
         adg.emit(_avr_cpi(20, 6))
         adg.brcc("dg_num")
         adg.emit(_avr_call(draw_bgr))
@@ -3440,7 +3498,7 @@ def _emit_famb_flash_ext(
         adg.brcs("dg_ok")
         adg.emit(_avr_ldi(20, 0))
         adg.label("dg_ok")
-        adg.emit(_avr_call(draw_mid))
+        adg.emit(_avr_call(draw_gr_num_fn))
         adg.rjmp(fe["draw_gr_sw_end"])
     else:
         # Nikon/Sony/Fuji/Oly (1-based): 0 -> 'M'(8); 1..6 -> A..F(0..5); 7..16 -> '0'..'9'(0..9)
@@ -3461,7 +3519,7 @@ def _emit_famb_flash_ext(
         adg.brcs("dg_ok")
         adg.emit(_avr_ldi(20, 0))
         adg.label("dg_ok")
-        adg.emit(_avr_call(draw_mid))
+        adg.emit(_avr_call(draw_gr_num_fn))
         adg.rjmp(fe["draw_gr_sw_end"])
     dgs_new = adg.link()
     assert len(dgs_new) <= len(dgs_orig), (spec["id"], len(dgs_new), len(dgs_orig))

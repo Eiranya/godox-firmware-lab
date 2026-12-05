@@ -4002,7 +4002,7 @@ def _build_x2t_patches(
         spec.x2t_rf_ch_fn, bytes.fromhex(spec.x2t_rf_ch_orig8_hex), ch8,
         "rf_set_ch 前 8 B -> BL rf_ch_body + b tail_helper（同步施加 CC2500 AR 频偏/白化/8B 前导）",
     ))
-    # 3) 版本号段 ver_start..ver_end -> BL draw_ver_912 + NOPs
+    # 3) 版本号段 ver_start..ver_end -> BL draw_ver_912 + NOPs（C.Fn 右上角 + 开机画面同步 V9.12）
     ver_len = spec.x2t_ver_end - spec.x2t_ver_start
     ver_new = bytearray(_t_bl(spec.x2t_ver_start, c1_lbls["draw_ver_912"]))
     _pad_nop(ver_new, ver_len)
@@ -4010,6 +4010,23 @@ def _build_x2t_patches(
         spec.x2t_ver_start, (ver_len, bytes.fromhex(spec.x2t_ver_prefix_hex)), bytes(ver_new),
         "C.Fn 右上角版本号改写为 V9.1.2（y=7, x=135..159，完整无裁切）",
     ))
+    _X2T_BOOT_VER_PATCHES = {
+        "x2tc":     [(0x08009C62, "0122", "0922"), (0x08009C7C, "0022", "0122"), (0x08009C88, "0122", "0222")],
+        "x2ts":     [(0x08007D36, "2824", "0c24"), (0x08007D3A, "0122", "0922")],
+        "x2tc_z01": [(0x08007C3A, "2824", "0c24"), (0x08007C3E, "0122", "0922")],
+        "x2tn_z01": [(0x080078F6, "2124", "0c24"), (0x080078FA, "0122", "0922")],
+        "x2tc_v1":  [(0x080079A4, "0122", "0922"), (0x080079B6, "0422", "0122"), (0x080079C0, "0022", "0222")],
+        "x2tn":     [(0x080076E0, "0122", "0922"), (0x080076F2, "0422", "0122"), (0x080076FC, "0322", "0222")],
+        "x2ts_v1":  [(0x08007A84, "0122", "0922"), (0x08007A96, "0422", "0122"), (0x08007AA0, "0022", "0222")],
+        "x2tf":     [(0x0800768C, "0122", "0922"), (0x0800769E, "0422", "0122"), (0x080076A8, "0022", "0222")],
+        "x2to":     [(0x080075EC, "0122", "0922"), (0x080075FE, "0322", "0122"), (0x08007608, "0022", "0222")],
+        "x2tp":     [(0x08007670, "0122", "0922"), (0x08007682, "0322", "0122"), (0x0800768C, "0022", "0222")],
+    }
+    for bv_addr, bv_orig, bv_new in _X2T_BOOT_VER_PATCHES.get(spec.device_id, ()):
+        patches.append((
+            bv_addr, bytes.fromhex(bv_orig), bytes.fromhex(bv_new),
+            "开机画面版本号同步改写为 V9.12（0x%08X）" % bv_addr,
+        ))
     # 4) C.Fn 第 5 页页数（仅 16 项机型 4->5）与 x2tf 隐藏页屏蔽
     if spec.x2t_page_cnt_addr:
         pc_orig = bytes.fromhex(spec.x2t_page_cnt_orig_hex)
