@@ -2089,6 +2089,7 @@ def apply_keys(data: bytes, key: int, mode: str = "keybtn2",
     led_mgr = bool(norm.get("led_mgr", True))
     anti_replay = bool(norm.get("anti_replay", True) and UI_SPEC.has_anti_replay)
     tx_id = int(norm.get("tx_id", 0)) & 0x03
+    usb_trigger = bool(norm.get("usb_trigger", True))
     flag_ram = UI_SPEC.persisted_key_ram if touch_ui else LEGACY_KEY_ON_FLAG_RAM
     _btn_cfg(mode)
     ar_send_addr = 0
@@ -2118,7 +2119,8 @@ def apply_keys(data: bytes, key: int, mode: str = "keybtn2",
         if (led_mgr or touch_ui) else [])
     ext_regions = x3_family._ext_ui_patched_regions(UI_SPEC, flag_ram=flag_ram)
     ver_regions = x3_family._version_patched_regions(UI_SPEC)
-    extra_regions = btn_regions + ar_regions + ui_regions + led_regions + ext_regions + ver_regions
+    usb_regions = x3_family._usb_trigger_patched_regions(UI_SPEC) if usb_trigger else []
+    extra_regions = btn_regions + ar_regions + ui_regions + led_regions + ext_regions + ver_regions + usb_regions
     for addr, before, after, desc in extra_regions:
         o = _off(addr)
         got = bytes(buf[o:o + len(before)])
@@ -2155,7 +2157,8 @@ def _unpatch_core_only(patched: bytes) -> bytes:
 def _unpatch_keys(patched: bytes, key: int, mode: str = "keybtn2",
                   flag_ram: int | None = None, touch_ui: bool = False,
                   led_mgr: bool = False,
-                  anti_replay: bool = False, tx_id: int = 0) -> bytes:
+                  anti_replay: bool = False, tx_id: int = 0,
+                  usb_trigger: bool = True) -> bytes:
     buf = bytearray(_unpatch_core_only(patched))
     ar_send_addr = 0
     ar_font_addr = 0
@@ -2192,6 +2195,10 @@ def _unpatch_keys(patched: bytes, key: int, mode: str = "keybtn2",
     for addr, before, _after, _desc in x3_family._version_patched_regions(UI_SPEC):
         o = _off(addr)
         buf[o:o + len(before)] = before
+    if usb_trigger:
+        for addr, before, _after, _desc in x3_family._usb_trigger_patched_regions(UI_SPEC):
+            o = _off(addr)
+            buf[o:o + len(before)] = before
     return bytes(buf)
 
 
@@ -2200,9 +2207,12 @@ def _key_expected_diff_offsets(key: int, mode: str = "keybtn2",
                                touch_ui: bool = False,
                                led_mgr: bool = False,
                                anti_replay: bool = False,
-                               tx_id: int = 0) -> set:
+                               tx_id: int = 0,
+                               usb_trigger: bool = True) -> set:
     offs: set = set()
     regions = _btn_patched_regions(key, mode, flag_ram=flag_ram, sync_save=touch_ui)
+    if usb_trigger:
+        regions = regions + x3_family._usb_trigger_patched_regions(UI_SPEC)
     ar_send_addr = 0
     ar_font_addr = 0
     if anti_replay and UI_SPEC.has_anti_replay:
@@ -2990,12 +3000,14 @@ def verify_keys(patched: bytes, key: int, mode: str = "keybtn2",
         else:
             led_mgr = (x3_family._decode_bw(UI_SPEC, patched, UI_SPEC.page_switch) == UI_SPEC.led_inj_base)
         anti_replay, tx_id = x3_family.detect_ar_from_image(UI_SPEC, patched)
+        usb_trigger = x3_family.detect_usb_trigger_from_image(UI_SPEC, patched)
     else:
         norm = common.normalize_options(DEVICE, options)
         touch_ui = bool(norm.get("touch_ui", True))
         led_mgr = bool(norm.get("led_mgr", True))
         anti_replay = bool(norm.get("anti_replay", True) and UI_SPEC.has_anti_replay)
         tx_id = int(norm.get("tx_id", 0)) & 0x03
+        usb_trigger = bool(norm.get("usb_trigger", True))
     flag_ram = UI_SPEC.persisted_key_ram if touch_ui else LEGACY_KEY_ON_FLAG_RAM
     cfg = _btn_cfg(mode)
     ar_send_addr = 0
@@ -3053,7 +3065,8 @@ def verify_keys(patched: bytes, key: int, mode: str = "keybtn2",
     # 差异范围与原厂 sha256 还原校验
     orig = _unpatch_keys(patched, key, mode, flag_ram=flag_ram,
                          touch_ui=touch_ui, led_mgr=led_mgr,
-                         anti_replay=anti_replay, tx_id=tx_id)
+                         anti_replay=anti_replay, tx_id=tx_id,
+                         usb_trigger=usb_trigger)
     results.append((common.sha256_hex(orig) == DEVICE["sha256"],
                     "还原原厂镜像 sha256 精确匹配（补丁区域外 0 改动）"))
     diffs = [i for i in range(len(patched)) if patched[i] != orig[i]]
@@ -3061,11 +3074,12 @@ def verify_keys(patched: bytes, key: int, mode: str = "keybtn2",
                                        anti_replay=anti_replay, ar_send_addr=ar_send_addr)
                 | _key_expected_diff_offsets(key, mode, flag_ram=flag_ram,
                                              touch_ui=touch_ui, led_mgr=led_mgr,
-                                             anti_replay=anti_replay, tx_id=tx_id))
+                                             anti_replay=anti_replay, tx_id=tx_id,
+                                             usb_trigger=usb_trigger))
     results.append((set(diffs) == expected,
-                    "与原厂差异 %d 字节，全部落在补丁区（越界 %d，touch_ui=%s, led_mgr=%s, anti_replay=%s, tx_id=%d）"
+                    "与原厂差异 %d 字节，全部落在补丁区（越界 %d，touch_ui=%s, led_mgr=%s, anti_replay=%s, tx_id=%d, usb_trigger=%s）"
                     % (len(diffs), len([d for d in diffs if d not in expected]),
-                       touch_ui, led_mgr, anti_replay, tx_id)))
+                       touch_ui, led_mgr, anti_replay, tx_id, usb_trigger)))
     try:
         import unicorn  # noqa: F401
         uc_ver = getattr(unicorn, "__version__", "?")

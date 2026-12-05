@@ -925,6 +925,44 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/firmware/status":
             self._send_json(fw_fetcher.get_firmware_status())
             return
+        if path == "/api/android-trigger/info":
+            import hashlib as _hashlib
+            apk_path = os.path.join(
+                REPO, "android_trigger", "out", "GodoxX3FloatingTrigger-debug.apk"
+            )
+            exists = os.path.isfile(apk_path)
+            size = os.path.getsize(apk_path) if exists else 0
+            sha = ""
+            if exists:
+                h = _hashlib.sha256()
+                with open(apk_path, "rb") as fh:
+                    h.update(fh.read())
+                sha = h.hexdigest()
+            self._send_json({
+                "ok": True,
+                "available": exists,
+                "filename": "GodoxX3FloatingTrigger-debug.apk",
+                "size": size,
+                "sha256": sha,
+                "download": "/api/android-trigger/apk",
+                "supports": ["X3 (Type-C USB HID)", "X3 Pro (BLE 蓝牙)"],
+            })
+            return
+        if path == "/api/android-trigger/apk":
+            apk_path = os.path.join(
+                REPO, "android_trigger", "out", "GodoxX3FloatingTrigger-debug.apk"
+            )
+            if not os.path.isfile(apk_path):
+                raise ApiError("未找到编译好的 Android 悬浮引闪 APK", status=404)
+            with open(apk_path, "rb") as fh:
+                data = fh.read()
+            self._send_bytes(
+                data,
+                "application/vnd.android.package-archive",
+                200,
+                "GodoxX3FloatingTrigger-debug.apk",
+            )
+            return
         if path == "/api/builds":
             self._send_json({"ok": True, "builds": api_builds(builds_dir)})
             return
