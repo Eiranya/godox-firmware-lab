@@ -141,6 +141,7 @@ class X3ProExtras:
     f43_wc_tid: int = 0
     fdist_wc_tid: int = 0
     font4_n: int = 3
+    gl_pwr_fn: int = 0           # 主屏 4 行列表 GroupListItem 功率格式化函数（修复 0xFE 显示 1/LED?0.6 -> 1.1/1 | 10.1）
 
 
 # ===========================================================================
@@ -984,7 +985,7 @@ def build_extras_blob(ex: X3ProExtras, orig_image: bytes, base: int,
         a.emit("KEY\x00".encode("utf-16le"))      # 8 B UTF-16LE
         info["str_topbar_key"] = str_topbar_key
 
-    str_1024 = str_1_1 = str_div1 = str_10_1 = 0
+    str_1024 = str_1_1 = str_div1 = str_10_1 = str_1_1_div1 = 0
     if power_ext:
         while len(a.buf) % 4:
             a.emit(b"\xff")
@@ -996,6 +997,8 @@ def build_extras_blob(ex: X3ProExtras, orig_image: bytes, base: int,
         a.emit(b"/1\x00\x00")                     # 4 B ASCII
         str_10_1 = a.here()
         a.emit(b"10.1\x00\x00\x00\x00")           # 8 B ASCII
+        str_1_1_div1 = a.here()
+        a.emit(b"1.1/1\x00\x00\x00")              # 8 B ASCII
 
     # ---- 模块 A：主屏左上角 KEY 锁定状态清晰指示（touch_ui=True 时生效）----
     if touch_ui:
@@ -1026,10 +1029,10 @@ def build_extras_blob(ex: X3ProExtras, orig_image: bytes, base: int,
         a.ldrb(1, 1)
         a.cmp_imm(1, 0)
         a.beq("tb_key_off")
-        # KEY ON -> 金黄色 'KEY' (x=5, y=15, w=40 -> x=5..45 不碰 CH 数字 x=46) + 金黄色频道数字
-        _emit_addr(2, 0x000F0005)
+        # KEY ON -> 金黄色 'KEY' (x=2, y=15, w=44 -> x=2..46 完整显示 K/E/Y 不截断且不碰 CH 数字 x=46) + 金黄色频道数字
+        _emit_addr(2, 0x000F0002)
         a.str_w_imm12(2, 0, 0xA8)
-        a.movs(2, 40)
+        a.movs(2, 44)
         a.strh_w_imm12(2, 0, 0xAC)
         _emit_addr(2, 0xFFFFCC00)
         a.str_w_imm12(2, 0, 0xD4)
@@ -1324,6 +1327,27 @@ def build_extras_blob(ex: X3ProExtras, orig_image: bytes, base: int,
         a.label("fmt_dec")
         a.b_w(ex.fmt_fn + 0x3C)
 
+        # B9) 主屏 4 行列表 GroupListItem 功率格式化钩子（r4=this, r5=pwr, r1=dec_mode）
+        #     修复 0xFE (1.1/1) 越界查表显示 '1/LED?0.6' -> 分数模式显示 '1.1/1'，十进制显示 '10.1'，隐藏 1/ 与 +0.x！
+        if ex.gl_pwr_fn:
+            a.label("inj_gl_pwr")
+            a.add_w_imm12(0, 4, 0x660)
+            a.cmp_imm(5, 0xFE)
+            a.bne("gl_orig")
+            a.cmp_imm(1, 0)
+            a.bne("gl_fe_dec")
+            _emit_addr(2, str_1_1_div1)
+            a.b_w("gl_fe_fmt")
+            a.label("gl_fe_dec")
+            _emit_addr(2, str_10_1)
+            a.label("gl_fe_fmt")
+            a.movs(1, 10)
+            a.bl(ex.snprintf_fn)
+            a.movs(5, 0)                          # 令 gl_pwr_fn+0xF8 (cbnz r5) 选用宽字居中坐标 (10.0 同款)
+            a.b_w(ex.gl_pwr_fn + 0xE6)            # 隐藏 '1'、'/'、'+'、'.x' 并更新 [r4,#0x220] 后返回
+            a.label("gl_orig")
+            a.b_w(ex.gl_pwr_fn + 0x0C)
+
     # ---- 模块 A3：Font[4] 零拷贝字形扩展（补充 'E'/'K'/'Y' 3 字形，零豆腐块）----
     if touch_ui:
         while len(a.buf) % 4:
@@ -1339,7 +1363,7 @@ def build_extras_blob(ex: X3ProExtras, orig_image: bytes, base: int,
     for k in (
         "inj_tg_get", "inj_topbar_key", "inj_tick_key_badge",
         "inj_sgp", "inj_minp", "inj_codec_get",
-        "inj_pwr_adj", "inj_all_top", "inj_pm", "inj_gc_render", "inj_fmt_pwr",
+        "inj_pwr_adj", "inj_all_top", "inj_pm", "inj_gc_render", "inj_fmt_pwr", "inj_gl_pwr",
     ):
         if k in a.labels:
             info[k] = a.labels[k]
@@ -1432,6 +1456,12 @@ def build_extras_regions(ex: X3ProExtras, orig_image: bytes, base: int,
             (ex.fmt_fn + 0x14, bytes.fromhex("c0b288b9"), _bw(ex.fmt_fn + 0x14, extra_info["inj_fmt_pwr"]),
              "Screen1_1View 功率格式化支持 1/1024 & 1.1/1"),
         ]
+        if ex.gl_pwr_fn and "inj_gl_pwr" in extra_info:
+            regions.append((
+                ex.gl_pwr_fn + 0x08, bytes.fromhex("00f5cc60"),
+                _bw(ex.gl_pwr_fn + 0x08, extra_info["inj_gl_pwr"]),
+                "主屏 4 行列表 GroupListItem 功率格式化支持 1.1/1 & 10.1（修复 0xFE 越界显示 1/LED?0.6）",
+            ))
     return regions
 
 
@@ -2088,6 +2118,13 @@ def build_injection(spec: X3ProSpec, key: int, touch_ui: bool = True,
         a.add_reg(5, 4, 5)           # r5 = SetView + 0x5800
         a.mov(0, 5)
         a.bl(ex.sv_item_ctor)
+        # 关键修复：复制 item1 (SetView+0x154) 的 ClickListener<SetView_Item> 虚表，清零 clickAction (+0x3DC)，置 touchable=1 (+0x24)！
+        a.ldr_w_imm12(1, 4, 0x154)
+        a.str_imm(1, 5, 0)
+        a.movs(1, 0)
+        a.str_w_imm12(1, 5, 0x3DC)
+        a.movs(1, 1)
+        a.strb_w_imm12(1, 5, 0x24)
         _emit_addr(1, 0x058E000C)    # x=12, y=1422 (1322 + 100)
         a.str_imm(1, 5, 4)
         _emit_addr(1, 0x5750)
@@ -2096,6 +2133,10 @@ def build_injection(spec: X3ProSpec, key: int, touch_ui: bool = True,
         a.add_w_imm12(0, 4, 0x98)    # ScrollableContainer @ SetView + 0x98
         a.mov(1, 5)
         a.bl(ex.sv_scroll_add)
+        # 进入设置页时重置主屏 KEY 徽标 tick 缓存为 0xFF，确保返回主屏首帧立即重绘金黄宽框 KEY（绝不出现白色截断 KE）
+        _emit_addr(1, KEY_TICK_CACHE_RAM)
+        a.movs(2, 0xFF)
+        a.strb(2, 1, 0)
         a.mov(0, 4)                  # SetView::ctor 必须返回 this (r0 = r4)
         a.pop(0x60)
         a.pop(0x10, pc=True)
@@ -3622,6 +3663,8 @@ def _check_dedicated_key_ui_and_dist(spec: X3ProSpec, patched: bytes, key: int,
     try:
         # 2a) SetView::ctor tail
         uc.mem_write(sv_view, b"\x00" * 0x5C00)
+        uc.mem_write(sv_view + 0x154, struct.pack("<I", 0x080BAA24))  # 模拟 item1 的 ClickListener<SetView_Item> 虚表
+        uc.mem_write(KEY_TICK_CACHE_RAM, bytes([1]))
         sp_init = stack_top - 8
         uc.mem_write(sp_init, struct.pack("<II", 0xCAFEBABE, sentinel | 1))
         uc.reg_write(UC_ARM_REG_SP, sp_init)
@@ -3631,17 +3674,25 @@ def _check_dedicated_key_ui_and_dist(spec: X3ProSpec, patched: bytes, key: int,
         uc.reg_write(UC_ARM_REG_CPSR, 0x01000000)
         uc.emu_start(ex.sv_ctor_tail | 1, sentinel, count=10000)
         ret_this = uc.reg_read(UC_ARM_REG_R0)
+        item_vt = struct.unpack("<I", uc.mem_read(sv_item, 4))[0]
         item_xy = struct.unpack("<I", uc.mem_read(sv_item + 4, 4))[0]
+        item_touch = uc.mem_read(sv_item + 0x24, 1)[0]
         item_cb = struct.unpack("<I", uc.mem_read(sv_item + 0x3D4, 4))[0]
+        item_ca = struct.unpack("<I", uc.mem_read(sv_item + 0x3DC, 4))[0]
+        tick_cache = uc.mem_read(KEY_TICK_CACHE_RAM, 1)[0]
         ctor_ok = (
             ret_this == sv_view
+            and item_vt == 0x080BAA24
+            and item_touch == 1
+            and item_ca == 0
+            and tick_cache == 0xFF
             and item_xy == 0x058E000C
             and item_cb == sv_view + 0x5750
             and ("item_ctor", sv_item) in sv_calls
             and ("scroll_add", sv_view + 0x98, sv_item) in sv_calls
         )
-        out.append((ctor_ok, "SetView::ctor 独立第15项构造: item=0x%08X xy=(%d,%d) cb=0x%08X scroll_add=%s"
-                    % (sv_item, item_xy & 0xFFFF, item_xy >> 16, item_cb,
+        out.append((ctor_ok, "SetView::ctor 独立第15项构造: item=0x%08X vt=0x%08X touch=%d xy=(%d,%d) cb=0x%08X cache=0x%02X scroll_add=%s"
+                    % (sv_item, item_vt, item_touch, item_xy & 0xFFFF, item_xy >> 16, item_cb, tick_cache,
                        ("scroll_add", sv_view + 0x98, sv_item) in sv_calls)))
 
         # 2b) SetView::setupScreen tail (CN=0, EN=1)
@@ -4115,7 +4166,7 @@ def check_topbar_key_common(patched: bytes, base: int, ex: X3ProExtras,
     # 2) TopBar 尾跳 hook（从 topbar_inv_bw 起步，停在 topbar_inv_tgt）
     tb_obj = 0x20028000
     for key_on, exp_xy, exp_w, exp_lc, exp_nc, tag in (
-        (1, 0x000F0005, 40, 0xFFFFCC00, 0xFFFFCC00, "KEY_ON=1 金黄KEY"),
+        (1, 0x000F0002, 44, 0xFFFFCC00, 0xFFFFCC00, "KEY_ON=1 金黄KEY"),
         (0, 0x000F000E, 31, 0xFFFAF7F7, 0xFFFFFFFF, "KEY_ON=0 恢复原厂白色CH"),
     ):
         uc.mem_write(tb_obj, b"\x00" * 0x100)
