@@ -1,91 +1,424 @@
-# 神牛固件工坊 · Godox Firmware Lab（V9.1.2）
+<div align="center">
 
-> 面向神牛（Godox）2.4 GHz 无线 X 系统全系 **121 款闪光灯、引闪器与接收器** 的开源原位固件增强与私有抗重放工坊。
-> 纯软件原位补丁、零改动硬件、独立菜单零占用原厂功能，全部 121 款机型均通过 Unicorn 2.1.4 真实机器码离线验证与叶函数 `BL` 安全审计。
+# Godox Firmware Lab · 神牛固件研究工坊（V9.1.2）
 
----
+**面向神牛（Godox）2.4 GHz 闪光灯 / 引闪器全系 121 款设备的固件逆向研究、三层抗重放安全增强与原位定制工坊。**
 
-## 核心优势
+双击 `启动神牛密钥工坊.bat` 在浏览器里勾选设备、输入一把私有密钥，即可一键生成可直接刷写的 V9.1.2 增强固件；
+原位补丁、容器打包与 Unicorn 2.1.4 真实机器码离线验证全部在本地完成，原厂固件不改动、可随时刷回。
 
-- **全系 121 款一站式互通**：覆盖 75 款闪光灯（AD100/200/300/400/600/1200/P2400 全代、V1/V1Pro/V100/V860II/III/V480/V350/TT350/TT600/TT685/iT30Pro/iT32/LuxMaster 等）与 46 款引闪器/接收器（X3/X3 Pro/XPro/XProII/X2T/X1T/X1R/XR/XTR16 等），支持 STM32 Cortex-M0/M4、ST DfuSe `.dfu`、G3 V2.0 容器与 ATxmega AVR `.fri` 全架构。
-- **独立新增 `KEY` 菜单，原厂功能 100% 保留**：彻底告别早期“劫持背光/蜂鸣/蒙版/引闪距离”的做法，全部 121 款机型均扩展独立菜单槽位，`LIGHT`、`BEEP`、`BL`、`STBY`、`F6`、`Mask`、`Trigger Dist`、`Auto Off` 等原厂功能全部完好保留（见 [docs/设备清单.md](docs/设备清单.md) 逐机核对表）。
-- **三层纵深抗重放保护（直击 ESP32-S3 录制重放）**：
-  1. **密码学滚动码 + MAC**：`PKTLEN=12` 字节安全帧（`SPECK-64/128` 加密 + 24-bit 单调计数器 + 8-bit 元数据/TX_ID + 32-bit MAC），封堵原厂 `0x1A` 1 字节盲闪旁路，同一信号第二次出现立即作废并触发 `ATK` 告警；
-  2. **物理层精准狙击 50 元 `esp-sdr`**：开启 CC2500 硬件白化（`WHITE_DATA=1`）、密钥派生合法 ISM 频点偏移、8 字节前导/12 字节帧使空口时长达到 `640µs–768µs`，直接超过 ESP32-S3 片上 IQ 发射缓冲硬上限（`403.2µs`），物理阻断裸 ESP32-S3 录制重放；
-  3. **多灯实战容错**：`EPOCH << 6` Flash 磨损均衡、`W = 4096` 滑动窗口、KeeLoq 2 帧自动重同步、4 机位独立 `TX_ID (0..3)` 槽位（极小代码洞 14KB 老芯片接收器启用物理层白化 + 8B 前导 + 频偏防护）。
-- **专业拍摄能力全系补齐**：
-  - **16 分组全系互通（A–F / 0–9）**：全系对齐 AD200 Pro II 无线线协议（`0..9 = 0x00..0x09`、`A..F = 0x0A..0x0F`、`ALL = 0x50`）；
-  - **1/1024 .. 1/1 .. 1.1/1 安全功率扩展**：解锁大光圈近距补光所需的 `1/512`、`1/1024` 超低档，并在**绝不改动高压电容充电电压**（途径 A 零过压风险）的前提下安全扩展 `1.1/1` 满放档，严格单调阶梯绝不跳过 `1/1`，彩屏/触屏动态缩字零溢屏；
-  - **热靴机顶闪独立光控屏蔽（`NO-OPT`）**：机顶闪一键跳过/隐藏 S1/S2 光敏与光学主从，防止漫展/婚礼现场他人闪光误触发；
-  - **无线术语现代化**：点阵/彩屏全系将 `MASTER / SLAVE` 升级为更直观的 `TX / RX`；
-  - **统一版本标识**：刷入后版本显示 `V9.1.2`（段码屏 `9.1`），一眼确认改版状态。
-- **轻量聚焦 Web 工坊 + 双击一键启动**：重构后的 Studio 界面去掉了冗余的模拟器/工具箱/Type-C 直连面板，前端体积缩减 **68%**（仅 ~219 KB），服务端采用文件状态缓存使 121 款设备列表响应低于 **5 ms**，并内置**全系 121 款「新增功能与原始功能影响清单」**，支持 Windows 双击 `启动神牛密钥工坊.bat` 秒开即用。
-- **真机级离线安全验证**：每一份补丁均包含静态字节校验、文件长度/CRC32/G3 MD5 校验、Unicorn 2.1.4 真实指令级端到端仿真，以及 Cortex-M0/M4 叶函数 `BL` 禁令静态审计（确保 0 `LR` 覆写死机风险）。
+[![License](https://img.shields.io/github/license/shengmojiaogexing/godox-firmware-lab?color=blue&cacheSeconds=300)](LICENSE)
+[![Version](https://img.shields.io/badge/version-V9.1.2-orange)](#核心功能与优势)
+[![Devices](https://img.shields.io/badge/devices-121%20supported-success)](#设备支持矩阵)
+[![Anti-Replay](https://img.shields.io/badge/anti--replay-SPECK--64%2F128%20%2B%20PHY-blueviolet)](#工作原理与三层抗重放架构)
+[![Python](https://img.shields.io/badge/python-3.10%2B-blue)](#快速开始)
+[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)](#快速开始)
+[![Tests](https://img.shields.io/badge/selftest-121%2F121%20ALL%20PASS-brightgreen)](#测试)
+
+</div>
 
 ---
 
-## 快速上手（应用使用动线）
+> [!CAUTION]
+> **刷写有风险，请先读完 [`DISCLAIMER.md`](DISCLAIMER.md)。**
+> 本项目只针对**你本人合法拥有的设备**做互操作与无线安全研究；**不提供、不分发任何厂商固件**。
+> 刷写前请确认官方升级工具能识别设备，核对具体硬件版本（如 `X2T-S Z01` 与 `X2T-S 标准版`），并**妥善保存原厂固件用于回滚**。
 
-### 方式一：Windows 一键启动（推荐）
-
-1. 双击根目录下的 **`启动神牛密钥工坊.bat`**（自动检测内置 Python 与空闲端口并打开浏览器）。
-2. **步骤 01 · 选择设备**：搜索或按系列（`X3` / `X2T` / `XPro` / `AD` / `V1·V100` / `V860` / `TT·V350`）勾选你手头的闪光灯和引闪器；若缺少原厂固件，点击「拉取官方固件」自动下载并校验 SHA-256。
-3. **步骤 02 · 设定密钥与功能**：输入 4 位十六进制私有密钥（或点击「随机密钥」/「口令派生」，自动规避 100 个原厂公开同步字与保留字），按需微调各设备增强开关（默认全开推荐配置）。
-4. **步骤 03 · 一键生成与导出**：服务端原位打补丁并执行 Unicorn 离线验证，生成等长成品固件（支持一键下载 `all.zip` 与 G3 容器备用件），并附带每台设备的机内开关速查说明。
-5. **随时查表**：点击顶栏 **「功能与影响清单」**，可按机型/类型/零占用筛选查看全部 121 款设备的新增功能、作用与原始功能影响，点击「去定制此设备」直接加入定制向导。
-
-### 方式二：命令行 CLI 批量生成
-
-```powershell
-# 查看全部 121 款支持设备
-tools\python\python.exe keypatch\keypatch.py list
-
-# 为单台或多台设备生成私有密钥固件并执行 Unicorn 离线验证
-tools\python\python.exe keypatch\keypatch.py patch --device x3c --key 0xD798 --verify
-tools\python\python.exe keypatch\keypatch.py patch --device v1s --key 0xD798 --verify
-
-# 运行全系 121 款机型 + 选项变体严格回归自检
-tools\python\python.exe keypatch\selftest.py --key 0xD798 --test-options --strict
-```
+> [!IMPORTANT]
+> **知识产权权利人 / Rights Holders**
+> 本项目为**个人、非官方、非商业**的互操作研究项目，与神牛（Godox）**无任何隶属或授权关系**。
+> 若您认为本项目侵犯了您的权益，请见 **[LEGAL.md](LEGAL.md)**，或直接联系 **2243511192@qq.com**。
+> 我们承诺在 **72 小时内**配合删除或修改，**无需律师函或正式法律文书**。
+> If you believe this project infringes your rights, please contact **2243511192@qq.com** —
+> we will remove or modify the content within **72 hours**, no formal legal notice required.
 
 ---
 
-## 机内操作速览（刷入后如何使用）
+## 📖 目录
 
-| 机内 KEY 模式 | 同步字与空口行为 | 适用场景 |
-| :--- | :--- | :--- |
-| **`OFF`** | 恢复原厂公式 `50024 / (ID + 1)` 与原厂 4B 物理层 | 与未刷机的原厂设备混用 |
-| **`ON`** | 私有同步字 `KEY ^ (ID & 0x7F)`，保留 CH + ID (00–99) 双维度隔离 | 日常防漫展/棚拍陌生引闪器误触（X3/X3 Pro 支持双发兼容） |
-| **`AR`（抗重放）** | `KEY ^ ID` + 12B SPECK-64/128 滚动码 + 32-bit MAC + 硬件白化 + 密钥频偏 + 纯单发 | 高安全场景，彻底拦截 ESP32-S3 / HackRF 录制重放攻击 |
-
-> 每台设备的具体菜单入口、新增功能列表、作用及原始功能影响，请查阅完整自动同步文档：**[docs/设备清单.md](docs/设备清单.md)**（或在 Studio 网页端顶栏打开「功能与影响清单」）。
+- [这是什么](#这是什么)
+- [核心功能与优势](#核心功能与优势)
+- [界面预览](#界面预览)
+- [工作原理与三层抗重放架构](#工作原理与三层抗重放架构)
+- [设备支持矩阵](#设备支持矩阵)
+- [快速开始与使用动线](#快速开始与使用动线)
+- [命令行工作流](#命令行工作流)
+- [项目结构](#项目结构)
+- [逆向与研究资料](#逆向与研究资料)
+- [接入新设备](#接入新设备)
+- [测试](#测试)
+- [常见问题](#常见问题)
+- [交流群](#-交流群)
+- [贡献](#贡献)
+- [许可与致谢](#许可与致谢)
+- [法律声明](#法律声明-权利人通知)
 
 ---
 
-## 仓库结构
+## 🎯 这是什么
+
+神牛闪光灯与引闪器之间通过 TI CC2500 兼容芯片在 2.4 GHz 频段通信。原厂固件会把「无线 ID」换算成一个 16 位硬件同步字，且空口载荷为 4 字节静态明文（无加密、无计数器、无认证）：
 
 ```text
-.
-├── 启动神牛密钥工坊.bat      # Windows 一键启动脚本（自动选端口 + 打开浏览器）
-├── keypatch/                 # 核心固件补丁引擎（121 款设备 + 9 大架构家族）
-│   ├── antireplay.py         # 三层防重放内核（SPECK-64/128 + Thumb-1 生成器 + 协议自检）
-│   ├── keypatch.py           # 命令行入口（list / patch / verify）
-│   ├── selftest.py           # 全系 121 款机型 + 多选项变体严格回归套件
-│   ├── families/             # 9 大硬件家族共享引擎（CM0/CM4/DfuSe/X3/X3Pro/G1 AVR 等）
-│   └── devices/              # 121 个机型精确参数与补丁定义模块
-├── studio/                   # 轻量聚焦 Web 工坊（纯 Python 标准库后端 + 零依赖前端）
-│   ├── server.py             # 本地 HTTP 服务（带 stat 缓存与结构化功能影响聚合）
-│   ├── static/               # 精简前端（固件定制向导 + 121 款功能与影响清单）
-│   └── tests/                # Studio API 与单元测试
-├── docs/
-│   └── 设备清单.md           # 全系 121 款设备新增功能、作用与原始功能影响总表
-└── ble_bridge/               # X3 Pro 常亮灯编程与三品牌 BLE 协议网关（可选扩展）
+原厂公式：sync = 50024 / (ID + 1)        # ID = 0..99，全人类共享这 100 个公开值
+```
+
+这带来了两个实战痛点：
+1. **漫展 / 活动现场极易串闪误触**：任何一台同信道同 ID 的原厂引闪器都能触发你的灯；
+2. **极易被廉价 SDR 录制重放**：即便改了静态私有同步字，攻击者只需用 50 元左右的 ESP32-S3（`esp-sdr`）或 HackRF 录制你按一次快门的原始 RF 波形，就能无限次重放闪光。
+
+本项目（**V9.1.2**）在**不改动任何硬件**的前提下，通过纯软件原位固件补丁，为全系 **121 款神牛设备** 同时提供**两级安全防护**与**全套专业拍摄功能升级**：
+
+```text
+KEY = OFF  →  50024 / (ID + 1)                           # 随时一键切回原厂，与未刷机设备无缝混用
+KEY = ON   →  KEY ^ (ID & 0x7F)                          # 私有同步字，保留 CH + ID(00–99) 双维度隔离，防正常原厂误触
+KEY = AR   →  KEY ^ ID + 12B SPECK-64/128 滚动码 + MAC    # 三层纵深抗重放：同一信号第二次出现立即作废并报 ATK，
+              + 硬件白化 + 密钥频偏 + >403.2us 空口长度     # 同时从物理层直接击穿 ESP32-S3 发射缓冲上限
 ```
 
 ---
 
-## 安全与合规声明
+## ✨ 核心功能与优势
 
-- 本仓库**不包含任何神牛原厂固件二进制文件**（`.bin` / `.dfu` / `.fri` 均已通过 `.gitignore` 严格隔离），所有补丁均在用户本机基于自行获取的官方原厂固件原位生成。
-- 功率扩展（`1.1/1`）严格采用途径 A（仅安全延长 IGBT 放动脉宽，绝不修改主电容高压充电目标电压），但高强度连拍仍请注意灯头散热。
-- 本项目仅限用于个人合法自持设备的无线防误触、防重放与互操作研究，刷写固件前请务必备份原厂固件并核对机型与硬件版本（例如 `X2T-S Z01` 与 `X2T-S 标准版` 区分）。
+| 维度 | 核心能力 | 相比原厂 / 旧版改版的优势 |
+|---|---|---|
+| 📱 **121 款全系互通** | 覆盖 **75 款闪光灯 + 46 款引闪器/接收器**（ARM Cortex-M0/M4、ST DfuSe `.dfu`、G3 V2.0 容器、ATxmega AVR `.fri`） | 从 14 款跃升至全系 121 款，跨代新老灯具与引闪器用同一把密钥无缝互联 |
+| 🧩 **独立 KEY 菜单 · 零占用原厂** | 全系扩展独立新增菜单槽位（`KEY: OFF / ON / AR`） | 彻底告别“劫持背光/蜂鸣/蒙版/引闪距离”，**108 / 121 款原厂功能 100% 零占用**，其余 13 款硬件限制透明标注（见 [`docs/设备清单.md`](docs/设备清单.md)） |
+| 🛡️ **三层纵深抗重放（AR）** | `SPECK-64/128` 12B 滚动码 + 32-bit MAC + 封堵 `0x1A` 盲闪 + `WHITE_DATA=1` + 密钥频偏 + `W=4096` / KeeLoq 双帧重同步 + 4 机位 `TX_ID (0..3)` + `ATK` 告警 | 不仅防陌生人误触，更**彻底抵御 SDR 录制重放**；`640–768µs` 空口帧长直接突破 ESP32-S3 片上 `403.2µs` IQ 缓冲硬上限，物理阻断 50 元重放设备 |
+| 🎛️ **16 分组全系互通** | 全系解锁 `A–F` + `0–9` 共 16 分组 | 统一对齐 AD200 Pro II 线协议（`0..9=0x00..0x09`、`A..F=0x0A..0x0F`、`ALL=0x50`），多灯复杂布光彻底打通 |
+| ⚡ **1/1024 .. 1/1 .. 1.1/1 安全功率** | 解锁大光圈近距补光所需的 `1/512`、`1/1024` 超低档，及 `1.1/1` 满放档 | 采用**途径 A（绝不改动高压电容目标电压，零过压风险）**，严格单调阶梯**绝不跳过 `1/1`**，彩屏/触屏动态缩字防溢屏零豆腐块 |
+| 🚫 **独立关闭光控（NO-OPT）** | 热靴机顶闪专属 C.Fn `NO-OPT / 关闭光控` 开关 | 模式切换一键跳过/隐藏 S1/S2 光敏与光学主从，防止现场他人闪光误触发 |
+| 🔤 **术语与版本现代化** | 全系点阵/彩屏 `MASTER → TX`、`SLAVE → RX`，统一显示版本号 `V9.1.2`（段码 `9.1`） | 界面直观现代，刷入后开机/菜单一眼确认改版状态 |
+| 💡 **常亮灯 / 造型灯增强** | AD Pro II / V100 等支持造型灯闪光模式（空闲 0% ↔ 曝光恢复）；X3 Pro 5 卡口支持四合一常亮灯编程引擎 | 棚拍/外拍兼顾频闪与常亮灯联动，支持 1800–10000K / 16 步时间轴 / 三品牌 BLE 协议 |
+| 🖥️ **重构轻量 Web 工坊** | 去掉冗余的硬件模拟器、实用工具、Type-C 直连面板，聚焦 **「固件定制」+「功能与影响清单」** 双视图，附 **`启动神牛密钥工坊.bat`** 双击即用 | 前端体积缩减 **68%**（678 KB → 219 KB），服务端 SHA-256 文件状态缓存使 121 款列表响应 **< 5 ms**，打开秒加载、零后台开销 |
+| 🔬 **真机级离线安全验证** | Unicorn 2.1.4 真实机器码仿真 + 静态字节/CRC32/MD5 校验 + 全系 ARM **叶函数 `BL` 零缺陷审计** | 杜绝叶函数覆写 `LR` 导致的真机黑屏死机风险，全系 **121 / 121**（含多选项变体）严格自检 100% PASS |
+
+---
+
+## 🖼️ 界面预览
+
+<div align="center">
+  <img alt="神牛密钥工坊主界面" src="docs/images/studio_ui.png" width="880">
+  <br>
+  <sub>重构后的神牛密钥工坊：顶栏聚焦「固件定制」与「功能与影响清单」两大视图，三步向导完成选型、设密钥与导出</sub>
+</div>
+
+<br>
+
+| 设备选择与筛选 | 密钥设置与增强开关 | 生成结果与机内指引 |
+|---|---|---|
+| <img src="docs/images/x3pros_studio.png" width="280"> | <img src="docs/images/x2ts_studio_ui.png" width="280"> | <img src="docs/images/v1s_studio_ui.png" width="280"> |
+
+> 没有原厂固件也能先体验界面：<http://127.0.0.1:18780/?mock=1>（内置示例数据，不生成真实文件）
+
+---
+
+## ⚙️ 工作原理与三层抗重放架构
+
+### 1. 原位补丁与离线验证管线
+
+```text
+┌─────────────┐      ┌──────────────┐      ┌──────────────┐      ┌─────────────┐
+│  原厂固件    │ ───▶ │  keypatch    │ ───▶ │  Unicorn     │ ───▶ │  打补丁固件  │
+│  .bin/.dfu  │      │  原位代码洞   │      │  2.1.4 仿真  │      │  等长可直刷  │
+│  /.fri      │      │  + 容器重签   │      │  + 叶BL审计   │      │  V9.1.2     │
+└─────────────┘      └──────────────┘      └──────────────┘      └─────────────┘
+                            │                      │                     │
+                     独立 KEY/AR 菜单       执行真实 ARM/AVR        官方 G3 / DFU
+                     16组 + 功率 + 抗重放    校验每项功能 PASS       工具直接刷写
+```
+
+每台设备在 `keypatch/devices/<id>.py` 中实现统一接口：
+- `apply(data, key, options=...) -> (patched, patch_log)` —— 原位打补丁，**不改变文件长度**，自动处理 G3 V2.0 容器 MD5、ST DfuSe CRC32 与 G1 `.fri` Intel HEX 封装；
+- `verify(patched, key, options=...) -> [(ok, msg), ...]` —— 静态字节 + Unicorn 机器码逐项断言。
+
+### 2. 三层纵深抗重放（AR 模式）帧结构
+
+```text
+原厂 4B 明文帧 (384 us @ 250kbps):
+  [ 4x0xAA | SYNC(2B) | P0 P1 P2 P3 ]
+
+V9.1.2 AR 安全 12B 帧 (640~768 us > 403.2 us ESP32-S3 IQ 缓冲硬上限):
+  [ 4~8B 前导 | KEY^ID(2B) | C0 C1 C2 C3 | CTR(24-bit) | META/TX_ID(8-bit) | TAG(32-bit MAC) ]
+                              └─ SPECK-64/128 加密 ─┘   └─ 单调防重放 ─┘   └─ 覆盖 CH/ID/CTR 认证 ─┘
+                              + CC2500 硬件白化 (PKTCTRL0.WHITE_DATA=1) + 密钥派生 ISM 频偏
+```
+
+| 机内模式 | 同步字 | 射频与安全机制 | 适用场景 |
+|---|---|---|---|
+| **`OFF`** | `50024 / (ID + 1)` | 原厂 4B 帧与原厂频点 | 与未刷机的原厂设备混用 |
+| **`ON`** | `KEY ^ (ID & 0x7F)` | 私有同步字 + CH/ID 双维度隔离（X3/X3 Pro 支持双发兼容） | 漫展/棚拍日常防陌生引闪器误触 |
+| **`AR`** | `KEY ^ (ID & 0x7F)` | 12B SPECK-64/128 滚动码 + 32-bit MAC + 硬件白化 + 密钥频偏 + 封堵 `0x1A` 盲闪 + 纯单发 | 高安全对抗场景，彻底拦截 ESP32-S3 / HackRF 录制重放 |
+
+> [!NOTE]
+> 极小代码洞（14 KB Flash）的 G1 老芯片接收器（如 `x1r*_g1`）在 AR 模式下启用第二层物理抗重放（`WHITE_DATA=1` + 8 字节前导 `> 403.2µs` + 密钥频偏），依然可直接阻断裸 ESP32-S3 重放。
+
+---
+
+## 📱 设备支持矩阵
+
+全系已支持 **121 款设备**（闪光灯 **75 款** + 引闪器/接收器 **46 款**），每台设备的**新增功能、具体作用、原始功能影响（零占用/注意事项）与机内开关位置**均已整理在完整自动同步总表：
+
+👉 **[查看完整 121 款设备新增功能与原始功能影响清单（`docs/设备清单.md`）](docs/设备清单.md)**（在 Studio 网页端顶栏「功能与影响清单」也可直接搜索筛选）
+
+| 设备家族 | 数量 | 代表机型 | 架构 / 格式 | 机内 KEY 开关（独立槽位） | 核心增强能力 |
+|---|:---:|---|---|---|---|
+| **X3 / X3 Pro 系列** | 11 | X3-C/S/N/F/O/L、X3 Pro-C/S/N/F/O | Cortex-M4 (`.bin`) | 触屏独立「KEY模式」`OFF / ON / 抗重放`（掉电记忆） | 三层 AR + 16 组 + 1/1024..1.1/1 + 动态防溢屏 + X3 Pro 四合一常亮灯编程 |
+| **XProII / X2T / XR 系列** | 22 | XProII 全系、X2T-C(Z02)¹、X2T-S(Z01)²、X2T 标准版、XR/XRS | Cortex-M0/M4 (`.bin` / G3) | C.Fn 末尾独立 `KEY` 项（原厂 LIGHT/BEEP 100% 保留） | 三层 AR + 16 组 + 1/1024..1.1/1 + V9.1.2 |
+| **AD100 / AD200 / AD300 Pro** | 3 | AD100 Pro、AD200 Pro、AD300 Pro | Cortex-M0 (`.bin`) | C.Fn 独立 `KEY` / `F8`（即时生效，掉电保存） | 三层 AR + 16 组 + 1/1024..1.1/1 + TX/RX + OLED/段码精调 |
+| **AD200ProII / ProII / iT 系列** | 13 | AD200ProII³、AD300/400/600ProII、AD600BMII、iT30Pro 全系、iT32 | Cortex-M4 (`.bin` / G3) | 主菜单末尾独立 `KEY` 项（原厂 Mask/Dist 100% 保留） | 三层 AR + 16 组 + 1/1024..1.1/1 + 造型灯闪光模式 + 动态缩字 + 触屏徽标 |
+| **V100 / V480 / LuxMaster / V1mid** | 12 | V100 全系、V480 全系、V1midN、LuxMaster | Cortex-M4 (`.bin` / G3) | 独立菜单 `KEY` + 独立 `关闭光控` 开关 | 三层 AR + 16 组 + 1/1024..1.1/1 + NO-OPT + 造型灯闪光模式 |
+| **V1 / V1Pro / V860III 系列** | 16 | V1 全系、V1Pro 全系、V860III 全系 | Cortex-M0 (`.bin`) | C.Fn 末尾独立 `KEY` + 独立 `NO-OPT`（原厂 LIGHT 保留） | 三层 AR + 16 组 + 1/1024..1.1/1 + NO-OPT + TX/RX |
+| **AD400/1200/P2400/AD200A/TT350P** | 5 | AD200 Pro VerA、AD400 Pro、AD1200 Pro、P2400、TT350P | Cortex-M0 (`.bin`) | C.Fn 末尾独立 `KEY`（原厂 STBY/LIGHT 100% 保留） | 三层 AR + 16 组 + 1/1024..1.1/1 + TX/RX |
+| **ST DfuSe 系列** | 19 | AD200(v1)、AD600Pro、TT350×5、V350×5、XPro×5、X1T-F/O | Cortex-M0 (`.dfu`) | C.Fn 末尾独立 `KEY` + 机顶闪独立 `oP` 关光控 | 三层 AR + 16 组（X1T 为 A–F+ALL）+ 1/1024..1.1/1 + DFU CRC32 |
+| **G1 老芯片 AVR 系列** | 20 | AD600/M、AD360II、V860II×5、TT685×5、X1T×3、X1R×3 | ATxmega (`.fri`) | C.Fn 独立 `KEY` 项（原厂项完整保留） | SPECK/物理层 AR + 16 组 + 1/1024..1.1/1 + Intel HEX/MD5 |
+
+<sub>¹ `X2TC_Z02_V1.01.bin`、`iT30Pro`、`V100` 等原厂自带 **G3 V2.0 容器**的机型，工具会在容器内原位修改 payload 并自动重算 MD5，直接输出可刷写容器，无需二次勾选容器选项。</sub>
+<br>
+<sub>² 请注意区分 **`x2ts`（X2T-S Z01 / CM4，58,628 B）** 与 **`x2ts_v1`（X2T-S 标准版 / 非 Z01 · CM0，62,576 B）**，切勿混刷。</sub>
+<br>
+<sub>³ `AD200ProII_V1.05.bin` 底层同步字代码洞架构（`ad200proii_mask`）由社区作者 **夕梦（[@PriestessVFTS](https://github.com/PriestessVFTS)）** 独立逆向与验证，V9.1.2 在保留原作者架构与署名的基础上升级为独立菜单 KEY 项与全功能增强，详见 [`devices/ad200proii/README.md`](devices/ad200proii/README.md)。</sub>
+
+> **原厂固件不随仓库分发。** 你可在 Studio 界面点击 **「拉取官方固件」** 自动从神牛官网下载并校验 SHA-256，或手动放入 `devices/<设备>/firmware/` 目录 / 网页拖拽上传。
+
+---
+
+## 🚀 快速开始与使用动线
+
+### 1. 准备环境
+
+- **Windows 推荐（零配置）**：仓库内置便携运行时脚本；若尚未初始化可先运行一次：
+  ```powershell
+  powershell -NoProfile -ExecutionPolicy Bypass -File tools\setup.ps1
+  ```
+- **通用方式（Windows / Linux / macOS · Python 3.10+）**：
+  ```bash
+  git clone https://github.com/shengmojiaogexing/godox-firmware-lab.git
+  cd godox-firmware-lab
+  pip install -r requirements.txt
+  ```
+
+### 2. 一键启动神牛密钥工坊
+
+- **Windows 一键启动（推荐）**：直接双击根目录的 **`启动神牛密钥工坊.bat`**（自动识别内置/系统 Python、自动寻找空闲端口 `18780–18799` 并打开浏览器）。
+- **命令行启动**：
+  ```bash
+  python studio/server.py --port 18780 --open
+  ```
+
+### 3. 四步完整使用动线
+
+1. **查看功能与影响（可选）**：点击顶栏 **「功能与影响清单」**，搜索你手头的闪光灯/引闪器，一目了然确认新增功能、作用、原始功能影响（零占用/注意事项）以及机内开关，点击 **「去定制此设备」** 直接加入清单。
+2. **步骤 01 · 选择设备**：在 **「固件定制」** 中按系列筛选（`X3` / `X2T` / `XPro` / `AD` / `V1·V100` / `V860` / `TT·V350`）勾选所有需要联动的灯具与引闪器；缺失原厂固件时点击 **「拉取官方固件」** 一键补齐并自动校验 SHA-256。
+3. **步骤 02 · 设定密钥与功能**：输入 4 位十六进制私有密钥（或使用「随机密钥」/「口令派生」，自动屏蔽 100 个原厂公开同步字与保留字），按需微调单机增强开关（默认全开推荐配置，多机位开启抗重放时请为副机位分配不同的 `TX_ID = 1..3`）。
+4. **步骤 03 · 导出并刷写**：点击 **「生成并导出」**，服务端自动原位打补丁并执行 Unicorn 离线验证；下载单文件或一键 `all.zip`，按对应格式用官方 **Godox G3 / G2 / G1 升级软件**刷入设备即可（刷入后按结果页的机内开关指引开启 `KEY=ON` 或 `AR`）。
+
+> [!IMPORTANT]
+> 灯与引闪器必须刷入**同一把密钥**的固件；若开启 **`AR`（抗重放）**，参与联动的引闪器与闪光灯需同时切换至 `AR` 档。
+> 详细刷机步骤与救砖方法见 [`keypatch/README.md`](keypatch/README.md)。
+
+---
+
+## 🛠️ 命令行工作流
+
+不依赖浏览器界面时可直接使用 CLI：
+
+```bash
+python keypatch/keypatch.py list                                                      # 列出全系 121 款设备与固件就绪状态
+python keypatch/keypatch.py info --device x3c                                         # 查看单台设备详情与可选开关
+python keypatch/keypatch.py keygen                                                    # 随机生成合法 16 位密钥
+python keypatch/keypatch.py keygen --passphrase "我的专属口令"                          # 由口令确定性派生密钥
+python keypatch/keypatch.py patch --device x3c --key 0xD798 --verify                  # 单台生成并执行 Unicorn 验证
+python keypatch/keypatch.py patch --device v1s --key 0xD798 --verify                  # 生成 V1S V9.1.2 固件
+python keypatch/keypatch.py patch-all --key 0xD798 --verify                           # 全系批量生成同一把密钥
+python keypatch/antireplay.py                                                         # 独立运行 SPECK-64/128 + Thumb-1 防重放内核自检
+python keypatch/selftest.py --key 0xD798 --test-options --strict                      # 全系 121 款 + 多选项变体严格总自检
+```
+
+产物默认输出到 `keypatch/out/`（已 gitignore）。设备模块开发接口见 [`keypatch/INTERFACE.md`](keypatch/INTERFACE.md)。
+
+---
+
+## 🗂️ 项目结构
+
+```text
+godox-firmware-lab/
+├── 启动神牛密钥工坊.bat      # ★ Windows 双击一键启动器（自动选端口 + 打开浏览器）
+├── studio/                   # ★ 轻量聚焦可视化密钥工坊（纯标准库后端 + 零构建前端）
+│   ├── server.py             #   本地 HTTP API（含 stat 缓存 + 结构化功能影响聚合）
+│   ├── fw_fetcher.py         #   官方固件自动拉取与 SHA-256 校验器
+│   ├── static/               #   极简前端（固件定制 3 步向导 + 121 款功能与影响清单）
+│   └── tests/                #   API 与单元测试套件
+├── keypatch/                 # 原位补丁与验证引擎（121 款设备 + 9 大架构家族）
+│   ├── antireplay.py         #   三层防重放核心（SPECK-64/128 + Thumb-1 88B 生成器）
+│   ├── keypatch.py           #   CLI 入口（list / info / keygen / patch / verify）
+│   ├── families/             #   9 大硬件家族共享引擎（CM0/CM4/DfuSe/X3/X3Pro/G1 AVR 等）
+│   ├── devices/              #   121 个设备补丁规格与验证模块
+│   ├── container.py · dfuse.py · fri.py  # G3 V2.0 / ST DfuSe / G1 .fri 容器编解码
+│   ├── x3pro_led_prog.py     #   X3 Pro 全 5 版常亮灯编程 + 闪光同步四合一引擎
+│   └── selftest.py           #   121 款机型 + 多选项变体严格回归自检
+├── ble_bridge/               # X3 Pro 三品牌 BLE 常亮灯协议网关与 ESP32 协处理器代码
+├── devices/                  # 各机型逆向档案、协议文档与独立模拟器资料
+├── docs/                     # 总览、121 款设备清单（设备清单.md）、新增设备指南、截图
+├── tools/                    # 便携运行时安装脚本（大体积二进制已 gitignore）
+└── .github/workflows/        # CI：语法检查、设备注册、API 与前端回归
+```
+
+---
+
+## 🧪 逆向与研究资料
+
+| 文档 | 内容 |
+|---|---|
+| [`docs/设备清单.md`](docs/设备清单.md) | **全系 121 款设备**新增功能、作用、原始功能影响与机内开关总表（自动同步） |
+| [`docs/逆向总览.md`](docs/逆向总览.md) | X3-C 固件逆向总报告：机型判定、启动链、显示/射频、模拟器 |
+| [`docs/新增设备指南.md`](docs/新增设备指南.md) | 接入新设备的完整步骤、代码洞规范与叶函数 `BL` 防踩坑清单 |
+| [`keypatch/INTERFACE.md`](keypatch/INTERFACE.md) | 设备模块标准接口与 `options` 协议规范 |
+
+---
+
+## 🧩 接入新设备
+
+整体流程只有 5 步，脚手架与 9 大共享家族引擎已就绪：
+
+1. 从官方渠道获取原厂固件，记录 SHA-256 与容器格式（`.bin` / G3 / `.dfu` / `.fri`）
+2. 复制 `devices/_template/` → `devices/<新设备>/`，放入原厂固件（仅本地，勿提交）
+3. 逆向定位同步字写入函数、C.Fn/菜单持久化区、功率表与 CC2500 收发入口（注意严禁在 `bx lr` 叶函数内直接插 `BL`）
+4. 在 `keypatch/devices/<id>.py` 复用对应 `families/` 引擎或实现 `apply()` / `verify()`
+5. 在 `keypatch/devices/__init__.py` 注册设备 ID —— Studio 定制页与「功能与影响清单」会自动识别并展示
+
+完整步骤、检查清单与常见坑见 **[`docs/新增设备指南.md`](docs/新增设备指南.md)**。
+
+---
+
+## 🧪 测试
+
+```bash
+# 1. 三层防重放内核独立自检（NSA SPECK-64/128 + Thumb-1 Unicorn）
+python keypatch/antireplay.py
+
+# 2. 全系 121 款机型 + 选项变体严格回归（Unicorn 2.1.4 真实机器码）
+python keypatch/selftest.py --key 0xD798 --test-options --strict
+
+# 3. X3 Pro 全 5 版四合一常亮灯引擎 + keypatch 零冲突叠加验证（173/173）
+python keypatch/verify_x3pro_led_prog.py
+
+# 4. Studio 本地 API 与模拟器后端回归
+python studio/tests/test_api.py -v
+python studio/tests/test_sim_api.py -v
+
+# 5. 三品牌 BLE 常亮灯网关与 ESP32 C99 交叉验证（17/17）
+python ble_bridge/tests/test_e2e.py -v
+```
+
+CI 会在每次推送时自动执行语法检查、设备注册、API 测试与前端冒烟测试（见 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)）。
+
+---
+
+## ❓ 常见问题
+
+<details>
+<summary><b>提示「原厂固件未就绪」</b></summary>
+
+在 Studio 步骤 01 直接点击 **「拉取官方固件」** 自动下载并校验 SHA-256，或手动将原厂固件放入 `devices/<id>/firmware/` 目录 / 网页拖拽上传。
+
+</details>
+
+<details>
+<summary><b>上传报 SHA-256 不匹配 / X2T-S 区分</b></summary>
+
+请核对官网下载的固件版本是否与设备卡片要求一致。特别注意 `X2T-S` 存在两个硬件版本：**`x2ts`（Z01 / CM4，58,628 B）** 与 **`x2ts_v1`（标准版 / 非 Z01 · CM0，62,576 B）**，请按你的实际固件大小选择对应机型。
+
+</details>
+
+<details>
+<summary><b>刷入后无法引闪 / 开启 AR 抗重放后不同步</b></summary>
+
+1. 确认灯与引闪器刷的是**同一把 16 位密钥**；
+2. 确认两端处于相同的 `KEY` 模式：普通防误触两端均开 **`ON`**，抗重放两端均开 **`AR`**；
+3. 开启 `AR` 后若某盏灯换电池/丢包超过 `W=4096` 窗口，连续按 2 次测试闪光（KeeLoq 双帧重同步）即可自动恢复；
+4. 多台引闪器同时控制同一套开启 `AR` 的灯时，请在 Studio 定制时为各台引闪器分配不同的 `TX_ID`（`0 / 1 / 2 / 3`），避免计数器互相抢占。
+
+</details>
+
+<details>
+<summary><b>1.1/1 满放档是否会损伤闪光灯高压电容？</b></summary>
+
+不会。全系 `1.1/1` 均严格采用 **途径 A（仅安全延长 IGBT 放动脉宽，绝不修改主电容高压充电目标电压）**，且功率步进严格保持 `1/2+0.9 ↔ 1/1 ↔ 1.1/1` 绝不跳过 `1/1`。高强度连续满放仍请注意遵循常规灯管散热间隔。
+
+</details>
+
+<details>
+<summary><b>端口被占用 / 双击启动器没打开浏览器</b></summary>
+
+根目录的 `启动神牛密钥工坊.bat` 会自动检测空闲端口（`18780–18799`）并自动打开浏览器；若手动命令行启动遇到端口冲突，可指定 `--port 18781`。请务必通过 `http://127.0.0.1:<端口>/` 访问，不要直接双击 `index.html`。
+
+</details>
+
+---
+
+## 💬 交流群
+
+刷写遇到问题、交流逆向经验或反馈实机体验，欢迎加入 QQ 交流群：
+
+<div align="center">
+
+**📱 QQ 群号：[546820728](https://qm.qq.com/q/546820728)**
+
+<img alt="神牛固件研究工坊 QQ 交流群二维码" src="docs/images/qq_group_crop.jpg" width="280">
+
+<sub>手机可长按图片识别二维码，或直接搜索群号 <b>546820728</b> 加入</sub>
+
+</div>
+
+> [!TIP]
+> 提问前建议先运行 `python keypatch/selftest.py` 并附上设备型号、固件版本与报错信息，便于快速定位。
+
+---
+
+## 🤝 贡献
+
+交流与提问可加入上方的 QQ 群（[546820728](https://qm.qq.com/q/546820728)）；缺陷与功能建议请走 Issue。
+提交 Pull Request 前请：
+
+1. 确保 `python keypatch/selftest.py --test-options --strict` 与 `python studio/tests/test_api.py` 通过
+2. 新设备请附带逆向档案、`verify()` 验证项并确认 **0 叶函数 `BL` 缺陷**
+3. **不要**提交任何厂商固件（`*.bin` / `*.dfu` / `*.fri`）、升级工具或授权文件
+4. 涉及协议结论的改动，请说明复现方式与验证依据
+
+---
+
+## ⚖️ 许可与致谢
+
+- 本项目原创代码与文档：**[GPL-3.0-or-later](LICENSE)**。厂商固件与第三方组件不在许可范围内，详见 LICENSE 末尾的「许可范围说明」。
+- **社区贡献署名**：**Godox AD200 Pro II（`ad200proii_mask`，V1.05 底层同步字代码洞架构）**由 **夕梦（[@PriestessVFTS](https://github.com/PriestessVFTS)）** 独立逆向、编写补丁模块并完成实机验证（许可：GPL-3.0-or-later，详见 [`devices/ad200proii/README.md`](devices/ad200proii/README.md)）。
+- 相关独立项目：[**Godox-S3-Trigger**](https://github.com/YuchanHu/Godox-S3-Trigger) —— ESP32-S3 引闪器固件（GPL-3.0-or-later），本项目的协议结论与抗重放物理层实测与其净室实现互为交叉验证。
+- 技术栈：[Unicorn](https://www.unicorn-engine.org/) · [Capstone](https://www.capstone-engine.org/) · [Ghidra](https://ghidra-sre.org/)
+
+> 本项目与神牛（Godox）官方无关，未获其授权或背书。所有商标归其各自所有者。
+
+---
+
+## ⚖️ 法律声明 · 权利人通知
+
+本项目为**个人、非商业、非官方**的互操作性研究项目：
+
+- 与神牛（Godox）及其关联公司**无任何隶属、合作、授权、赞助或背书关系**
+- **不收录、不分发**任何厂商固件、升级工具、官方文档或商标资产
+- 逆向分析产物为**片段式研究笔记**，无法还原为可运行固件
+- 作者的目的是支持用户为**自己拥有的设备**做兼容性与无线安全调整
+
+**若您是权利人并认为本项目侵犯了您的权益：**
+
+| | |
+|---|---|
+| 📧 **联络邮箱** | **[2243511192@qq.com](mailto:2243511192@qq.com)** |
+| ⏱ **下架承诺** | 收到通知后 **72 小时内**删除或修改 |
+| 📄 **所需材料** | 一封说明情况的普通邮件即可，**无需律师函或 DMCA 正式通知** |
+| 🤝 **态度** | 愿意以对话方式解决，不争辩、优先配合 |
+
+完整的项目性质说明、内容边界、已采取的合规措施与处理流程，见 **[LEGAL.md](LEGAL.md)**。
+
+<div align="center">
+<sub>如果这个项目对你有帮助，欢迎点个 ⭐ Star</sub>
+</div>
