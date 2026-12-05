@@ -182,6 +182,7 @@ SPEC = x3pro_family.X3ProSpec(
         freq_f0_tbl=0x080AFB68,
         f43_wc_tid=212,
         fdist_wc_tid=616,
+        gl_pwr_fn=0x08078D2C,
     ),
 )
 
