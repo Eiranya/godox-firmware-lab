@@ -394,8 +394,8 @@ ORIG_SITES = {
     0x08049A04: bytes.fromhex("00000000"),
     # led_flash_mode
     0x0803FDF6: bytes.fromhex("01"),
-    0x08038132: bytes.fromhex("c0a1f6f7f4fc"),
-    0x08038238: bytes.fromhex("89a1f6f771fc"),
+    0x08038134: bytes.fromhex("f6f7f4fc"),
+    0x0803823A: bytes.fromhex("f6f771fc"),
     0x08014C26: bytes.fromhex("012a01d1012b07d0"),
     0x08014D50: bytes.fromhex("534810f80a00534908705349085c"),
     0x08014E3C: bytes.fromhex("184911f80a10184a1170184a515c"),
@@ -1357,20 +1357,17 @@ def _build_all_patches(key: int, opts: dict) -> tuple[list[tuple[int, bytes, str
 
     # ---------- 2D. led_flash_mode
     if led_flash_mode:
+        # 钩子落在 0x08038134 / 0x0803823A（原厂 4B BL FN_LV_LABEL_TEXT 位置），保留 0x08038132 / 0x08038238
+        # 原厂 2B `adr r1` 不动，避免 Cont/持续分支 0x08038360->0x08038134 与 0x080382D6->0x0803823A 跳入 BL 中间导致 HardFault
         ua.label("menu_model_en")
-        ua.ldr_lit(2, STR_ON_EN)
-        ua.adds_i(2, STR_INTER_EN - STR_ON_EN)
         ua.adr(3, "s_flash_en")
         ua.b16("mm_common")
 
         ua.label("menu_model_cn")
-        ua.ldr_lit(2, STR_ON_EN)
-        ua.adds_i(2, STR_INTER_CN - STR_ON_EN)
         ua.ldr_lit(3, STR_FLASH_CN)
         ua.label("mm_common")
-        ua.ldrb_i(1, 5, 4)
-        ua.cmp_i(1, 2)
-        ua.mov_r(1, 2)
+        ua.ldrb_i(2, 5, 4)
+        ua.cmp_i(2, 2)
         ua.bcc16("ne", "mm_go")
         ua.mov_r(1, 3)
         ua.label("mm_go")
@@ -2395,10 +2392,10 @@ def _build_all_patches(key: int, opts: dict) -> tuple[list[tuple[int, bytes, str
     if led_flash_mode:
         resolved.extend([
             (0x0803FDF6, bytes([2]), "C.Fn[4] Model 上限 1 -> 2（持续 <-> 闪灭 <-> 闪光）"),
-            (0x08038132, _t_b_w(0x08038132, ulabels["menu_model_en"], link=True) + _t_nop_pad(2),
-             "Menu EN Model==2 显示 'Flash'"),
-            (0x08038238, _t_b_w(0x08038238, ulabels["menu_model_cn"], link=True) + _t_nop_pad(2),
-             "Menu CN Model==2 显示 '闪光'"),
+            (0x08038134, _t_b_w(0x08038134, ulabels["menu_model_en"], link=True),
+             "Menu EN Model==2 显示 'Flash'（保留 0x08038132 原厂 adr r1，对齐 0x08038360->0x08038134）"),
+            (0x0803823A, _t_b_w(0x0803823A, ulabels["menu_model_cn"], link=True),
+             "Menu CN Model==2 显示 '闪光'（保留 0x08038238 原厂 adr r1，对齐 0x080382D6->0x0803823A）"),
             (0x08014C26, _t_b_w(0x08014C26, ulabels["mtask_gate"]) + _t_nop_pad(4),
              "mtask Flash 门控：空闲 0% / flashing 立即恢复目标亮度"),
             (0x0800F3E2, _t_b_w(0x0800F3E2, ulabels["fire_led_hook"], link=True) + _t_nop_pad(26),
@@ -3308,10 +3305,13 @@ def _query_led_flash_mode(patched: bytes, target_pct: int = 75) -> dict:
     )
     uc, sent = _make_uc(patched)
 
-    # 1) 测试 Menu EN (0x08038132) & Menu CN (0x08038238)
+    # 1) 测试 Menu EN (0x08038132/0x0803835E) & Menu CN (0x08038238/0x080382D4) 全三态 (0=Cont/持续, 1=Inter/闪灭, 2=Flash/闪光)
     menu_texts = {}
-    for lang, hook_va, ret_va in (("en", 0x08038132, 0x08038138), ("cn", 0x08038238, 0x0803823E)):
-        for mval in (1, 2):
+    for lang, hook_va, cont_va, ret_va in (
+        ("en", 0x08038132, 0x0803835E, 0x08038138),
+        ("cn", 0x08038238, 0x080382D4, 0x0803823E),
+    ):
+        for mval in (0, 1, 2):
             uc_m, s_m = _make_uc(patched)
             uc_m.mem_write(SETTINGS_ADDR + 4, bytes([mval]))
             got = []
@@ -3328,7 +3328,7 @@ def _query_led_flash_mode(patched: bytes, target_pct: int = 75) -> dict:
             uc_m.hook_add(UC_HOOK_CODE, h_done, begin=ret_va, end=ret_va)
             uc_m.reg_write(UC_ARM_REG_R5, SETTINGS_ADDR)
             uc_m.reg_write(UC_ARM_REG_R0, 0x20009000)
-            _call(uc_m, s_m, hook_va)
+            _call(uc_m, s_m, cont_va if mval == 0 else hook_va)
             menu_texts[(lang, mval)] = got[0] if got else ""
 
     # 2) 配置 LED Flash 模式：settings[4]=2, 开关开启, mod_mode=1(Pct), target=75%, H200II(sub=6)
