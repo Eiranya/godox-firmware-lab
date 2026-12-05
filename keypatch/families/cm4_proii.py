@@ -7556,6 +7556,7 @@ def verify_spec(
     patched: bytes,
     key: int,
     options: dict | None = None,
+    orig_image: bytes | None = None,
 ) -> list[tuple[bool, str]]:
     """静态检查 + 原厂边界 diff 检查 + Unicorn 2.1.4 真机器码全功能验证。"""
     key = common.validate_key(key)
@@ -7567,7 +7568,7 @@ def verify_spec(
 
     check(len(patched) == spec.file_size, "文件长度 %d B 与原厂完全一致" % len(patched))
 
-    orig_file = _resolve_original(device_info)
+    orig_file = orig_image if orig_image is not None else _resolve_original(device_info)
     if isinstance(spec, ProIIStudioSpec):
         payload = patched
         patches, syms = _plan_proii(spec, key, orig_data=orig_file, opts=norm_opts)
