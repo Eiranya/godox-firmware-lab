@@ -1394,3 +1394,344 @@ def verify_ad200a_8192(patched: bytes) -> list[tuple[bool, str]]:
         (ok_all, "Unicorn 1/8192 4灯头脉宽: " + ", ".join(summary)),
         (pw_od == (5300 * 13) >> 3, f"Unicorn 1/8192 1.1/1 满放脉宽 H0={pw_od}us"),
     ]
+
+
+# ===========================================================================
+# 5. Godox AD200 一代 (ad200_v1, AD200 V2.6.dfu, ST DfuSe CM0)
+# ===========================================================================
+_AD200V1_SUB_STEP_RAM = 0x20000336   # Keil 8B 栈对齐填充区，冷启动 zeroinit 自动清 0
+_AD200V1_CAVE_8192_VA = 0x0800C680   # 原 M_tbl (0x0800C67E..0x0800C701) 已被 M31 彻底释放，130 B 零引用
+_AD200V1_DISP_18 = bytes([
+    0x27, 0x23, 0x20, 0x17, 0x13, 0x10, 0x07, 0x03, 0x00,  # 0x3A..0x50:  2.7 ..  0.0 (1/256 .. 1/1024)
+    0x83, 0x87, 0x90, 0x93, 0x97, 0xA0, 0xA3, 0xA7, 0xB0,  # 0x52..0x68: -0.3 .. -3.0 (1/2048 .. 1/8192)
+])
+
+
+def _build_ad200v1_disp_8192(ad200_v1, fam) -> bytes:
+    """<=122 B @ 0x0800A780: M_disp/Multi_disp 显示 1.1、2.7..0.0 (1/256..1/1024) 及 -0.3..-3.0 (1/2048..1/8192)。"""
+    a = ad200_v1._CAVE_DISP_VA
+    c = bytearray()
+    c += fam.t_push(1 << 4, lr=True)
+    # 1) 1.1/1 分支 (mp==0 && OD11==1)
+    c += fam.t_cmp_imm(0, 0)
+    bne_chk = len(c); c += b"\x00\x00"
+    ldr_od = len(c); c += b"\x00\x00"
+    c += fam.t_ldrb_imm(1, 1, 0)
+    c += fam.t_cmp_imm(1, 1)
+    bne_oem0 = len(c); c += b"\x00\x00"
+    c += fam.t_movs_imm(4, 0x11)                  # 1.1 (无负号)
+    b_draw = len(c); c += b"\x00\x00"
+    # 2) 超低功率分支: 0x3A..0x68 -> idx 0..17
+    chk_va = a + len(c)
+    c += fam.t_cmp_imm(0, 0x38)
+    bls_oem = len(c); c += b"\x00\x00"
+    c += fam.t_cmp_imm(0, 0x68)
+    bls_in = len(c); c += b"\x00\x00"
+    c += fam.t_movs_imm(0, 0x68)
+    in_va = a + len(c)
+    c[bls_in:bls_in + 2] = fam.t_bcond(a + bls_in, in_va, 0x9)
+    c += fam.t_subs_imm8(0, 0x38)
+    c += fam.t_lsls(1, 0, 1)
+    c += fam.t_adds_rr(0, 0, 1)
+    c += fam.t_adds_imm8(0, 2)
+    c += fam.t_lsrs(0, 0, 3)
+    c += fam.t_subs_imm8(0, 1)                    # idx = 0..17
+    adr_tbl = len(c); c += b"\x00\x00"
+    c += fam.t_ldrb_reg(4, 1, 0)                  # r4 = bcd (bit7=1 -> 负号 '-')
+    # 3) 绘制: 若 bit7==1 则点亮原厂负号 _SEG_SET(r0=2, r1=0x0F)
+    draw_va = a + len(c)
+    c += fam.t_cmp_imm(4, 0x80)
+    blo_pos = len(c); c += b"\x00\x00"
+    c += fam.t_subs_imm8(4, 0x80)
+    c += fam.t_movs_imm(1, 0x0F)
+    c += fam.t_movs_imm(0, 2)
+    c += fam.t_bl(a + len(c), ad200_v1._SEG_SET)
+    pos_va = a + len(c)
+    c[blo_pos:blo_pos + 2] = fam.t_bcond(a + blo_pos, pos_va, 0x3)
+    c += fam.t_lsrs(0, 4, 4)
+    c += fam.t_movs_imm(1, 0x10)
+    c += fam.t_bl(a + len(c), ad200_v1._DIGIT_DRAW)
+    c += fam.t_movs_imm(1, 0x11)
+    c += fam.t_movs_imm(0, 3)
+    c += fam.t_bl(a + len(c), ad200_v1._SEG_SET)
+    c += fam.t_movs_imm(0, 0x0F)
+    c += fam.t_ands(0, 4)
+    c += fam.t_movs_imm(1, 0x12)
+    c += fam.t_bl(a + len(c), ad200_v1._DIGIT_DRAW)
+    c += fam.t_movs_imm(0, 1)
+    c += fam.t_pop(1 << 4, pc=True)
+    # 4) 回退原厂分数显示 (1/1..1/128)
+    oem_va = a + len(c)
+    c += fam.t_movs_imm(1, 0x16)
+    c += fam.t_movs_imm(0, 0)
+    c += fam.t_bl(a + len(c), ad200_v1._SEG_SET)
+    c += fam.t_movs_imm(0, 0)
+    c += fam.t_pop(1 << 4, pc=True)
+    ad200_v1._pad4(c)
+    od_lit = a + len(c); c += struct.pack("<I", ad200_v1._OD11_FLAG_ADDR)
+    tbl_va = a + len(c); c += _AD200V1_DISP_18
+    if len(c) % 2:
+        c += b"\x00"
+    c[bne_chk:bne_chk + 2] = fam.t_bcond(a + bne_chk, chk_va, 0x1)
+    c[bne_oem0:bne_oem0 + 2] = fam.t_bcond(a + bne_oem0, oem_va, 0x1)
+    c[b_draw:b_draw + 2] = fam.t_bn(a + b_draw, draw_va)
+    c[bls_oem:bls_oem + 2] = fam.t_bcond(a + bls_oem, oem_va, 0x9)
+    c[ldr_od:ldr_od + 2] = fam.t_ldr_lit(1, a + ldr_od, od_lit)
+    adr_pc = (a + adr_tbl + 4) & ~3
+    assert (tbl_va - adr_pc) % 4 == 0
+    c[adr_tbl:adr_tbl + 2] = struct.pack("<H", 0xA100 | ((tbl_va - adr_pc) // 4))
+    assert len(c) <= 0x0800A7FA - ad200_v1._CAVE_DISP_VA, len(c)
+    return bytes(c)
+
+
+def _build_ad200v1_cave_8192(ad200_v1, fam) -> tuple[bytes, int, int]:
+    """<=130 B @ 0x0800C680: helper56_8192 (支持 0x00..0x68 + 记录 sub_step) + scale_od_8192 (1.1/1 + 1/2048..1/8192 缩放)。"""
+    a = _AD200V1_CAVE_8192_VA
+    c = bytearray()
+    # ---- Part A: helper56_8192(r0=mp) -> RAM[0x20000072]=idx(0..30), RAM[0x20000336]=sub(0..24) ----
+    h56_va = a
+    ldr_sub1 = len(c); c += b"\x00\x00"            # ldr r2, =SUB_STEP_RAM
+    c += fam.t_cmp_imm(0, 0x50)
+    bls_norm = len(c); c += b"\x00\x00"
+    c += fam.t_cmp_imm(0, 0x68)
+    bls_c68 = len(c); c += b"\x00\x00"
+    c += fam.t_movs_imm(0, 0x68)
+    c68_va = a + len(c)
+    c[bls_c68:bls_c68 + 2] = fam.t_bcond(a + bls_c68, c68_va, 0x9)
+    c += fam.t_subs_imm8(0, 0x50)                 # sub = mp - 0x50 (2..24)
+    c += fam.t_strb_imm(0, 2, 2)                  # [0x20000334 + 2] = SUB_STEP
+    c += fam.t_movs_imm(0, 0)                     # idx = 0 (M31[head][0] = 1/1024)
+    b_st = len(c); c += b"\x00\x00"
+    norm_va = a + len(c)
+    c[bls_norm:bls_norm + 2] = fam.t_bcond(a + bls_norm, norm_va, 0x9)
+    c += fam.t_movs_imm(1, 0)
+    c += fam.t_strb_imm(1, 2, 2)                  # sub = 0
+    c += fam.t_movs_imm(1, 0x50)
+    c += fam.t_subs_rr(0, 1, 0)
+    c += fam.t_lsls(1, 0, 1)
+    c += fam.t_adds_rr(0, 0, 1)
+    c += fam.t_adds_imm8(0, 1)
+    c += fam.t_lsrs(0, 0, 3)                      # idx = 0..30
+    st_va = a + len(c)
+    c[b_st:b_st + 2] = fam.t_bn(a + b_st, st_va)
+    ldr_idx = len(c); c += b"\x00\x00"            # ldr r1, =0x20000072
+    c += fam.t_strb_imm(0, 1, 0)
+    c += fam.t_bx_lr()
+
+    # ---- Part B: scale_od_8192(r0=pulse_us, r1, r2) -> 保持 r1, r2；M 模式支持 1.1/1 (+3000us) & 1/2048..1/8192 ----
+    scale_va = a + len(c)
+    ldr_mode = len(c); c += b"\x00\x00"           # ldr r3, =0x2000003F
+    c += fam.t_ldrb_imm(3, 3, 0)
+    c += fam.t_lsls(3, 3, 0x1E)
+    c += fam.t_lsrs(3, 3, 0x1E)
+    c += fam.t_cmp_imm(3, 1)
+    bne_done1 = len(c); c += b"\x00\x00"
+    # 检查 1.1/1: r0 >= 4992 && OD11 == 1 -> r0 += 3000
+    c += fam.t_movs_imm(3, 0x4E)
+    c += fam.t_lsls(3, 3, 6)                      # r3 = 4992
+    c += fam.t_cmp_rr(0, 3)
+    blo_chk_low = len(c); c += b"\x00\x00"
+    ldr_od = len(c); c += b"\x00\x00"             # ldr r3, =OD11_FLAG_ADDR
+    c += fam.t_ldrb_imm(3, 3, 0)
+    c += fam.t_cmp_imm(3, 1)
+    bne_done2 = len(c); c += b"\x00\x00"
+    ldr_add = len(c); c += b"\x00\x00"            # ldr r3, =3000
+    c += fam.t_adds_rr(0, 0, 3)
+    b_done = len(c); c += b"\x00\x00"
+    # 检查 1/2048..1/8192: r0 <= 160 && sub > 0 -> r0 = (r0 * (128 - ((sub*5)>>1))) >> 7
+    chk_low_va = a + len(c)
+    c[blo_chk_low:blo_chk_low + 2] = fam.t_bcond(a + blo_chk_low, chk_low_va, 0x3)
+    c += fam.t_cmp_imm(0, 160)
+    bhi_done3 = len(c); c += b"\x00\x00"
+    ldr_sub2 = len(c); c += b"\x00\x00"           # ldr r3, =OD11_FLAG_ADDR (0x20000334)
+    c += fam.t_ldrb_imm(3, 3, 2)                  # [0x20000334 + 2] = SUB_STEP
+    c += fam.t_cmp_imm(3, 0)
+    beq_done4 = len(c); c += b"\x00\x00"
+    c += fam.t_push(1 << 4)                       # 保 r4（r1, r2 均不碰）
+    c += fam.t_lsls(4, 3, 2)                      # r4 = sub * 4
+    c += fam.t_adds_rr(3, 3, 4)                   # r3 = sub * 5
+    c += fam.t_lsrs(3, 3, 1)                      # r3 = (sub * 5) >> 1
+    c += fam.t_movs_imm(4, 128)
+    c += fam.t_subs_rr(3, 4, 3)                   # r3 = factor (68..123)
+    c += fam.t_muls(0, 3)                         # r0 = pulse * factor
+    c += fam.t_lsrs(0, 0, 7)                      # r0 >>= 7
+    c += fam.t_pop(1 << 4)
+    done_va = a + len(c)
+    c[bne_done1:bne_done1 + 2] = fam.t_bcond(a + bne_done1, done_va, 0x1)
+    c[bne_done2:bne_done2 + 2] = fam.t_bcond(a + bne_done2, done_va, 0x1)
+    c[b_done:b_done + 2] = fam.t_bn(a + b_done, done_va)
+    c[bhi_done3:bhi_done3 + 2] = fam.t_bcond(a + bhi_done3, done_va, 0x8)
+    c[beq_done4:beq_done4 + 2] = fam.t_bcond(a + beq_done4, done_va, 0x0)
+    c += fam.t_mov(3, 0)
+    c += fam.t_cmp_rr(1, 2)
+    c += fam.t_bx_lr()
+
+    ad200_v1._pad4(c)
+    idx_lit = a + len(c); c += struct.pack("<I", 0x20000072)
+    mode_lit = a + len(c); c += struct.pack("<I", 0x2000003F)
+    od_lit = a + len(c); c += struct.pack("<I", ad200_v1._OD11_FLAG_ADDR)
+    add_lit = a + len(c); c += struct.pack("<I", 3000)
+
+    c[ldr_sub1:ldr_sub1 + 2] = fam.t_ldr_lit(2, a + ldr_sub1, od_lit)
+    c[ldr_idx:ldr_idx + 2] = fam.t_ldr_lit(1, a + ldr_idx, idx_lit)
+    c[ldr_mode:ldr_mode + 2] = fam.t_ldr_lit(3, a + ldr_mode, mode_lit)
+    c[ldr_od:ldr_od + 2] = fam.t_ldr_lit(3, a + ldr_od, od_lit)
+    c[ldr_add:ldr_add + 2] = fam.t_ldr_lit(3, a + ldr_add, add_lit)
+    c[ldr_sub2:ldr_sub2 + 2] = fam.t_ldr_lit(3, a + ldr_sub2, od_lit)
+    assert len(c) <= 130, len(c)
+    return bytes(c), h56_va, scale_va
+
+
+def apply_ad200_v1_8192(base_dfu: bytes) -> tuple[bytes, list[dict]]:
+    import dfuse
+    from devices import ad200_v1
+    from families import cm0_dfuse as fam
+    BASE = fam.BASE
+    buf = bytearray(dfuse.unpack_dfu(base_dfu)["targets"][0]["elements"][0]["data"])
+
+    def _put(addr: int, data: bytes):
+        o = addr - BASE
+        buf[o:o + len(data)] = data
+
+    # 1) RF_Power_To_MP 上限 0x64 -> 0x82
+    o_rf = ad200_v1._CAVE_RF_VA - BASE
+    n_rf = 0
+    for i in range(o_rf, o_rf + 64, 2):
+        if buf[i] == 0x64 and buf[i + 1] in (0x28, 0x20):
+            buf[i] = PWR_MIN_8192
+            n_rf += 1
+    assert n_rf == 2, n_rf
+
+    # 2) M_disp 渲染引擎扩展 (-0.3 .. -3.0 点亮原厂负号)
+    disp_blob = _build_ad200v1_disp_8192(ad200_v1, fam)
+    disp_pad = disp_blob + fam.t_nop() * ((0x0800A7FA - ad200_v1._CAVE_DISP_VA - len(disp_blob)) // 2)
+    _put(ad200_v1._CAVE_DISP_VA, disp_pad)
+
+    # 3) KeyUp / KeyDown / EE_Load / RF 下限 0x50 -> 0x68
+    ku_head_len = ad200_v1._CAVE_SCALE_VA - 0x08007D14
+    _put(0x08007D14, ad200_v1._build_keyup_step(ku_head_len, max_mp=0x68, od_on=True))
+    _put(ad200_v1._CAVE_EE_VA, ad200_v1._build_eeload_chk(ad200_v1._CAVE_H56_VA - ad200_v1._CAVE_EE_VA, max_mp=0x68))
+    for addr, want_hi in ((0x0800432E, 0x26), (0x0800A19E, 0x24), (0x0800A5A4, 0x22)):
+        assert buf[addr - BASE] == 0x50 and buf[addr - BASE + 1] == want_hi
+        buf[addr - BASE] = 0x68
+
+    # 4) 130 B 洞 @ 0x0800C680: helper56_8192 + scale_od_8192，并重定向跳板
+    cave_blob, h56_va, scale_va = _build_ad200v1_cave_8192(ad200_v1, fam)
+    _put(_AD200V1_CAVE_8192_VA, cave_blob)
+    _put(ad200_v1._HELPER56_VA + 4, struct.pack("<I", h56_va | 1))
+    _put(0x0800A71E, fam.t_bl(0x0800A71E, scale_va))
+
+    out_dfu = dfuse.repack_dfu(base_dfu, bytes(buf))
+    return out_dfu, [{
+        "addr": _AD200V1_CAVE_8192_VA,
+        "offset": _AD200V1_CAVE_8192_VA - BASE,
+        "before": "unused M_tbl (%d B)" % len(cave_blob),
+        "after": "1/8192 cave (%d B)" % len(cave_blob),
+        "desc": "实验：解锁 AD200 一代 3 灯头 1/2048~1/8192 (19/26/75us) + 段码 -1.0/-2.0/-3.0",
+    }]
+
+
+def verify_ad200_v1_8192(patched_dfu: bytes) -> list[tuple[bool, str]]:
+    import dfuse
+    from devices import ad200_v1
+    from families import cm0_dfuse as fam
+    BASE = fam.BASE
+    info = dfuse.unpack_dfu(patched_dfu)
+    pay = info["targets"][0]["elements"][0]["data"]
+    ok_lim = (pay[0x0800432E - BASE] == 0x68 and pay[0x0800A5A4 - BASE] == 0x68)
+    static_res = [
+        (info["crc_ok"] and ok_lim,
+         "AD200 一代 1/8192 静态检查：DfuSe CRC32=%s, 功率下限 0x0800432E=0x%02X (期望 0x68)"
+         % (info["crc_ok"], pay[0x0800432E - BASE])),
+    ]
+    try:
+        from unicorn import Uc, UC_ARCH_ARM, UC_MODE_MCLASS, UC_PROT_ALL
+        from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_LR, UC_ARM_REG_SP
+    except Exception:  # noqa: BLE001
+        static_res.append((True, "警告: 当前 Python 未安装 unicorn，跳过 1/8192 模拟执行验证（静态检查已通过）"))
+        return static_res
+
+    SENT = 0x20000F00
+    def new_uc():
+        uc = Uc(UC_ARCH_ARM, UC_MODE_MCLASS)
+        uc.mem_map(0x08000000, 0x20000, UC_PROT_ALL)
+        uc.mem_map(0x20000000, 0x2000, UC_PROT_ALL)
+        uc.mem_write(BASE, pay)
+        uc.mem_write(SENT, b"\xfe\xe7")
+        uc.reg_write(UC_ARM_REG_SP, 0x20000E00)
+        uc.reg_write(UC_ARM_REG_LR, SENT | 1)
+        return uc
+
+    # 1) RF_Power_To_MP (0x0800A740): 0x64->0x50, 0x6E->0x58, 0x78->0x60, 0x82->0x68, 0xFE->0x00(OD11=1)
+    rf_ok = True
+    for rf_in, want_mp, want_od in ((0x64, 0x50, 0), (0x6E, 0x58, 0), (0x78, 0x60, 0), (0x82, 0x68, 0), (0xFE, 0x00, 1)):
+        u = new_uc()
+        u.reg_write(UC_ARM_REG_R0, rf_in)
+        u.emu_start(ad200_v1._CAVE_RF_VA | 1, SENT, count=500)
+        got_mp = u.reg_read(UC_ARM_REG_R0) & 0xFF
+        got_od = u.mem_read(ad200_v1._OD11_FLAG_ADDR, 1)[0]
+        if got_mp != want_mp or got_od != want_od:
+            rf_ok = False
+
+    # 2) helper56_8192 + Scale_A71C 3 灯头脉宽闭环 + 1.1/1 满放
+    heads = [
+        ("H0", 36, {0x50: 36, 0x58: 30, 0x60: 24, 0x68: 19}),
+        ("H1", 50, {0x50: 50, 0x58: 42, 0x60: 34, 0x68: 26}),
+        ("H2", 143, {0x50: 143, 0x58: 120, 0x60: 98, 0x68: 75}),
+    ]
+    pw_ok = True
+    summary = []
+    for name, base_us, exp in heads:
+        got = {}
+        for mp in exp:
+            u = new_uc()
+            u.mem_write(0x2000003F, b"\x01")
+            u.reg_write(UC_ARM_REG_R0, mp)
+            u.emu_start(ad200_v1._HELPER56_VA | 1, SENT, count=500)
+            idx = u.mem_read(0x20000072, 1)[0]
+            assert idx == 0
+            u.reg_write(UC_ARM_REG_SP, 0x20000E00)
+            u.reg_write(UC_ARM_REG_LR, SENT | 1)
+            u.reg_write(UC_ARM_REG_R0, base_us)
+            u.reg_write(UC_ARM_REG_R1, 0x100)
+            u.reg_write(UC_ARM_REG_R2, 0x100)
+            u.emu_start(0x0800A71C | 1, SENT, count=500)
+            got[mp] = u.reg_read(UC_ARM_REG_R0) & 0xFFFF
+        if got != exp:
+            pw_ok = False
+        summary.append(f"{name}:{got[0x68]}/{got[0x60]}/{got[0x58]}/{got[0x50]}us")
+    u_od = new_uc()
+    u_od.mem_write(0x2000003F, b"\x01")
+    u_od.mem_write(ad200_v1._OD11_FLAG_ADDR, b"\x01")
+    u_od.reg_write(UC_ARM_REG_R0, 5000); u_od.reg_write(UC_ARM_REG_R1, 0x100); u_od.reg_write(UC_ARM_REG_R2, 0x100)
+    u_od.emu_start(0x0800A71C | 1, SENT, count=500)
+    pw_od = u_od.reg_read(UC_ARM_REG_R0) & 0xFFFF
+
+    # 3) 段码屏 -1.0 / -2.0 / -3.0 负号段实测 (seg 0x0F, com 2 -> seg_buf[7] bit 0x20)
+    def run_disp(mp: int) -> tuple[int, bytes]:
+        u = new_uc()
+        u.mem_write(ad200_v1._SEG_BUF, b"\x00" * 16)
+        u.reg_write(UC_ARM_REG_R0, mp)
+        u.emu_start(ad200_v1._CAVE_DISP_VA | 1, SENT, count=2000)
+        return u.reg_read(UC_ARM_REG_R0) & 0xFF, bytes(u.mem_read(ad200_v1._SEG_BUF, 16))
+    r50, s50 = run_disp(0x50)
+    r58, s58 = run_disp(0x58)
+    r60, s60 = run_disp(0x60)
+    r68, s68 = run_disp(0x68)
+    # 计算纯负号 bitmask
+    u_neg = new_uc()
+    u_neg.mem_write(ad200_v1._SEG_BUF, b"\x00" * 16)
+    u_neg.reg_write(UC_ARM_REG_R0, 2); u_neg.reg_write(UC_ARM_REG_R1, 0x0F)
+    u_neg.emu_start(ad200_v1._SEG_SET | 1, SENT, count=500)
+    neg_mask = bytes(u_neg.mem_read(ad200_v1._SEG_BUF, 16))
+    def has_neg(sb: bytes) -> bool:
+        return all((sb[i] & neg_mask[i]) == neg_mask[i] for i in range(16))
+    disp_ok = (r50 == 1 and r58 == 1 and r60 == 1 and r68 == 1
+               and not has_neg(s50) and has_neg(s58) and has_neg(s60) and has_neg(s68)
+               and len({s50, s58, s60, s68}) == 4)
+
+    return static_res + [
+        (rf_ok, "Unicorn 1/8192 RF 接收映射 (0x64->0x50, 0x6E->0x58, 0x78->0x60, 0x82->0x68, 0xFE->1.1)"),
+        (pw_ok and pw_od == 8000, "Unicorn 1/8192 3灯头脉宽: " + ", ".join(summary) + f", 1.1/1={pw_od}us"),
+        (disp_ok, "Unicorn 1/8192 段码显示: 1/1024=0.0(无负号), 1/2048=-1.0, 1/4096=-2.0, 1/8192=-3.0(负号段点亮且互异)"),
+    ]

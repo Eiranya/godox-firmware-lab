@@ -40,6 +40,8 @@ _KEYPATCH_DIR = os.path.dirname(_HERE)
 if _KEYPATCH_DIR not in sys.path:
     sys.path.insert(0, _KEYPATCH_DIR)
 
+import common  # noqa: E402
+import ext_8192  # noqa: E402
 from families import cm0_dfuse as fam  # noqa: E402
 
 DEVICE = {
@@ -97,6 +99,7 @@ DEVICE = {
             "description": "绝不改动电容充电高压，仅在 1/1 之上新增独立 1.1 档（绝不跳过 1/1），安全将满放脉宽从 5000/5600us 拉长至 8000/8600us（上限 5500->9000us），支持无线接收 RF 0xFE",
             "filename_tag": {False: "no11"},
         },
+        dict(ext_8192.UNLOCK_8192_OPTION),
     ],
 }
 
@@ -1628,8 +1631,27 @@ SPEC = fam.ModelSpec(
 
 
 def apply(data: bytes, key: int, options: dict | None = None) -> tuple[bytes, list[dict]]:
+    norm = common.normalize_options(DEVICE, options)
+    if norm.get("unlock_8192"):
+        base_opts = {**norm, "unlock_1024": True, "overdrive_11": True,
+                     "ui_redesign": True, "anti_replay": True}
+        patched, log = fam.apply_model(SPEC, data, key, options=base_opts)
+        patched, log8 = ext_8192.apply_ad200_v1_8192(patched)
+        log.extend(log8)
+        return patched, log
     return fam.apply_model(SPEC, data, key, options=options)
 
 
 def verify(patched: bytes, key: int, options: dict | None = None) -> list[tuple[bool, str]]:
+    if options is not None:
+        unlock_8192 = bool(common.normalize_options(DEVICE, options).get("unlock_8192", False))
+    else:
+        import dfuse
+        pay = dfuse.unpack_dfu(patched)["targets"][0]["elements"][0]["data"]
+        unlock_8192 = (pay[0x0800432E - fam.BASE] == 0x68)
+    if unlock_8192:
+        res8 = [(len(patched) == SPEC.dfu_size,
+                 "输出长度 %d 与原厂 %d 一致" % (len(patched), SPEC.dfu_size))]
+        res8.extend(ext_8192.verify_ad200_v1_8192(patched))
+        return res8
     return fam.verify_model(SPEC, patched, key, options=options)
