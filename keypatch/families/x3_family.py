@@ -398,6 +398,18 @@ def make_device_dict(spec: X3Spec) -> dict:
             "description": antireplay.TX_ID_OPTION["description"],
             "filename_tag": {"1": "tx1", "2": "tx2", "3": "tx3"},
         },
+        {
+            "id": "usb_trigger",
+            "label": "Type-C 手机悬浮引闪支持 (USB HID 亚毫秒触发)",
+            "description": (
+                "默认启用：Hook 原厂 OTGFS1 USB HID EP1 OUT（VID=0x0483 PID=0x572B），"
+                "在 0x080F5000 注入 160 B 轻量级分发器，支持 Android 悬浮窗 App 通过 Type-C OTG 线亚毫秒级引闪、调功率与开关造型灯；"
+                "非自定义魔术头包 100% 透传，完全保留官方 G3 固件升级"
+            ),
+            "type": "bool",
+            "default": True,
+            "filename_tag": {False: "nousb"},
+        },
     ]
     return {
         "id": spec.device_id,
@@ -3267,11 +3279,38 @@ def _btn_patched_regions(spec: X3Spec, key: int,
     ]
 
 
+def _load_x3_usb_trigger():
+    if _KEYPATCH_DIR not in sys.path:
+        sys.path.insert(0, _KEYPATCH_DIR)
+    import x3_usb_trigger
+    return x3_usb_trigger
+
+
+def _usb_trigger_patched_regions(spec: X3Spec) -> list[tuple[int, bytes, bytes, str]]:
+    """返回 X3 Type-C USB HID 手机引闪补丁点（hook_out 6B + main_bl 4B + 0x080F5000 注入区）。"""
+    x3_usb_trigger = _load_x3_usb_trigger()
+    usb_spec = x3_usb_trigger.SPECS.get(spec.device_id)
+    if usb_spec is None:
+        return []
+    code, labels = x3_usb_trigger.build_injection(usb_spec)
+    return [
+        (usb_spec.hook_out, x3_usb_trigger.ORIG_HOOK_OUT_BYTES,
+         x3_usb_trigger.encode_bw(usb_spec.hook_out, labels["inj_usb_out"]) + b"\x00\xbf",
+         "USB HID EP1 OUT 拦截 0x%08X: B.W -> inj_usb_out (保留原厂 G3 IAP 透传)" % usb_spec.hook_out),
+        (usb_spec.main_bl, x3_usb_trigger.encode_bl(usb_spec.main_bl, usb_spec.orig_main_fn),
+         x3_usb_trigger.encode_bl(usb_spec.main_bl, labels["inj_usb_poll"]),
+         "主循环 USB 引闪派发 0x%08X: BL -> inj_usb_poll" % usb_spec.main_bl),
+        (x3_usb_trigger.INJ_BASE, b"\xff" * len(code), code,
+         "空闲闪存 0x%08X Type-C USB HID 手机引闪引擎（%d B）" % (x3_usb_trigger.INJ_BASE, len(code))),
+    ]
+
+
 def _patched_regions(spec: X3Spec, key: int,
                      touch_ui: bool = True,
                      led_mgr: bool = True,
                      anti_replay: bool = True,
-                     tx_id: int = 0) -> list[tuple[int, bytes, bytes, str]]:
+                     tx_id: int = 0,
+                     usb_trigger: bool = True) -> list[tuple[int, bytes, bytes, str]]:
     use_ui = bool(touch_ui and spec.has_touch_ui)
     use_led = bool(led_mgr and spec.has_led_mgr)
     use_ar = bool(anti_replay and spec.has_anti_replay)
@@ -3306,6 +3345,8 @@ def _patched_regions(spec: X3Spec, key: int,
         regions.extend(_ext_ui_patched_regions(spec, flag_ram=flag_ram))
     if spec.has_version_brand:
         regions.extend(_version_patched_regions(spec))
+    if usb_trigger:
+        regions.extend(_usb_trigger_patched_regions(spec))
     return regions
 
 
@@ -3321,6 +3362,7 @@ def apply(spec: X3Spec, data: bytes, key: int,
     led_mgr = bool(norm.get("led_mgr", True))
     anti_replay = bool(norm.get("anti_replay", True))
     tx_id = int(norm.get("tx_id", 0)) & 0x03
+    usb_trigger = bool(norm.get("usb_trigger", True))
     if len(data) != spec.image_size:
         raise ValueError("%s 固件长度应为 %d 字节，实际 %d 字节（版本不符）"
                          % (spec.model, spec.image_size, len(data)))
@@ -3340,7 +3382,7 @@ def apply(spec: X3Spec, data: bytes, key: int,
     log: list[dict] = []
     for addr, before, after, desc in _patched_regions(
             spec, key, touch_ui=touch_ui, led_mgr=led_mgr,
-            anti_replay=anti_replay, tx_id=tx_id):
+            anti_replay=anti_replay, tx_id=tx_id, usb_trigger=usb_trigger):
         o = _off(spec, addr)
         got = bytes(buf[o:o + len(before)])
         if got != before:
@@ -3418,14 +3460,25 @@ def _decode_bl(spec: X3Spec, data: bytes, addr: int) -> int | None:
 
 def _unpatch(spec: X3Spec, patched: bytes, key: int,
              touch_ui: bool = True, led_mgr: bool = True,
-             anti_replay: bool = True, tx_id: int = 0) -> bytes:
+             anti_replay: bool = True, tx_id: int = 0,
+             usb_trigger: bool = True) -> bytes:
     buf = bytearray(patched)
     for addr, before, _after, _desc in _patched_regions(
             spec, key, touch_ui=touch_ui, led_mgr=led_mgr,
-            anti_replay=anti_replay, tx_id=tx_id):
+            anti_replay=anti_replay, tx_id=tx_id, usb_trigger=usb_trigger):
         o = _off(spec, addr)
         buf[o:o + len(before)] = before
     return bytes(buf)
+
+
+def detect_usb_trigger_from_image(spec: X3Spec, patched: bytes) -> bool:
+    """从补丁镜像自动识别是否启用 Type-C USB HID 手机引闪补丁。"""
+    x3_usb_trigger = _load_x3_usb_trigger()
+    usb_spec = x3_usb_trigger.SPECS.get(spec.device_id)
+    if usb_spec is None:
+        return False
+    o = _off(spec, usb_spec.hook_out)
+    return bytes(patched[o:o + 6]) != x3_usb_trigger.ORIG_HOOK_OUT_BYTES
 
 
 def detect_ar_from_image(spec: X3Spec, patched: bytes) -> tuple[bool, int]:
@@ -5210,12 +5263,14 @@ def verify(spec: X3Spec, patched: bytes, key: int,
         else:
             led_mgr = bool(spec.has_led_mgr and _decode_bw(spec, patched, spec.page_switch) == spec.led_inj_base)
         anti_replay, tx_id = detect_ar_from_image(spec, patched)
+        usb_trigger = detect_usb_trigger_from_image(spec, patched)
     else:
         norm = common.normalize_options(make_device_dict(spec), options)
         touch_ui = bool(norm.get("touch_ui", True) and spec.has_touch_ui)
         led_mgr = bool(norm.get("led_mgr", True) and spec.has_led_mgr)
         anti_replay = bool(norm.get("anti_replay", True) and spec.has_anti_replay)
         tx_id = int(norm.get("tx_id", 0)) & 0x03
+        usb_trigger = bool(norm.get("usb_trigger", True))
     flag_ram = spec.persisted_key_ram if touch_ui else spec.legacy_key_on_flag_ram
     results: list[tuple[bool, str]] = []
 
@@ -5260,16 +5315,16 @@ def verify(spec: X3Spec, patched: bytes, key: int,
 
     # 3) 还原原厂镜像并校验 sha256 与精确差异集合
     orig = _unpatch(spec, patched, key, touch_ui=touch_ui, led_mgr=led_mgr,
-                    anti_replay=anti_replay, tx_id=tx_id)
+                    anti_replay=anti_replay, tx_id=tx_id, usb_trigger=usb_trigger)
     results.append((common.sha256_hex(orig) == spec.sha256,
                     "还原原厂镜像 sha256 精确匹配（补丁区域外 0 改动）"))
     regions = _patched_regions(spec, key, touch_ui=touch_ui, led_mgr=led_mgr,
-                               anti_replay=anti_replay, tx_id=tx_id)
+                               anti_replay=anti_replay, tx_id=tx_id, usb_trigger=usb_trigger)
     expected = _expected_diff_offsets(spec, regions)
     diffs = {i for i in range(len(patched)) if orig[i] != patched[i]}
     results.append((diffs == expected,
-                    "差异字节 %d 个 = 预期 %d 个（仅预期补丁位点与注入区，touch_ui=%s, led_mgr=%s, anti_replay=%s, tx_id=%d）"
-                    % (len(diffs), len(expected), touch_ui, led_mgr, anti_replay, tx_id)))
+                    "差异字节 %d 个 = 预期 %d 个（仅预期补丁位点与注入区，touch_ui=%s, led_mgr=%s, anti_replay=%s, tx_id=%d, usb_trigger=%s）"
+                    % (len(diffs), len(expected), touch_ui, led_mgr, anti_replay, tx_id, usb_trigger)))
 
     # 4) 原厂其它键长按阈值未被修改
     l1 = bytes(patched[_off(spec, spec.keyscan_long1_cmp):_off(spec, spec.keyscan_long1_cmp) + 2])
