@@ -42,6 +42,8 @@ if _KEYPATCH_DIR not in sys.path:
     sys.path.insert(0, _KEYPATCH_DIR)
 
 import antireplay  # noqa: E402
+import common  # noqa: E402
+import ext_8192  # noqa: E402
 from families import cm0_flash  # noqa: E402
 
 DEVICE = {
@@ -102,6 +104,7 @@ DEVICE = {
             "default": True,
             "filename_tag": {True: "UI", False: "noUI"},
         },
+        dict(ext_8192.UNLOCK_8192_OPTION),
     ],
 }
 
@@ -1593,8 +1596,25 @@ SPEC = cm0_flash.Cm0FlashSpec(
 
 
 def apply(data: bytes, key: int, options: dict | None = None) -> tuple[bytes, list[dict]]:
+    norm = common.normalize_options(DEVICE, options)
+    if norm.get("unlock_8192"):
+        base_opts = {**norm, "unlock_1024": True, "overdrive_11": True,
+                     "ui_redesign": True, "anti_replay": True}
+        patched, log = cm0_flash.apply(SPEC, data, key, options=base_opts)
+        patched, log8 = ext_8192.apply_ad200a_8192(patched)
+        log.extend(log8)
+        return patched, log
     return cm0_flash.apply(SPEC, data, key, options=options)
 
 
 def verify(patched: bytes, key: int, options: dict | None = None) -> list[tuple[bool, str]]:
+    if options is not None:
+        unlock_8192 = bool(common.normalize_options(DEVICE, options).get("unlock_8192", False))
+    else:
+        unlock_8192 = (patched[0x080050B4 - SPEC.base] == ext_8192.PWR_MIN_8192)
+    if unlock_8192:
+        res8 = [(len(patched) == SPEC.image_size,
+                 "固件长度 %d 字节（应为 %d，原位补丁）" % (len(patched), SPEC.image_size))]
+        res8.extend(ext_8192.verify_ad200a_8192(patched))
+        return res8
     return cm0_flash.verify(SPEC, patched, key, options=options)

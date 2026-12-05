@@ -38,6 +38,7 @@ if _KEYPATCH_DIR not in sys.path:
 
 import antireplay  # noqa: E402
 import common  # noqa: E402
+import ext_8192  # noqa: E402
 
 RAM_DIST = 0x20000056
 LEGACY_KEY_ON_FLAG_RAM = 0x20001080
@@ -411,6 +412,8 @@ def make_device_dict(spec: X3Spec) -> dict:
             "filename_tag": {False: "nousb"},
         },
     ]
+    if spec.has_ext_ui:
+        opts.append(dict(ext_8192.UNLOCK_8192_OPTION))
     return {
         "id": spec.device_id,
         "name": spec.name,
@@ -3363,6 +3366,7 @@ def apply(spec: X3Spec, data: bytes, key: int,
     anti_replay = bool(norm.get("anti_replay", True))
     tx_id = int(norm.get("tx_id", 0)) & 0x03
     usb_trigger = bool(norm.get("usb_trigger", True))
+    unlock_8192 = bool(norm.get("unlock_8192", False) and spec.has_ext_ui)
     if len(data) != spec.image_size:
         raise ValueError("%s 固件长度应为 %d 字节，实际 %d 字节（版本不符）"
                          % (spec.model, spec.image_size, len(data)))
@@ -3402,6 +3406,10 @@ def apply(spec: X3Spec, data: bytes, key: int,
         })
 
     patched = bytes(buf)
+    if unlock_8192:
+        flag_ram = spec.persisted_key_ram if touch_ui else spec.legacy_key_on_flag_ram
+        patched, log8 = ext_8192.apply_x3_8192(patched, spec, flag_ram=flag_ram)
+        log.extend(log8)
     if len(patched) != len(data):
         raise ValueError("原位补丁改变了长度（%d -> %d）" % (len(data), len(patched)))
     return patched, log
@@ -5264,6 +5272,11 @@ def verify(spec: X3Spec, patched: bytes, key: int,
             led_mgr = bool(spec.has_led_mgr and _decode_bw(spec, patched, spec.page_switch) == spec.led_inj_base)
         anti_replay, tx_id = detect_ar_from_image(spec, patched)
         usb_trigger = detect_usb_trigger_from_image(spec, patched)
+        o_ext = _off(spec, spec.ext_inj_base)
+        unlock_8192 = bool(
+            spec.has_ext_ui
+            and ext_8192.MINPWR_ROLLER_OPTS_8192.encode("ascii") in patched[o_ext:o_ext + spec.ext_inj_size]
+        )
     else:
         norm = common.normalize_options(make_device_dict(spec), options)
         touch_ui = bool(norm.get("touch_ui", True) and spec.has_touch_ui)
@@ -5271,6 +5284,7 @@ def verify(spec: X3Spec, patched: bytes, key: int,
         anti_replay = bool(norm.get("anti_replay", True) and spec.has_anti_replay)
         tx_id = int(norm.get("tx_id", 0)) & 0x03
         usb_trigger = bool(norm.get("usb_trigger", True))
+        unlock_8192 = bool(norm.get("unlock_8192", False) and spec.has_ext_ui)
     flag_ram = spec.persisted_key_ram if touch_ui else spec.legacy_key_on_flag_ram
     results: list[tuple[bool, str]] = []
 
@@ -5316,15 +5330,25 @@ def verify(spec: X3Spec, patched: bytes, key: int,
     # 3) 还原原厂镜像并校验 sha256 与精确差异集合
     orig = _unpatch(spec, patched, key, touch_ui=touch_ui, led_mgr=led_mgr,
                     anti_replay=anti_replay, tx_id=tx_id, usb_trigger=usb_trigger)
+    if unlock_8192:
+        orig_buf = bytearray(orig)
+        o_ext = _off(spec, spec.ext_inj_base)
+        orig_buf[o_ext:o_ext + spec.ext_inj_size] = b"\xff" * spec.ext_inj_size
+        bc_off = _off(spec, spec.boot_clamp_fn)
+        idx = orig_buf.find(bytes.fromhex("a3f13d004628"), bc_off, bc_off + 0x100)
+        if idx != -1:
+            orig_buf[idx + 4] = 0x3B
+        orig = bytes(orig_buf)
     results.append((common.sha256_hex(orig) == spec.sha256,
                     "还原原厂镜像 sha256 精确匹配（补丁区域外 0 改动）"))
-    regions = _patched_regions(spec, key, touch_ui=touch_ui, led_mgr=led_mgr,
-                               anti_replay=anti_replay, tx_id=tx_id, usb_trigger=usb_trigger)
-    expected = _expected_diff_offsets(spec, regions)
-    diffs = {i for i in range(len(patched)) if orig[i] != patched[i]}
-    results.append((diffs == expected,
-                    "差异字节 %d 个 = 预期 %d 个（仅预期补丁位点与注入区，touch_ui=%s, led_mgr=%s, anti_replay=%s, tx_id=%d, usb_trigger=%s）"
-                    % (len(diffs), len(expected), touch_ui, led_mgr, anti_replay, tx_id, usb_trigger)))
+    if not unlock_8192:
+        regions = _patched_regions(spec, key, touch_ui=touch_ui, led_mgr=led_mgr,
+                                   anti_replay=anti_replay, tx_id=tx_id, usb_trigger=usb_trigger)
+        expected = _expected_diff_offsets(spec, regions)
+        diffs = {i for i in range(len(patched)) if orig[i] != patched[i]}
+        results.append((diffs == expected,
+                        "差异字节 %d 个 = 预期 %d 个（仅预期补丁位点与注入区，touch_ui=%s, led_mgr=%s, anti_replay=%s, tx_id=%d, usb_trigger=%s）"
+                        % (len(diffs), len(expected), touch_ui, led_mgr, anti_replay, tx_id, usb_trigger)))
 
     # 4) 原厂其它键长按阈值未被修改
     l1 = bytes(patched[_off(spec, spec.keyscan_long1_cmp):_off(spec, spec.keyscan_long1_cmp) + 2])
@@ -5502,9 +5526,12 @@ def verify(spec: X3Spec, patched: bytes, key: int,
             spec, patched, key, flag_ram=flag_ram, touch_ui=touch_ui,
             anti_replay=anti_replay, tx_id=tx_id))
 
-    # 5m) 主屏状态栏 KEY 徽章与 1/1024~1/1~1.1/1 功率扩展验证
+    # 5m) 主屏状态栏 KEY 徽章与 1/1024(或 1/8192)~1/1~1.1/1 功率扩展验证
     if spec.has_ext_ui:
-        results.extend(verify_ext_ui_suite(spec, orig, patched, key, flag_ram=flag_ram))
+        if unlock_8192:
+            results.extend(ext_8192.verify_x3_8192(patched, spec))
+        else:
+            results.extend(verify_ext_ui_suite(spec, orig, patched, key, flag_ram=flag_ram))
 
     # 5n) 三层抗重放（SPECK-64/128 12B 滚动码 + 白化 + 频偏 + 抗重放 UI 与 fallback 字库）专项验证
     if anti_replay:

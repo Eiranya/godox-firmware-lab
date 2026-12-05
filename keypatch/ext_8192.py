@@ -1,0 +1,1372 @@
+# -*- coding: utf-8 -*-
+"""实验性 1/4096 & 1/8192 超低功率扩展引擎（含 1/2048），供 X3 / AD100Pro / AD200Pro / AD200Pro VerA 共用。
+
+功率码协议（0.1 EV 步进，全链路 uint8_t 无符号安全）：
+  1.1/1  = 0xFE (254)
+  1/1    = 0x00 (0)
+  1/128  = 0x46 (70)
+  1/256  = 0x50 (80)
+  1/512  = 0x5A (90)
+  1/1024 = 0x64 (100)
+  1/2048 = 0x6E (110)
+  1/4096 = 0x78 (120)
+  1/8192 = 0x82 (130)
+  OFF    = 0xFF (255)
+"""
+from __future__ import annotations
+
+import struct
+
+PWR_MIN_8192 = 0x82
+PWR_RF_OD11 = 0xFE
+MINPWR_ROLLER_OPTS_8192 = (
+    "1/128\n1/256\n1/512\n1/1024\n1/2048\n1/4096\n1/8192\n"
+    "3.0\n2.0\n1.0\n0.0\n-1.0\n-2.0\n-3.0"
+)
+
+UNLOCK_8192_OPTION = {
+    "id": "unlock_8192",
+    "label": "实验：解锁 1/4096 & 1/8192 超低功率（含 1/2048）",
+    "description": (
+        "在 1/1024 基础上进一步下探至 1/2048 (0x6E) / 1/4096 (0x78) / 1/8192 (0x82)，"
+        "X3 滚轮与屏幕完整显示 1/2048~1/8192（小数 -1.0~-3.0），AD100 Pro OLED 清晰显示 4 位数（最低 14us），"
+        "AD200 Pro / VerA 段码屏显示 1/048、1/096、1/192（4 灯头自适应缩放，最低 22/26/75/64us，HSS/热累计防越界）。"
+        "注：极短脉宽接近灯管起弧下限，实拍如遇老灯管偶发漏闪建议止步 1/4096。"
+    ),
+    "type": "bool",
+    "default": False,
+    "filename_tag": {True: "8192", False: ""},
+}
+
+
+# ===========================================================================
+# 1. Godox X3 全 6 卡口 (x3c / x3s / x3n / x3f / x3o / x3l)
+# ===========================================================================
+def build_x3_ext_ui_8192(spec, flag_ram: int | None = None) -> tuple[bytes, dict]:
+    from families import x3_family
+    _emit_addr = x3_family._emit_addr
+    flag_addr = spec.persisted_key_ram if flag_ram is None else flag_ram
+    a = x3_family._Asm(spec.ext_inj_base)
+
+    a.label("hook_topbar_create")
+    a.sub_sp(16)
+    a.mov(4, 11)
+    a.mov(0, 4)
+    a.bl(spec.lv_obj_is_valid)
+    a.cmp_imm(0, 0)
+    a.beq_far("htc_done")
+
+    a.movs(0, 38); a.str_sp(0, 0)
+    a.movs(0, 22); a.str_sp(0, 4)
+    a.mov(0, 4)
+    a.movs(1, 7)
+    a.movs(2, 112)
+    a.movs(3, 0)
+    a.bl(spec.obj_rect_fn)
+    a.mov(5, 0)
+    a.cmp_imm(5, 0)
+    a.beq_far("htc_done")
+
+    a.movs(1, 5); a.movs(2, 0)
+    a.bl(spec.lv_obj_set_radius)
+    a.movs(0, 0xFD); a.movs(1, 0x9F); a.movs(2, 0x0A)
+    a.bl(spec.lv_color_rgb)
+    a.mov(1, 0); a.mov(0, 5); a.movs(2, 0)
+    a.bl(spec.lv_obj_set_bg_color)
+    a.mov(0, 5); a.movs(1, 0xFF); a.movs(2, 0)
+    a.bl(spec.lv_obj_set_bg_opa)
+
+    a.movs(0, 0); a.movs(1, 0); a.movs(2, 0)
+    a.bl(spec.lv_color_rgb)
+    a.str_sp(0, 4)
+    _emit_addr(a, 0, spec.font_16_addr)
+    a.str_sp(0, 0)
+    a.addr_label(0, "s_topbar_key")
+    a.str_sp(0, 8)
+    a.mov(0, 5); a.movs(1, 9); a.movs(2, 0); a.movs(3, 0)
+    a.bl(spec.lbl_create_fn)
+
+    _emit_addr(a, 0, spec.key_badge_ram)
+    a.str(5, 0, 0)
+
+    a.label("htc_done")
+    a.add_sp(16)
+    a.emit(bytes.fromhex("bde8ff5f"))
+    a.b_w(spec.topbar_update)
+
+    a.label("hook_topbar_update")
+    _emit_addr(a, 4, spec.key_badge_ram)
+    a.ldr(0, 4, 0)
+    a.cmp_imm(0, 0)
+    a.beq("htu_pop")
+    a.mov(5, 0)
+    a.bl(spec.lv_obj_is_valid)
+    a.cmp_imm(0, 0)
+    a.bne("htu_valid")
+    a.movs(0, 0)
+    a.str(0, 4, 0)
+    a.b_w("htu_pop")
+    a.label("htu_valid")
+    _emit_addr(a, 0, flag_addr)
+    a.ldrb(1, 0, 0)
+    a.cmp_imm(1, 0)
+    a.beq("htu_hide")
+    a.mov(0, 5); a.movs(1, 1)
+    a.bl(spec.lv_obj_clear_flag)
+    a.b_w("htu_pop")
+    a.label("htu_hide")
+    a.mov(0, 5); a.movs(1, 1)
+    a.bl(spec.lv_obj_add_flag)
+    a.label("htu_pop")
+    a.emit(spec.topbar_update_pop_orig)
+
+    a.label("hlp_pwr_to_idx03")
+    a.uxtb(0, 0)
+    a.movs(1, 10); a.udiv(2, 0, 1)
+    a.muls(1, 2); a.subs_reg(0, 0, 1)
+    a.lsls_imm(1, 2, 1); a.adds_reg(2, 2, 1)
+    a.cmp_imm(0, 0); a.beq("p2i_done")
+    a.cmp_imm(0, 3); a.bhi("p2i_2")
+    a.adds_imm(2, 2, 1); a.b_w("p2i_done")
+    a.label("p2i_2")
+    a.adds_imm(2, 2, 2)
+    a.label("p2i_done")
+    a.mov(0, 2); a.bx_lr()
+
+    a.label("hlp_idx03_to_pwr")
+    a.movs(1, 3); a.udiv(2, 0, 1)
+    a.lsls_imm(1, 2, 1); a.adds_reg(1, 1, 2)
+    a.subs_reg(0, 0, 1)
+    a.movs(1, 10); a.muls(2, 1)
+    a.cmp_imm(0, 0); a.beq("i2p_done")
+    a.cmp_imm(0, 1); a.beq("i2p_3")
+    a.adds_imm(2, 2, 7); a.b_w("i2p_done")
+    a.label("i2p_3")
+    a.adds_imm(2, 2, 3)
+    a.label("i2p_done")
+    a.uxtb(0, 2); a.bx_lr()
+
+    a.label("hook_power_step")
+    a.push(0xF8, lr=True)
+    a.uxtb(2, 0); a.sxtb(1, 1)
+    a.cmp_imm(2, 0xFF); a.bne("ps_not_ff")
+    a.movs(0, 0xFF); a.pop(0xF8, pc=True)
+    a.label("ps_not_ff")
+    _emit_addr(a, 5, spec.step_mode_ram); a.ldrb(4, 5, 0)
+    _emit_addr(a, 5, spec.min_power_ram); a.ldrb(3, 5, 0)
+    a.cmp_imm(4, 0); a.beq("ps_01ev")
+    a.cmp_imm(4, 1); a.beq("ps_03ev")
+    a.movs(0, 0); a.pop(0xF8, pc=True)
+
+    a.label("ps_01ev")
+    a.cmp_imm(2, PWR_RF_OD11); a.bne("ps0_norm")
+    a.movs(0, 0); a.subs_imm(0, 0, 1); a.b_w("ps0_step")
+    a.label("ps0_norm")
+    a.mov(0, 2)
+    a.label("ps0_step")
+    a.subs_reg(0, 0, 1)
+    a.movs(6, 0); a.subs_imm(6, 6, 1)
+    a.cmp_reg(0, 6); a.bge("ps0_hi")
+    a.mov(0, 6)
+    a.label("ps0_hi")
+    a.cmp_reg(0, 3); a.ble("ps0_dec")
+    a.mov(0, 3)
+    a.label("ps0_dec")
+    a.cmp_imm(0, 0); a.bge("ps0_ret")
+    a.movs(0, PWR_RF_OD11); a.pop(0xF8, pc=True)
+    a.label("ps0_ret")
+    a.uxtb(0, 0); a.pop(0xF8, pc=True)
+
+    a.label("ps_03ev")
+    a.mov(5, 1)
+    a.mov(0, 3); a.movs(1, 10); a.udiv(3, 0, 1)
+    a.lsls_imm(1, 3, 1); a.adds_reg(3, 3, 1)
+    a.cmp_imm(2, PWR_RF_OD11); a.bne("ps3_norm")
+    a.movs(0, 0); a.subs_imm(0, 0, 1); a.b_w("ps3_step")
+    a.label("ps3_norm")
+    a.mov(0, 2); a.bl("hlp_pwr_to_idx03")
+    a.label("ps3_step")
+    a.subs_reg(0, 0, 5)
+    a.movs(6, 0); a.subs_imm(6, 6, 1)
+    a.cmp_reg(0, 6); a.bge("ps3_hi")
+    a.mov(0, 6)
+    a.label("ps3_hi")
+    a.cmp_reg(0, 3); a.ble("ps3_dec")
+    a.mov(0, 3)
+    a.label("ps3_dec")
+    a.cmp_imm(0, 0); a.bge("ps3_out")
+    a.movs(0, PWR_RF_OD11); a.pop(0xF8, pc=True)
+    a.label("ps3_out")
+    a.bl("hlp_idx03_to_pwr"); a.pop(0xF8, pc=True)
+
+    a.label("hook_bar_max")
+    _emit_addr(a, 2, spec.step_mode_ram); a.ldrb(2, 2, 0)
+    _emit_addr(a, 1, spec.min_power_ram); a.ldrb(1, 1, 0)
+    a.cmp_imm(2, 1); a.beq("bm_03")
+    a.adds_imm(0, 1, 1); a.bx_lr()
+    a.label("bm_03")
+    a.movs(0, 10); a.udiv(0, 1, 0)
+    a.lsls_imm(2, 0, 1); a.adds_reg(0, 0, 2); a.adds_imm(0, 0, 1); a.bx_lr()
+
+    a.label("hook_bar_pos")
+    a.push(0x10, lr=True)
+    a.uxtb(4, 0)
+    _emit_addr(a, 2, spec.step_mode_ram); a.ldrb(2, 2, 0)
+    _emit_addr(a, 1, spec.min_power_ram); a.ldrb(1, 1, 0)
+    a.cmp_imm(2, 0); a.beq("bp_got_max")
+    a.cmp_imm(2, 1); a.beq("bp_03m")
+    a.movs(0, 0); a.pop(0x10, pc=True)
+    a.label("bp_03m")
+    a.movs(0, 10); a.udiv(3, 1, 0); a.lsls_imm(0, 3, 1); a.adds_reg(3, 3, 0)
+    a.b_w("bp_chk")
+    a.label("bp_got_max")
+    a.mov(3, 1)
+    a.label("bp_chk")
+    a.cmp_imm(4, PWR_RF_OD11); a.bne("bp_norm")
+    a.adds_imm(0, 3, 1); a.pop(0x10, pc=True)
+    a.label("bp_norm")
+    a.cmp_reg(4, 1); a.bls("bp_in")
+    a.movs(0, 0); a.pop(0x10, pc=True)
+    a.label("bp_in")
+    a.cmp_imm(2, 0); a.bne("bp_03v")
+    a.subs_reg(0, 3, 4); a.uxth(0, 0); a.pop(0x10, pc=True)
+    a.label("bp_03v")
+    a.mov(0, 4); a.bl("hlp_pwr_to_idx03")
+    a.cmp_reg(3, 0); a.bhs("bp_03s")
+    a.movs(0, 0); a.pop(0x10, pc=True)
+    a.label("bp_03s")
+    a.subs_reg(0, 3, 0); a.uxth(0, 0); a.pop(0x10, pc=True)
+
+    a.label("hook_slider_val2pwr")
+    a.push(0x10, lr=True)
+    a.uxtb(4, 0)
+    _emit_addr(a, 2, spec.step_mode_ram); a.ldrb(2, 2, 0)
+    _emit_addr(a, 1, spec.min_power_ram); a.ldrb(1, 1, 0)
+    a.cmp_imm(2, 0); a.beq("sv_m0")
+    a.cmp_imm(2, 1); a.beq("sv_m1")
+    a.mov(0, 4); a.pop(0x10, pc=True)
+    a.label("sv_m0")
+    a.mov(3, 1); a.b_w("sv_chk")
+    a.label("sv_m1")
+    a.movs(0, 10); a.udiv(3, 1, 0); a.lsls_imm(0, 3, 1); a.adds_reg(3, 3, 0)
+    a.label("sv_chk")
+    a.cmp_reg(4, 3); a.bls("sv_in")
+    a.movs(0, PWR_RF_OD11); a.pop(0x10, pc=True)
+    a.label("sv_in")
+    a.cmp_imm(2, 0); a.bne("sv_03")
+    a.subs_reg(0, 3, 4); a.uxtb(0, 0); a.pop(0x10, pc=True)
+    a.label("sv_03")
+    a.subs_reg(0, 3, 4); a.bl("hlp_idx03_to_pwr"); a.pop(0x10, pc=True)
+
+    use_dyn_font = bool(spec.lv_obj_set_style_text_font and spec.font_pwr59_addr and spec.font_big45_addr)
+    a.label("hook_format_power")
+    a.uxtb(0, 0)
+    a.cmp_imm(0, PWR_RF_OD11); a.bne("fp_chk_ext"); a.b_w("fp_11")
+    a.label("fp_chk_ext")
+    a.cmp_imm(0, 0x64); a.bhs("fp_chk_hi"); a.b_w("fp_orig")
+    a.label("fp_chk_hi")
+    a.cmp_imm(0, PWR_MIN_8192); a.bls("fp_ext_enter"); a.b_w("fp_orig")
+    a.label("fp_ext_enter")
+
+    a.push(0xF0, lr=True)
+    a.emit(struct.pack("<H", 0xB083))
+    a.mov(7, 0)
+    a.mov(4, 1); a.mov(5, 2); a.mov(6, 3)
+    if use_dyn_font:
+        a.mov(0, 5); _emit_addr(a, 1, spec.font_big45_addr); a.movs(2, 0)
+        a.bl(spec.lv_obj_set_style_text_font)
+    _emit_addr(a, 0, spec.dec_mode_ram); a.ldrb(0, 0, 0)
+    a.cmp_imm(0, 0); a.bne("fp_ext_dec")
+
+    a.mov(0, 4); a.movs(1, 1); a.bl(spec.lv_obj_clear_flag)
+    a.cmp_imm(7, 100); a.bne("fp_frac_gt")
+    a.movs(2, 0); a.movs(3, 0); a.b_w("fp_frac_draw")
+    a.label("fp_frac_gt")
+    a.mov(0, 7); a.subs_imm(0, 0, 101)
+    a.movs(1, 10); a.udiv(2, 0, 1)
+    a.muls(1, 2); a.subs_reg(0, 0, 1)
+    a.adds_imm(2, 2, 1)
+    a.movs(3, 9); a.subs_reg(3, 3, 0)
+    a.label("fp_frac_draw")
+    a.lsls_imm(0, 2, 2); a.adds_reg(0, 0, 2)
+    a.addr_label(1, "s_ext_denoms")
+    a.adds_reg(1, 1, 0)
+    a.mov(0, 5)
+    a.push(0x08, lr=False); a.push(0x08, lr=False)
+    a.bl(spec.lv_label_set_text)
+    a.pop(0x08, pc=False); a.pop(0x08, pc=False)
+    a.cmp_imm(3, 0); a.beq("fp_frac_hide")
+    a.mov(2, 13)
+    a.movs(0, ord("+")); a.strb_imm(0, 2, 0)
+    a.movs(0, ord("0")); a.strb_imm(0, 2, 1)
+    a.movs(0, ord(".")); a.strb_imm(0, 2, 2)
+    a.mov(0, 3); a.adds_imm(0, 0, ord("0")); a.strb_imm(0, 2, 3)
+    a.movs(0, 0); a.strb_imm(0, 2, 4)
+    a.mov(0, 6); a.movs(1, 1); a.bl(spec.lv_obj_clear_flag)
+    a.mov(0, 6); a.mov(1, 13); a.bl(spec.lv_label_set_text)
+    a.b_w("fp_ext_done")
+    a.label("fp_frac_hide")
+    a.mov(0, 6); a.movs(1, 1); a.bl(spec.lv_obj_add_flag)
+    a.b_w("fp_ext_done")
+
+    a.label("fp_ext_dec")
+    a.mov(0, 4); a.movs(1, 1); a.bl(spec.lv_obj_add_flag)
+    a.mov(0, 6); a.movs(1, 1); a.bl(spec.lv_obj_add_flag)
+    a.mov(2, 13)
+    a.mov(0, 7); a.subs_imm(0, 0, 100)
+    a.cmp_imm(0, 0); a.bne("fp_dec_neg")
+    a.movs(0, ord("0")); a.strb_imm(0, 2, 0)
+    a.movs(0, ord(".")); a.strb_imm(0, 2, 1)
+    a.movs(0, ord("0")); a.strb_imm(0, 2, 2)
+    a.movs(0, 0); a.strb_imm(0, 2, 3)
+    a.b_w("fp_dec_set")
+    a.label("fp_dec_neg")
+    a.movs(1, 10); a.udiv(3, 0, 1)
+    a.muls(1, 3); a.subs_reg(0, 0, 1)
+    a.movs(1, ord("-")); a.strb_imm(1, 2, 0)
+    a.adds_imm(3, 3, ord("0")); a.strb_imm(3, 2, 1)
+    a.movs(1, ord(".")); a.strb_imm(1, 2, 2)
+    a.adds_imm(0, 0, ord("0")); a.strb_imm(0, 2, 3)
+    a.movs(1, 0); a.strb_imm(1, 2, 4)
+    a.label("fp_dec_set")
+    a.mov(0, 5); a.mov(1, 13); a.bl(spec.lv_label_set_text)
+
+    a.label("fp_ext_done")
+    a.emit(struct.pack("<H", 0xB003))
+    a.pop(0xF0, pc=True)
+
+    a.label("fp_11")
+    a.push(0x70, lr=True)
+    a.mov(4, 1); a.mov(5, 2); a.mov(6, 3)
+    if use_dyn_font:
+        a.mov(0, 5); _emit_addr(a, 1, spec.font_big45_addr); a.movs(2, 0)
+        a.bl(spec.lv_obj_set_style_text_font)
+    a.mov(0, 4); a.movs(1, 1); a.bl(spec.lv_obj_add_flag)
+    a.mov(0, 6); a.movs(1, 1); a.bl(spec.lv_obj_add_flag)
+    _emit_addr(a, 0, spec.dec_mode_ram); a.ldrb(0, 0, 0)
+    a.cmp_imm(0, 0); a.bne("fp_11_dec")
+    a.addr_label(1, "s_11_frac"); a.b_w("fp_11_txt")
+    a.label("fp_11_dec")
+    a.addr_label(1, "s_11_dec")
+    a.label("fp_11_txt")
+    a.mov(0, 5); a.bl(spec.lv_label_set_text)
+    a.pop(0x70, pc=True)
+
+    a.label("fp_orig")
+    a.emit(struct.pack("<HH", 0xE92D, 0x401F))
+    if use_dyn_font:
+        a.ldr_sp(0, 8)
+        a.cmp_imm(0, 0); a.beq("fp_orig_slash")
+        _emit_addr(a, 1, spec.font_pwr59_addr); a.movs(2, 0)
+        a.bl(spec.lv_obj_set_style_text_font)
+    a.label("fp_orig_slash")
+    a.ldr_sp(0, 4)
+    a.cmp_imm(0, 0); a.beq("fp_orig_go")
+    _emit_addr(a, 4, spec.dec_mode_ram); a.ldrb(4, 4, 0)
+    a.cmp_imm(4, 0); a.bne("fp_orig_go")
+    a.movs(1, 1); a.bl(spec.lv_obj_clear_flag)
+    a.label("fp_orig_go")
+    a.emit(struct.pack("<HH", 0xE8BD, 0x401F))
+    a.emit(spec.format_power_orig)
+    a.b_w(spec.format_power + 4)
+
+    a.label("hook_multi_fmt")
+    a.uxtb(0, 0)
+    a.cmp_imm(0, 0x64); a.blo("mf_orig")
+    a.cmp_imm(0, PWR_MIN_8192); a.bhi("mf_orig")
+    _emit_addr(a, 2, spec.dec_mode_ram); a.ldrb(2, 2, 0)
+    a.cmp_imm(2, 0); a.bne("mf_dec")
+    a.subs_imm(0, 0, 100)
+    a.movs(2, 10); a.udiv(0, 0, 2)
+    a.lsls_imm(2, 0, 2); a.adds_reg(0, 0, 2)
+    a.addr_label(2, "s_ext_denoms")
+    a.adds_reg(2, 2, 0)
+    for k in range(5):
+        a.ldrb(0, 2, k); a.strb_imm(0, 1, k)
+    a.bx_lr()
+    a.label("mf_dec")
+    a.subs_imm(0, 0, 100)
+    a.cmp_imm(0, 0); a.bne("mf_dec_neg")
+    a.movs(0, ord("0")); a.strb_imm(0, 1, 0)
+    a.movs(0, ord(".")); a.strb_imm(0, 1, 1)
+    a.movs(0, ord("0")); a.strb_imm(0, 1, 2)
+    a.movs(0, 0); a.strb_imm(0, 1, 3)
+    a.bx_lr()
+    a.label("mf_dec_neg")
+    a.movs(2, 10); a.udiv(3, 0, 2)
+    a.muls(2, 3); a.subs_reg(0, 0, 2)
+    a.movs(2, ord("-")); a.strb_imm(2, 1, 0)
+    a.adds_imm(3, 3, ord("0")); a.strb_imm(3, 1, 1)
+    a.movs(2, ord(".")); a.strb_imm(2, 1, 2)
+    a.adds_imm(0, 0, ord("0")); a.strb_imm(0, 1, 3)
+    a.movs(2, 0); a.strb_imm(2, 1, 4)
+    a.bx_lr()
+    a.label("mf_orig")
+    a.emit(spec.multi_fmt_orig)
+    a.b_w(spec.multi_fmt + 4)
+
+    if use_dyn_font and spec.multi_lbl_set1 and spec.multi_lbl_set2:
+        a.label("hook_multi_lbl_set")
+        a.push(0x70, lr=True)
+        a.mov(4, 0); a.mov(5, 1)
+        a.ldrb(0, 5, 0); a.cmp_imm(0, 0); a.beq("mls_big")
+        a.ldrb(0, 5, 1); a.cmp_imm(0, 0); a.beq("mls_big")
+        a.ldrb(0, 5, 2); a.cmp_imm(0, 0); a.beq("mls_big")
+        a.ldrb(0, 5, 3); a.cmp_imm(0, 0); a.beq("mls_big")
+        _emit_addr(a, 1, spec.font_big45_addr); a.b_w("mls_set")
+        a.label("mls_big")
+        _emit_addr(a, 1, spec.font_pwr59_addr)
+        a.label("mls_set")
+        a.mov(0, 4); a.movs(2, 0); a.bl(spec.lv_obj_set_style_text_font)
+        a.mov(0, 4); a.mov(1, 5); a.bl(spec.lv_label_set_text)
+        a.pop(0x70, pc=True)
+
+    a.label("hook_minpwr_opts")
+    if use_dyn_font:
+        a.push(0x08, lr=True)
+        a.mov(0, 4); _emit_addr(a, 1, spec.font_big45_addr); a.movs(2, 0)
+        a.bl(spec.lv_obj_set_style_text_font)
+        a.mov(0, 4); a.addr_label(1, "s_minpwr_opts"); a.movs(2, 0)
+        a.pop(0x08, pc=True)
+    else:
+        a.mov(0, 4); a.addr_label(1, "s_minpwr_opts"); a.bx_lr()
+
+    a.label("hook_minpwr_initsel")
+    _emit_addr(a, 2, spec.min_power_ram); a.ldrb(1, 2, 0)
+    a.cmp_imm(1, 0x46); a.bhs("mis_ge70")
+    a.movs(1, 0); a.b_w("mis_dec")
+    a.label("mis_ge70")
+    a.subs_imm(1, 1, 0x46)
+    a.movs(2, 10); a.udiv(1, 1, 2)
+    a.cmp_imm(1, 7); a.blo("mis_dec")
+    a.movs(1, 6)
+    a.label("mis_dec")
+    _emit_addr(a, 2, spec.dec_mode_ram); a.ldrb(2, 2, 0)
+    a.cmp_imm(2, 0); a.beq("mis_go")
+    a.adds_imm(1, 1, 7)
+    a.label("mis_go")
+    a.uxtb(1, 1); a.movs(2, 0)
+    a.b_w(spec.lv_roller_set_selected)
+
+    a.label("hook_min_power_cb")
+    a.push(0x10, lr=True)
+    a.ldrb(1, 0, 8)
+    a.cmp_imm(1, 0x1C); a.bne_far("mcb_ret")
+    _emit_addr(a, 1, spec.ui_busy_ram); a.ldrb(1, 1, 0xB)
+    a.cmp_imm(1, 0); a.bne_far("mcb_ret")
+    a.ldr(0, 0, 4); a.bl(spec.lv_roller_get_selected); a.uxtb(0, 0)
+    a.cmp_imm(0, 14); a.bhs("mcb_ret")
+    _emit_addr(a, 1, spec.dec_mode_ram)
+    a.cmp_imm(0, 7); a.bhs("mcb_dec")
+    a.movs(2, 0); a.strb_imm(2, 1, 0); a.b_w("mcb_calc")
+    a.label("mcb_dec")
+    a.movs(2, 1); a.strb_imm(2, 1, 0)
+    a.subs_imm(0, 0, 7)
+    a.label("mcb_calc")
+    a.movs(2, 10); a.muls(0, 2); a.adds_imm(0, 0, 0x46); a.mov(1, 0)
+    _emit_addr(a, 0, spec.min_power_ram); a.strb_imm(1, 0, 0)
+    a.movs(0, 0)
+    _emit_addr(a, 4, spec.grp_ram)
+    a.label("mcb_loop")
+    a.lsls_imm(2, 0, 1); a.adds_reg(2, 2, 0); a.lsls_imm(2, 2, 1)
+    a.adds_reg(3, 4, 2)
+    a.ldrb(2, 3, 1)
+    a.cmp_imm(2, PWR_RF_OD11); a.bhs("mcb_next")
+    a.cmp_reg(2, 1); a.bls("mcb_next")
+    a.strb_imm(1, 3, 1)
+    a.label("mcb_next")
+    a.adds_imm(0, 0, 1); a.uxtb(0, 0); a.cmp_imm(0, 0x10); a.blo("mcb_loop")
+    _emit_addr(a, 2, spec.multi_power_ram)
+    a.ldrb(0, 2, 0)
+    a.cmp_reg(0, 1); a.bls("mcb_ret")
+    a.strb_imm(1, 2, 0)
+    a.label("mcb_ret")
+    a.pop(0x10, pc=True)
+
+    a.label("hlp_snap_03")
+    a.movs(1, 0)
+    a.label("sn_loop")
+    a.lsls_imm(0, 1, 1); a.adds_reg(0, 0, 1); a.lsls_imm(0, 0, 1)
+    a.adds_reg(2, 6, 0)
+    a.ldrb(0, 2, 1)
+    a.cmp_imm(0, PWR_RF_OD11); a.bhs("sn_next")
+    a.movs(3, 10); a.udiv(0, 0, 3); a.muls(0, 3)
+    a.ldrb(3, 2, 1); a.subs_reg(3, 3, 0)
+    a.cmp_imm(3, 3); a.blo("sn_st")
+    a.cmp_imm(3, 7); a.blo("sn_3")
+    a.adds_imm(0, 0, 7); a.b_w("sn_st")
+    a.label("sn_3")
+    a.adds_imm(0, 0, 3)
+    a.label("sn_st")
+    a.strb_imm(0, 2, 1)
+    a.label("sn_next")
+    a.adds_imm(1, 1, 1); a.uxtb(1, 1); a.cmp_imm(1, 0x10); a.blo("sn_loop")
+    a.bx_lr()
+
+    a.label("hook_step_cb")
+    a.push(0x70, lr=True)
+    a.ldrb(1, 0, 8)
+    a.cmp_imm(1, 0x1C); a.bne("scb_ret")
+    _emit_addr(a, 1, spec.ui_busy_ram); a.ldrb(1, 1, 0xB)
+    a.cmp_imm(1, 0); a.bne("scb_ret")
+    a.ldr(0, 0, 4); a.bl(spec.lv_roller_get_selected); a.uxtb(0, 0)
+    a.cmp_imm(0, 2); a.bhs("scb_ret")
+    a.cmp_imm(0, 0); a.bne("scb_01")
+    a.movs(0, 1); a.b_w("scb_wr")
+    a.label("scb_01")
+    a.movs(0, 0)
+    a.label("scb_wr")
+    _emit_addr(a, 1, spec.step_mode_ram); a.strb_imm(0, 1, 0)
+    a.cmp_imm(0, 1); a.bne("scb_ret")
+    _emit_addr(a, 6, spec.grp_ram); a.bl("hlp_snap_03")
+    a.label("scb_ret")
+    a.pop(0x70, pc=True)
+
+    a.label("hook_boot_clamp_pwr")
+    a.push(0x03, lr=True)
+    a.ldrb(1, 0, 0xF)
+    a.cmp_imm(1, PWR_RF_OD11); a.bhs("bcp_ok")
+    a.cmp_reg(1, 3); a.bls("bcp_ok")
+    a.movs(1, 0x50)
+    a.label("bcp_ok")
+    a.mov(12, 1)
+    a.pop(0x03, pc=True)
+
+    a.label("hook_boot_clamp_step")
+    a.push(0x00, lr=True)
+    a.bl("hlp_snap_03")
+    a.emit(struct.pack("<HH", 0xF85D, 0xEB04))
+    a.b_w(spec.boot_clamp_step + 0x6A)
+
+    a.label("hook_all_dec_chk")
+    a.push(0x01, lr=True)
+    a.ldrb(1, 1, 1)
+    a.ldrb_hi_imm(2, 11, 4)
+    a.cmp_imm(1, PWR_RF_OD11); a.beq("adc_can")
+    a.cmp_reg(1, 2); a.blo("adc_can")
+    a.movs(1, 1); a.pop(0x01, pc=True)
+    a.label("adc_can")
+    a.movs(1, 0); a.pop(0x01, pc=True)
+
+    a.label("hook_all_inc_chk")
+    a.ldrb(1, 1, 1)
+    a.cmp_imm(1, PWR_RF_OD11)
+    a.bne_far(spec.all_inc_chk + 0x48)
+    a.b_w(spec.all_inc_chk + 4)
+
+    a.label("hook_step_and_chk_fe")
+    a.push(0x10, lr=True)
+    a.mov(4, 2)
+    a.bl(spec.power_step)
+    a.strb_imm(0, 4, 1)
+    a.cmp_imm(0, PWR_RF_OD11); a.bne("scfe_ok")
+    a.movs(0, 0); a.pop(0x10, pc=True)
+    a.label("scfe_ok")
+    a.movs(0, 1); a.pop(0x10, pc=True)
+
+    a.cstr("s_topbar_key", "KEY")
+    a.label("s_ext_denoms")
+    for s in (b"1024\x00", b"2048\x00", b"4096\x00", b"8192\x00"):
+        a.emit(s)
+    a.cstr("s_11_frac", "1.1/1")
+    a.cstr("s_11_dec", "10.1")
+    a.cstr("s_minpwr_opts", MINPWR_ROLLER_OPTS_8192)
+
+    code = a.build()
+    assert len(code) <= spec.ext_inj_size, (len(code), spec.ext_inj_size)
+    return code, dict(a.labels)
+
+
+def apply_x3_8192(base_patched: bytes, spec, flag_ram: int | None = None) -> tuple[bytes, list[dict]]:
+    from families import x3_family
+    buf = bytearray(base_patched)
+    code, lo = build_x3_ext_ui_8192(spec, flag_ram=flag_ram)
+    off = spec.ext_inj_base - spec.base
+    buf[off:off + spec.ext_inj_size] = code + b"\xFF" * (spec.ext_inj_size - len(code))
+
+    def _put(addr: int, data: bytes):
+        o = addr - spec.base
+        buf[o:o + len(data)] = data
+
+    def mk_bw(at: int, to: int) -> bytes:
+        asm = x3_family._Asm(at); asm.b_w(to); return asm.build()
+
+    def mk_bl(at: int, to: int) -> bytes:
+        asm = x3_family._Asm(at); asm.bl(to); return asm.build()
+
+    def mk_bcp(at: int, to: int) -> bytes:
+        asm = x3_family._Asm(at); asm.bl(to); asm.emit(b"\x00\xbf" * 4); return asm.build()
+
+    def mk_dec_chk(at: int, to: int) -> bytes:
+        asm = x3_family._Asm(at); asm.bl(to); asm.cmp_imm(1, 0); asm.emit(b"\x00\xbf\x23\xd0"); return asm.build()
+
+    def mk_top_step(at: int, to: int) -> bytes:
+        asm = x3_family._Asm(at); asm.sxtb(1, 1); asm.mov(2, 8); asm.bl(to); asm.emit(b"\x00\xbf"); return asm.build()
+
+    _put(spec.topbar_hook_bw - 4, mk_bw(spec.topbar_hook_bw - 4, lo["hook_topbar_create"]))
+    _put(spec.topbar_update_pop, mk_bw(spec.topbar_update_pop, lo["hook_topbar_update"]))
+    _put(spec.format_power, mk_bw(spec.format_power, lo["hook_format_power"]))
+    _put(spec.power_step, mk_bw(spec.power_step, lo["hook_power_step"]))
+    _put(spec.bar_max, mk_bw(spec.bar_max, lo["hook_bar_max"]))
+    _put(spec.bar_pos, mk_bw(spec.bar_pos, lo["hook_bar_pos"]))
+    _put(spec.slider_val2pwr, mk_bw(spec.slider_val2pwr, lo["hook_slider_val2pwr"]))
+    _put(spec.multi_fmt, mk_bw(spec.multi_fmt, lo["hook_multi_fmt"]))
+    if "hook_multi_lbl_set" in lo:
+        _put(spec.multi_lbl_set1, mk_bl(spec.multi_lbl_set1, lo["hook_multi_lbl_set"]))
+        _put(spec.multi_lbl_set2, mk_bl(spec.multi_lbl_set2, lo["hook_multi_lbl_set"]))
+    _put(spec.minpwr_opts_hook, mk_bl(spec.minpwr_opts_hook, lo["hook_minpwr_opts"]))
+    _put(spec.minpwr_sel_bl, mk_bl(spec.minpwr_sel_bl, lo["hook_minpwr_initsel"]))
+    _put(spec.min_power_cb, mk_bw(spec.min_power_cb, lo["hook_min_power_cb"]))
+    _put(spec.step_cb, mk_bw(spec.step_cb, lo["hook_step_cb"]))
+    _put(spec.boot_clamp_pwr, mk_bcp(spec.boot_clamp_pwr, lo["hook_boot_clamp_pwr"]))
+    _put(spec.boot_clamp_step, mk_bw(spec.boot_clamp_step, lo["hook_boot_clamp_step"]))
+    _put(spec.all_dec_chk, mk_dec_chk(spec.all_dec_chk, lo["hook_all_dec_chk"]))
+    _put(spec.all_inc_chk, mk_bw(spec.all_inc_chk, lo["hook_all_inc_chk"]))
+    _put(spec.all_step_top1, mk_top_step(spec.all_step_top1, lo["hook_step_and_chk_fe"]))
+    _put(spec.all_step_top2, mk_top_step(spec.all_step_top2, lo["hook_step_and_chk_fe"]))
+
+    bc_off = spec.boot_clamp_fn - spec.base
+    idx = buf.find(bytes.fromhex("a3f13d003b28"), bc_off, bc_off + 0x100)
+    assert idx != -1, f"{spec.device_id}: boot_clamp_fn MinPower cmp #0x3b not found"
+    buf[idx + 4] = 0x46
+    log = [{
+        "addr": spec.ext_inj_base,
+        "offset": off,
+        "before": "1/1024 ext_ui",
+        "after": "1/8192 ext_ui (%d B)" % len(code),
+        "desc": "实验：解锁 X3 1/2048 & 1/4096 & 1/8192 (0x82) 全步进/滑块/滚轮/重启持久化",
+    }]
+    return bytes(buf), log
+
+
+def verify_x3_8192(patched: bytes, spec) -> list[tuple[bool, str]]:
+    from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_HOOK_CODE
+    from unicorn.arm_const import (
+        UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3,
+        UC_ARM_REG_SP, UC_ARM_REG_LR, UC_ARM_REG_PC,
+    )
+    uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
+    uc.mem_map(0x08000000, 0x100000)
+    uc.mem_write(spec.base, patched)
+    uc.mem_map(0x20000000, 0x80000)
+    SENT = 0x2007F000
+    uc.mem_write(SENT, b"\xfe\xe7")
+    st = {"texts": {}, "fonts": {}, "hidden": set(), "cb_sel": 0}
+
+    def hook(u, addr, sz, _):
+        if addr == spec.lv_label_set_text:
+            st["texts"][u.reg_read(UC_ARM_REG_R0)] = bytes(u.mem_read(u.reg_read(UC_ARM_REG_R1), 32)).split(b"\x00", 1)[0].decode("utf-8", "replace")
+            u.reg_write(UC_ARM_REG_PC, u.reg_read(UC_ARM_REG_LR) | 1)
+        elif addr == spec.lv_obj_set_style_text_font:
+            st["fonts"][u.reg_read(UC_ARM_REG_R0)] = u.reg_read(UC_ARM_REG_R1)
+            u.reg_write(UC_ARM_REG_PC, u.reg_read(UC_ARM_REG_LR) | 1)
+        elif addr == spec.lv_obj_add_flag:
+            st["hidden"].add(u.reg_read(UC_ARM_REG_R0))
+            u.reg_write(UC_ARM_REG_PC, u.reg_read(UC_ARM_REG_LR) | 1)
+        elif addr == spec.lv_obj_clear_flag:
+            st["hidden"].discard(u.reg_read(UC_ARM_REG_R0))
+            u.reg_write(UC_ARM_REG_PC, u.reg_read(UC_ARM_REG_LR) | 1)
+        elif addr == spec.lv_roller_set_selected:
+            u.reg_write(UC_ARM_REG_PC, u.reg_read(UC_ARM_REG_LR) | 1)
+        elif addr == spec.lv_roller_get_selected:
+            u.reg_write(UC_ARM_REG_R0, st["cb_sel"])
+            u.reg_write(UC_ARM_REG_PC, u.reg_read(UC_ARM_REG_LR) | 1)
+
+    uc.hook_add(UC_HOOK_CODE, hook)
+
+    def call(fn, r0=0, r1=0, r2=0, r3=0):
+        uc.reg_write(UC_ARM_REG_SP, 0x2007E000)
+        uc.reg_write(UC_ARM_REG_LR, SENT | 1)
+        uc.reg_write(UC_ARM_REG_R0, r0 & 0xFFFFFFFF)
+        uc.reg_write(UC_ARM_REG_R1, r1 & 0xFFFFFFFF)
+        uc.reg_write(UC_ARM_REG_R2, r2 & 0xFFFFFFFF)
+        uc.reg_write(UC_ARM_REG_R3, r3 & 0xFFFFFFFF)
+        uc.emu_start(fn | 1, SENT, count=10000)
+        return uc.reg_read(UC_ARM_REG_R0)
+
+    res = []
+    uc.mem_write(spec.min_power_ram, bytes([PWR_MIN_8192]))
+    uc.mem_write(spec.step_mode_ram, b"\x00")
+    cur = PWR_MIN_8192
+    for _ in range(131):
+        cur = call(spec.power_step, cur, 1)
+    ok_up = (cur == PWR_RF_OD11)
+    for _ in range(131):
+        cur = call(spec.power_step, cur, 0xFF)
+    ok_dn = (cur == PWR_MIN_8192)
+    res.append((ok_up and ok_dn, "Unicorn 1/8192: 0.1EV 双向 1/8192(0x82)<->1.1/1(0xFE)"))
+
+    uc.mem_write(spec.step_mode_ram, b"\x01")
+    res.append((call(spec.bar_max) == 40 and call(spec.slider_val2pwr, 0) == PWR_MIN_8192,
+                "Unicorn 1/8192: 0.3EV 滑块往返 max=40"))
+
+    lbl_s, lbl_m, lbl_f = 0x20068000, 0x20068040, 0x20068080
+    uc.mem_write(spec.dec_mode_ram, b"\x00")
+    ok_fmt = True
+    for pwr, wm, wf in [(0x64, "1024", None), (0x6D, "2048", "+0.1"), (0x6E, "2048", None),
+                        (0x75, "4096", "+0.3"), (0x78, "4096", None), (0x7B, "8192", "+0.7"), (0x82, "8192", None)]:
+        st["texts"].clear(); st["hidden"].clear(); st["fonts"].clear()
+        call(spec.format_power, pwr, lbl_s, lbl_m, lbl_f)
+        gf = None if lbl_f in st["hidden"] else st["texts"].get(lbl_f)
+        if st["texts"].get(lbl_m) != wm or gf != wf or st["fonts"].get(lbl_m) != spec.font_big45_addr:
+            ok_fmt = False
+    uc.mem_write(spec.dec_mode_ram, b"\x01")
+    for pwr, wd in [(0x64, "0.0"), (0x6E, "-1.0"), (0x78, "-2.0"), (0x82, "-3.0")]:
+        st["texts"].clear(); st["hidden"].clear()
+        call(spec.format_power, pwr, lbl_s, lbl_m, lbl_f)
+        if st["texts"].get(lbl_m) != wd:
+            ok_fmt = False
+    res.append((ok_fmt, "Unicorn 1/8192: format_power 1024/2048/4096/8192 (+0.x & 小数)"))
+    return res
+
+
+# ===========================================================================
+# 2. Godox AD100 Pro
+# ===========================================================================
+def _build_ad100_cave2_8192(ad100, ar_pick_pill_addr: int, ar_pick_fbs_addr: int) -> tuple[bytes, dict[str, int]]:
+    c2 = ad100._Asm(ad100.CAVE2_BASE)
+
+    c2.label("m_disp_dec")
+    c2.cmp_imm(0, 13)
+    c2.branch("bne", "md_chk4")
+    c2.ldr_lbl(3, "lit_set")
+    c2.ldrb_i(3, 3, 11)
+    c2.cmp_imm(3, 0)
+    c2.branch("bne", "md_od11")
+    c2.label("md_chk4")
+    c2.cmp_imm(0, 3)
+    c2.branch("bls", "md_4dig")
+    c2.subs_i3(0, 0, 4)
+    c2.lsls_i(2, 0, 1)
+    c2.adds_r(2, 2, 0)
+    c2.adr_lbl(3, "tbl_denom")
+    c2.adds_r(3, 3, 2)
+    c2.ldrb_i(7, 3, 0)
+    c2.ldrb_i(6, 3, 1)
+    c2.ldrb_i(5, 3, 2)
+    c2.bx_lr()
+
+    c2.label("md_od11")
+    c2.movs(0, 4)
+    c2.label("md_4dig")
+    c2.push([4, 5, 6, 7], lr=False)
+    c2.emit(ad100._h(0x9104))
+    c2.emit(ad100._h(0x9D05))
+    c2.movs(6, 0)
+    c2.cmp_imm(0, 4)
+    c2.branch("beq", "md_do_od")
+    c2.lsls_i(0, 0, 1)
+    c2.ldr_lbl(4, "lit_4dig")
+    c2.adds_i3(0, 0, 4)
+    c2.emit(ad100._h(0x5A23))
+    c2.push([3], lr=False)
+    c2.movs(7, 4); c2.bl(ad100.CAVE_MD2_BASE)
+    c2.pop([4], pc=False)
+    c2.lsls_i(4, 4, 16)
+    c2.movs(7, 44)
+    c2.label("d4_lp")
+    c2.lsrs_i(2, 4, 28)
+    c2.lsls_i(4, 4, 4)
+    c2.mov(0, 5); c2.mov(1, 7); c2.bl(0x08004D74)
+    c2.adds_i8(7, 10); c2.cmp_imm(7, 84); c2.branch("blo", "d4_lp")
+    c2.label("md_ret")
+    c2.pop([4, 5, 6, 7], pc=False)
+    c2.ldr_lbl(3, "lit_rem_ret")
+    c2.emit(ad100._h(0x4718))
+
+    c2.label("md_do_od")
+    c2.ldr_lbl(4, "lit_od11")
+    c2.movs(7, 8); c2.bl(ad100.CAVE_MD2_BASE)
+    c2.mov(0, 5); c2.movs(1, 55); c2.movs(2, 1); c2.bl(0x08004D74)
+    c2.branch("b", "md_ret")
+
+    c2.label("blit2")
+    c2.push([4, 5], lr=True)
+    c2.adds_r(5, 1, 2)
+    c2.label("b2_lp")
+    c2.subs_i3(3, 3, 1)
+    c2.branch("bmi", "b2_ret")
+    c2.ldrb_r(4, 1, 3); c2.strb_r(4, 0, 3)
+    c2.ldrb_r(4, 5, 3); c2.adds_i8(0, 0x80); c2.strb_r(4, 0, 3); c2.subs_i8(0, 0x80)
+    c2.branch("b", "b2_lp")
+    c2.label("b2_ret")
+    c2.pop([4, 5], pc=True)
+
+    c2.label("main_ui")
+    c2.push([4, 5, 6, 7], lr=True)
+    c2.ldr_lbl(4, "lit_fb_p2"); c2.subs_i8(4, 0x80)
+    c2.movs(0, 0); c2.movs(2, 0x80); c2.movs(3, 1)
+    c2.movs(7, 5); c2.lsls_i(7, 7, 7); c2.adds_r(5, 4, 7)
+    c2.label("div_lp")
+    c2.ldrb_r(6, 4, 0); c2.orrs(6, 3); c2.strb_r(6, 4, 0)
+    c2.ldrb_r(6, 5, 0); c2.orrs(6, 2); c2.strb_r(6, 5, 0)
+    c2.adds_i3(0, 0, 1); c2.cmp_imm(0, 0x80); c2.branch("blo", "div_lp")
+    c2.adds_i8(4, 0x80)
+    c2.ldr_lbl(5, "lit_set"); c2.ldrb_i(0, 5, 6)
+    c2.adr_lbl(1, "bmp_pill"); c2.bl(ar_pick_pill_addr)
+    c2.cmp_imm(0, 0); c2.branch("beq", "m_done")
+    c2.adds_i8(4, 99); c2.movs(3, len(ad100.BMP_PILL_KEY))
+    c2.label("pl_lp")
+    c2.subs_i3(3, 3, 1); c2.branch("bmi", "m_done")
+    c2.ldrb_r(0, 1, 3); c2.strb_r(0, 4, 3); c2.branch("b", "pl_lp")
+    c2.label("m_done")
+    c2.pop([4, 5, 6, 7], pc=True)
+
+    c2.label("cfn_exit")
+    c2.ldr_lbl(0, "lit_ui"); c2.ldrb_i(0, 0, 0); c2.cmp_imm(0, 6); c2.branch("bne", "ce_ret")
+    c2.ldr_lbl(4, "lit_fb_p2"); c2.movs(5, 1); c2.lsls_i(5, 5, 8); c2.adds_r(5, 4, 5)
+    c2.movs(0, 0x80); c2.strb_i(0, 5, 0); c2.movs(1, 48); c2.strb_r(0, 5, 1)
+    c2.adds_i8(5, 0x80); c2.mov(2, 5); c2.movs(0, 0); c2.strb_i(0, 5, 0); c2.strb_r(0, 5, 1)
+    c2.adds_i8(5, 0x80)
+    c2.label("clr_p6")
+    c2.strb_r(0, 5, 1); c2.subs_i3(1, 1, 1); c2.branch("bpl", "clr_p6")
+    c2.adds_i8(5, 0x80); c2.movs(0, 1); c2.strb_i(0, 5, 0); c2.movs(1, 48); c2.strb_r(0, 5, 1)
+    c2.ldr_lbl(5, "lit_set"); c2.ldrb_i(6, 5, 6)
+    c2.mov(0, 2); c2.adds_i8(0, 43); c2.adr_lbl(1, "bmp_fbs"); c2.bl(ar_pick_fbs_addr); c2.bl("blit2")
+    c2.adr_lbl(1, "bmp_lock"); c2.movs(2, 16); c2.cmp_imm(6, 0); c2.branch("bne", "lk_go")
+    c2.adds_i8(1, 8); c2.movs(2, 8)
+    c2.label("lk_go")
+    c2.mov(0, 4); c2.adds_i8(0, 60); c2.movs(3, 8); c2.bl("blit2")
+    c2.label("ce_ret")
+    c2.emit(b"\x07\xb0\xf0\xbd")
+
+    c2.align4_zero()
+    c2.label("lit_fb_p2"); c2.word(0x200004CC + 256)
+    c2.label("lit_set"); c2.word(0x20000480)
+    c2.label("bmp_pill"); c2.raw(ad100.BMP_PILL_KEY)
+    c2.label("bmp_lock"); c2.raw(ad100.BMP_LOCK_ON_P0 + ad100.BMP_LOCK_OFF_P0 + ad100.BMP_LOCK_SHR_P1)
+    c2.label("bmp_fbs"); c2.raw(ad100.BMP_FBS_P5 + ad100.BMP_FBS_P6)
+    c2.label("lit_ui"); c2.word(0x2000017B)
+    c2.label("lit_rem_ret"); c2.word(0x08005669)
+    c2.label("lit_4dig"); c2.word(0x0800CA2C)
+    c2.label("lit_od11"); c2.word(0x080061A6)
+    c2.label("tbl_denom")
+    c2.raw(bytes([
+        5, 1, 2,  2, 5, 6,  1, 2, 8,  6, 4, 0,  3, 2, 0,
+        1, 6, 0,  8, 0, 0,  4, 0, 0,  2, 0, 0,  1, 0, 0,
+    ]))
+    blob2 = c2.finish()
+    assert len(blob2) <= ad100.CAVE2_SIZE, (len(blob2), ad100.CAVE2_SIZE)
+    return blob2, dict(c2.labels)
+
+
+def apply_ad100_8192(base_patched: bytes) -> tuple[bytes, list[dict]]:
+    from devices import ad100
+    buf = bytearray(base_patched)
+    BASE = ad100.BASE
+    _h, _t_bl, _t_b, _Asm = ad100._h, ad100._t_bl, ad100._t_b, ad100._Asm
+
+    def _put(addr: int, data: bytes):
+        o = addr - BASE
+        buf[o:o + len(data)] = data
+
+    SCALE_ADDR = ad100.CC_INIT_FN + ad100.CC_INIT_SIZE - 16
+    assert buf[SCALE_ADDR - BASE:SCALE_ADDR - BASE + 16] == b"\x00" * 16
+    a_sc = _Asm(SCALE_ADDR)
+    a_sc.lsls_i(0, 0, 1); a_sc.adds_i8(0, 68); a_sc.movs(1, 27)
+    a_sc.emit(_h(0x4348)); a_sc.lsrs_i(0, 0, 7); a_sc.bx_lr()
+    _put(SCALE_ADDR, a_sc.finish())
+
+    assert buf[0x0800CA2C - BASE:0x0800CA38 - BASE] == b"\x00" * 12
+    _put(0x0800CA2C, bytes([34, 1, 40, 10]) + struct.pack("<4H", 0x8192, 0x4096, 0x2048, 0x1024))
+    _put(0x080061A6, bytes([34, 1, 39, 11, 42, 1, 48, 10]))
+
+    MP_TBL_ADDR = 0x080055CA
+    _put(MP_TBL_ADDR, bytes.fromhex("4000085a7047"))
+
+    a_mp = _Asm(ad100.CAVE_MD1_BASE)
+    a_mp.cmp_imm(0, 30); a_mp.branch("bhs", "mp_ge30")
+    a_mp.bl(SCALE_ADDR); a_mp.pop([], pc=True)
+    a_mp.label("mp_ge30")
+    a_mp.subs_i8(0, 30); a_mp.cmp_imm(0, 100)
+    a_mp.emit(_h(0xD100 | (((MP_TBL_ADDR - (a_mp.here() + 4)) // 2) & 0xFF)))
+    a_mp.ldrb_i(2, 2, 11); a_mp.cmp_imm(2, 0)
+    a_mp.emit(_h(0xD000 | (((MP_TBL_ADDR - (a_mp.here() + 4)) // 2) & 0xFF)))
+    a_mp.movs(0, 0xE1); a_mp.lsls_i(0, 0, 5); a_mp.bx_lr()
+    b_mp = a_mp.finish()
+    assert len(b_mp) <= len(ad100.CAVE_MD1_ORIG), len(b_mp)
+    _put(ad100.CAVE_MD1_BASE, b_mp + b"\x00\xbf" * ((len(ad100.CAVE_MD1_ORIG) - len(b_mp)) // 2))
+
+    blob2, l2 = _build_ad100_cave2_8192(ad100, ad100.BLIT_OR2_A_BASE + 118, ad100.BLIT_OR2_B_BASE + 6)
+    _put(ad100.CAVE2_BASE, blob2)
+    _put(0x080055C4, _t_bl(0x080055C4, l2["m_disp_dec"]) + _t_b(0x0800561A - (0x080055C8 + 4)))
+    _put(0x0800C3E4, _t_bl(0x0800C3E4, l2["main_ui"]))
+    _put(0x0800440C, _t_bl(0x0800440C, l2["cfn_exit"]))
+
+    _put(0x0800C3EA, ad100._build_key_common(0x0800C3EA, PWR_MIN_8192))
+    for addr in (0x0800ADA2, 0x08006778, 0x08006792, 0x080055B6):
+        assert buf[addr - BASE] == 0x64
+        buf[addr - BASE] = PWR_MIN_8192
+    for pat_lo in (0x2A, 0x22):
+        idx = buf.find(bytes([0x64, pat_lo]), 0x08004930 - BASE, 0x0800495C - BASE)
+        assert idx != -1
+        buf[idx] = PWR_MIN_8192
+    idx_rf = buf.find(b"\x64\x21", ad100.CAVE1_BASE - BASE, ad100.CAVE1_BASE - BASE + 40)
+    assert idx_rf != -1
+    buf[idx_rf] = PWR_MIN_8192
+    return bytes(buf), [{
+        "addr": ad100.CAVE2_BASE,
+        "offset": ad100.CAVE2_BASE - ad100.BASE,
+        "before": "1/1024 cave2",
+        "after": "1/8192 cave2 (%d B)" % len(blob2),
+        "desc": "实验：解锁 AD100Pro 1/2048~1/8192 (14~22us) + OLED 4 位渲染",
+    }]
+
+
+def verify_ad100_8192(patched: bytes) -> list[tuple[bool, str]]:
+    from devices import ad100
+    from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_HOOK_CODE
+    from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_SP, UC_ARM_REG_LR, UC_ARM_REG_PC
+    uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
+    uc.mem_map(0x08000000, 0x20000)
+    uc.mem_write(ad100.BASE, patched)
+    uc.mem_map(0x20000000, 0x4000)
+    SENT = 0x20000400
+    uc.mem_write(SENT, b"\xfe\xe7")
+    draws = []
+
+    def hook(u, addr, sz, _):
+        if addr in (0x08004D28, 0x08004D74):
+            draws.append(("sm" if addr == 0x08004D28 else "bg", u.reg_read(UC_ARM_REG_R1), u.reg_read(UC_ARM_REG_R2)))
+            u.reg_write(UC_ARM_REG_PC, u.reg_read(UC_ARM_REG_LR) | 1)
+
+    uc.hook_add(UC_HOOK_CODE, hook)
+
+    def call_pulse(pwr: int, od11: int = 0) -> int:
+        uc.mem_write(0x2000017D, b"\x00"); uc.mem_write(0x2000019C, bytes([pwr])); uc.mem_write(0x20000480 + 11, bytes([od11]))
+        uc.reg_write(UC_ARM_REG_SP, 0x20001800); uc.reg_write(UC_ARM_REG_LR, SENT | 1)
+        uc.emu_start(0x08006760 | 1, SENT, count=5000)
+        return uc.reg_read(UC_ARM_REG_R0) & 0xFFFF
+
+    res = []
+    pws = {p: call_pulse(p, 0) for p in (0x82, 0x78, 0x6E, 0x64, 0x5A, 0x00)}
+    pw_od = call_pulse(0x00, 1)
+    all_pws = [call_pulse(p, 0) for p in range(0x00, 0x83)]
+    mono = all(all_pws[i] >= all_pws[i + 1] and all_pws[i + 1] >= 14 for i in range(len(all_pws) - 1))
+    res.append((pws[0x82] == 14 and pws[0x78] == 18 and pws[0x6E] == 22 and pws[0x64] == 27 and pws[0x00] == 4500 and pw_od == 7200 and mono,
+                f"Unicorn 1/8192 脉宽: 1/8192={pws[0x82]}us, 1/4096={pws[0x78]}us, 1/2048={pws[0x6E]}us, 1/1024={pws[0x64]}us, 1.1/1={pw_od}us"))
+
+    uc.mem_write(0x2000017D, b"\x00"); uc.mem_write(0x2000019C, bytes([0x82]))
+    uc.reg_write(UC_ARM_REG_SP, 0x20001800); uc.reg_write(UC_ARM_REG_LR, SENT | 1)
+    uc.emu_start(0x08006730 | 1, SENT, count=5000)
+    res.append((uc.mem_read(0x200001AA, 1)[0] == 10, "Unicorn 1/8192 HSS 防越界钳位至 1/128"))
+
+    ok_d = True
+    for pwr, od, want_bg in [(0x82, 0, [8, 1, 9, 2]), (0x78, 0, [4, 0, 9, 6]), (0x6E, 0, [2, 0, 4, 8]), (0x64, 0, [1, 0, 2, 4]), (0x00, 1, [1])]:
+        draws.clear()
+        uc.mem_write(0x2000017C, b"\x00"); uc.mem_write(0x2000017D, b"\x00"); uc.mem_write(0x20000175, b"\x00")
+        uc.mem_write(0x2000019C, bytes([pwr])); uc.mem_write(0x20000480 + 11, bytes([od]))
+        uc.reg_write(UC_ARM_REG_SP, 0x20001800); uc.reg_write(UC_ARM_REG_LR, SENT | 1)
+        uc.reg_write(UC_ARM_REG_R0, 3); uc.reg_write(UC_ARM_REG_R1, 40)
+        uc.emu_start(0x0800557C | 1, SENT, count=5000)
+        if [d[2] for d in draws if d[0] == "bg"] != want_bg:
+            ok_d = False
+    res.append((ok_d, "Unicorn 1/8192 OLED 4 位渲染: 1/8192, 1/4096, 1/2048, 1/1024, 1.1/1"))
+    return res
+
+
+# ===========================================================================
+# 3. Godox AD200 Pro 标准版
+# ===========================================================================
+def _build_ad200_cave1_8192(ad200, ar_atk_ui_addr: int) -> tuple[bytes, dict[str, int]]:
+    a = ad200._Asm(ad200.CAVE_BASE)
+    max_pwr = PWR_MIN_8192
+    max_q = 13
+
+    a.label("lookup_multi_256")
+    a.emit(ad200._t_uxtb(0, 0))
+    a.cmp_imm(0, 0x50); a.branch("bls", "lm_ok"); a.movs(0, 0x50)
+    a.label("lm_ok")
+    a.adds_i8(0, max_pwr - 0x50)
+    a.movs(1, 1); a.branch("b", "lp_entry")
+
+    a.label("lookup_head_pulse")
+    a.cmp_imm(0, max_pwr); a.branch("bls", "lp_cl"); a.movs(0, max_pwr)
+    a.label("lp_cl")
+    a.movs(1, 0)
+    a.label("lp_entry")
+    a.push([4], lr=False)
+    a.mov(4, 1)
+    a.ldr_lbl(1, "lit_head"); a.ldrb_i(2, 1, 0); a.movs(3, 0)
+    a.cmp_imm(2, 2); a.branch("beq", "lp_h1")
+    a.cmp_imm(2, 3); a.branch("beq", "lp_h1")
+    a.cmp_imm(2, 4); a.branch("bne", "lp_calc")
+    a.ldrb_i(2, 1, 2); a.movs(3, 2)
+    a.cmp_imm(2, 6); a.branch("bne", "lp_calc")
+    a.movs(3, 3); a.branch("b", "lp_calc")
+    a.label("lp_h1")
+    a.movs(3, 1)
+    a.label("lp_calc")
+    a.cmp_imm(4, 0); a.branch("bne", "lp_ttl")
+    a.cmp_imm(0, max_pwr); a.branch("bne", "lp_ct")
+    a.ldr_lbl(1, "lit_settings"); a.ldrb_i(1, 1, ad200.OD11_FLAG_IDX)
+    a.cmp_imm(1, 0); a.branch("beq", "lp_ct")
+    a.lsls_i(0, 3, 1); a.adr_lbl(1, "tbl_od11"); a.ldrh_r(0, 1, 0)
+    a.pop([4], pc=False); a.bx_lr()
+
+    a.label("lp_ct")
+    a.ldr_lbl(1, "lit_settings"); a.ldrb_i(2, 1, 7)
+    a.cmp_imm(2, 1); a.branch("bne", "lp_ttl")
+    a.ldr_lbl(1, "lit_mode"); a.ldrb_i(2, 1, 0); a.lsls_i(2, 2, 27)
+    a.branch("bmi", "lp_ttl")
+    a.cmp_imm(0, max_pwr - 0x50); a.branch("blo", "lp_ttl")
+    a.subs_i8(0, max_pwr - 0x50)
+    a.movs(2, 0x51); a.lsls_i(2, 2, 2); a.muls(3, 2)
+    a.ldr_lbl(1, "lit_ct_tbl"); a.adds_r(1, 1, 3)
+    a.lsls_i(0, 0, 2); a.adds_r(0, 1, 0); a.ldrh_i(0, 0, 2)
+    a.pop([4], pc=False); a.bx_lr()
+
+    a.label("lp_ttl")
+    a.movs(2, 0xCA); a.muls(3, 2)
+    a.ldr_lbl(1, "lit_ttl_tbl"); a.adds_r(1, 1, 3)
+    a.cmp_imm(0, 30); a.branch("blo", "lp_sub")
+    a.subs_i8(0, 30); a.lsls_i(0, 0, 1); a.ldrh_r(0, 1, 0)
+    a.pop([4], pc=False); a.bx_lr()
+    a.label("lp_sub")
+    a.ldrh_i(2, 1, 0)
+    a.lsls_i(0, 0, 1); a.adds_i8(0, 68); a.muls(0, 2); a.lsrs_i(0, 0, 7)
+    a.pop([4], pc=False); a.bx_lr()
+
+    a.label("flash_save_ext")
+    a.ldr_lbl(3, "lit_settings"); a.ldrb_i(2, 3, 8); a.strb_i(2, 1, 2)
+    a.ldrb_i(2, 3, 9); a.cmp_imm(2, 0); a.branch("beq", "fse_st")
+    a.cmp_imm(2, 16); a.branch("bhi", "fse_z")
+    a.movs(3, 0xA0); a.orrs(2, 3); a.branch("b", "fse_st")
+    a.label("fse_z"); a.movs(2, 0)
+    a.label("fse_st"); a.strb_i(2, 1, 3); a.bx_lr()
+
+    a.label("flash_load_ext")
+    a.push([4], lr=False)
+    a.ldr_i(3, 1, 0x14); a.str_i(3, 0, 0)
+    a.ldrb_i(3, 0, 0); a.strb_i(3, 2, 4); a.ldrb_i(3, 0, 1); a.strb_i(3, 2, 5)
+    a.ldr_lbl(4, "lit_settings"); a.ldrb_i(3, 0, 2)
+    a.cmp_imm(3, 2); a.branch("bls", "fle_k"); a.movs(3, 0)
+    a.label("fle_k"); a.strb_i(3, 4, 8)
+    a.ldrb_i(3, 0, 3); a.lsrs_i(4, 3, 5); a.cmp_imm(4, 5); a.branch("bne", "fle_gz")
+    a.lsls_i(3, 3, 27); a.lsrs_i(3, 3, 27); a.cmp_imm(3, 16); a.branch("bls", "fle_gs")
+    a.label("fle_gz"); a.movs(3, 0)
+    a.label("fle_gs"); a.ldr_lbl(4, "lit_settings"); a.strb_i(3, 4, 9)
+    a.pop([4], pc=False); a.bx_lr()
+
+    a.label("m_disp_dec")
+    a.push([4], lr=True)
+    a.cmp_imm(0, max_q); a.branch("bne", "md_slash")
+    a.ldr_lbl(3, "lit_settings"); a.ldrb_i(3, 3, ad200.OD11_FLAG_IDX)
+    a.cmp_imm(3, 0); a.branch("beq", "md_slash")
+    a.movs(0, 1); a.movs(1, 0x12); a.bl(0x08009150)
+    a.movs(0, 0); a.movs(1, 0x16); a.bl(ad200.SEG_SET_FN)
+    a.movs(0, 1); a.movs(1, 0x10); a.bl(0x080091BC)
+    a.pop([4, 5], pc=False)
+    a.ldr_lbl(3, "lit_done_50ba"); a.bx(3)
+    a.label("md_slash")
+    a.cmp_imm(0, max_q); a.branch("bls", "md_ok"); a.movs(0, max_q)
+    a.label("md_ok")
+    a.mov(4, 0)
+    a.movs(0, 3); a.movs(1, 0x16); a.bl(ad200.SEG_SET_FN)
+    a.lsls_i(2, 4, 1); a.adds_r(2, 2, 4)
+    a.adr_lbl(3, "tbl_denom"); a.adds_r(3, 3, 2)
+    a.ldrb_i(0, 3, 0); a.ldrb_i(7, 3, 1); a.ldrb_i(5, 3, 2)
+    a.pop([4], pc=True)
+
+    a.label("rf_clamp")
+    a.lsls_i(1, 0, 30); a.branch("bmi", "rf_multi")
+    a.ldr_lbl(3, "lit_settings")
+    a.cmp_imm(2, ad200.RF_OD11_CODE); a.branch("bne", "rf_m_norm")
+    a.movs(2, 0); a.strb_r(2, 0, 6); a.movs(2, 1); a.strb_i(2, 3, ad200.OD11_FLAG_IDX); a.bx_lr()
+    a.label("rf_m_norm")
+    a.movs(1, 0); a.strb_i(1, 3, ad200.OD11_FLAG_IDX)
+    a.movs(1, max_pwr); a.branch("b", "rf_chk")
+    a.label("rf_multi"); a.movs(1, 0x50)
+    a.label("rf_chk")
+    a.strb_r(2, 0, 6); a.cmp_reg(2, 1); a.branch("bls", "rf_ret")
+    a.cmp_imm(2, 0xFF); a.branch("beq", "rf_ret")
+    a.strb_r(1, 0, 6)
+    a.label("rf_ret"); a.bx_lr()
+
+    a.label("m_key_dec_od11")
+    a.ldrb_r(0, 3, 1); a.ldr_lbl(2, "lit_settings")
+    a.cmp_imm(0, 0); a.branch("bne", "mkd_step")
+    a.ldrb_i(0, 2, ad200.OD11_FLAG_IDX); a.cmp_imm(0, 0); a.branch("bne", "mkd_clr")
+    a.label("mkd_step")
+    a.cmp_imm(0, max_pwr); a.branch("bhs", "mkd_clr")
+    a.adds_i(0, 0, 1); a.strb_r(0, 3, 1)
+    a.label("mkd_clr")
+    a.movs(0, 0); a.strb_i(0, 2, ad200.OD11_FLAG_IDX); a.movs(2, 0); a.bx_lr()
+
+    a.label("m_key_inc_od11")
+    a.ldrb_r(1, 0, 3); a.ldr_lbl(2, "lit_settings")
+    a.cmp_imm(1, 0); a.branch("bne", "mki_below")
+    a.movs(1, 1); a.strb_i(1, 2, ad200.OD11_FLAG_IDX); a.movs(2, 0); a.bx_lr()
+    a.label("mki_below")
+    a.cmp_imm(1, 0xFF); a.branch("beq", "mki_clr")
+    a.cmp_imm(1, max_pwr); a.branch("bls", "mki_sub"); a.movs(1, max_pwr)
+    a.label("mki_sub")
+    a.subs_i(1, 1, 1); a.strb_r(1, 0, 3)
+    a.label("mki_clr")
+    a.movs(1, 0); a.strb_i(1, 2, ad200.OD11_FLAG_IDX); a.movs(2, 0); a.bx_lr()
+
+    a.label("hss_clamp")
+    a.ldr_lbl(0, "lit_grp"); a.ldrb_i(1, 0, 0)
+    a.ldr_lbl(0, "lit_mpwr"); a.ldrb_r(0, 0, 1)
+    a.ldr_lbl(2, "lit_head"); a.ldrb_i(3, 2, 0)
+    a.movs(1, 0x50); a.cmp_imm(3, 4); a.branch("bne", "hc_cmp"); a.movs(1, 0x32)
+    a.label("hc_cmp")
+    a.cmp_reg(0, 1); a.branch("bls", "hc_ok"); a.mov(0, 1)
+    a.label("hc_ok")
+    a.movs(1, 0x50); a.subs_r(0, 1, 0)
+    a.ldr_lbl(2, "lit_diag"); a.strb_i(0, 2, 0)
+    a.lsls_i(1, 0, 1); a.ldr_lbl(2, "lit_hss_tbl"); a.bx_lr()
+
+    a.label("thermal_clamp")
+    a.ldrb_r(0, 3, 0); a.cmp_imm(0, 0x50); a.branch("bls", "th_ok"); a.movs(0, 0x50)
+    a.label("th_ok"); a.ldrb_r(0, 1, 0); a.bx_lr()
+
+    a.label("ui_key_indicator")
+    a.push([], lr=True); a.bl(ad200.SEG_SET_FN)
+    a.ldr_lbl(0, "lit_settings"); a.ldrb_i(0, 0, 8); a.cmp_imm(0, 0); a.branch("beq", "uki_atk")
+    a.movs(0, 1); a.movs(1, 0); a.bl(ad200.SEG_SET_FN)
+    a.label("uki_atk")
+    a.ldr_lbl(0, "lit_lcd_buf"); a.bl(ar_atk_ui_addr)
+    a.pop([], pc=True)
+
+    a.align4_zero()
+    a.label("lit_head"); a.word(0x200001D0)
+    a.label("lit_settings"); a.word(ad200.SETTINGS_BASE)
+    a.label("lit_mode"); a.word(0x2000015D)
+    a.label("lit_ct_tbl"); a.word(0x0800D412)
+    a.label("lit_ttl_tbl"); a.word(0x0800D922)
+    a.label("lit_lcd_buf"); a.word(ad200.LCD_BUF)
+    a.label("lit_done_50ba"); a.word(0x080050BA | 1)
+    a.label("tbl_od11")
+    for v in (8500, 8200, 8700, 8700):
+        a.emit(struct.pack("<H", v))
+    a.label("tbl_denom")
+    a.raw(bytes([
+        1, 9, 2,  0, 9, 6,  0, 4, 8,  0, 2, 4,
+        5, 1, 2,  2, 5, 6,  1, 2, 8,  6, 4, 0,  3, 2, 0,
+        1, 6, 0,  8, 0, 0,  4, 0, 0,  2, 0, 0,  1, 0, 0,
+    ]))
+    a.align4_zero()
+    a.label("lit_grp"); a.word(0x20000166)
+    a.label("lit_mpwr"); a.word(0x20000184)
+    a.label("lit_diag"); a.word(0x20000196)
+    a.label("lit_hss_tbl"); a.word(0x0800DC4A)
+
+    blob = a.finish()
+    assert len(blob) <= ad200.CAVE_MAX, (len(blob), ad200.CAVE_MAX)
+    return blob, dict(a.labels)
+
+
+def apply_ad200_8192(base_patched: bytes, key: int) -> tuple[bytes, list[dict]]:
+    from devices import ad200
+    buf = bytearray(base_patched)
+    BASE = ad200.BASE
+    _h, _t_bl, _t_b, _t_mov = ad200._h, ad200._t_bl, ad200._t_b, ad200._t_mov
+
+    def _put(addr: int, data: bytes):
+        o = addr - BASE
+        buf[o:o + len(data)] = data
+
+    _, ar_cc_lbl = ad200._build_ar_cc_block(key, ad200.DIG_BLOCK_BASE + 110)
+    _, ar_dig_lbl = ad200._build_ar_dig_block(ar_cc_lbl["ar_write_pktlen"])
+    blob1, lbl = _build_ad200_cave1_8192(ad200, ar_dig_lbl["ar_main_atk_ui"])
+    _put(ad200.CAVE_BASE, blob1)
+
+    _put(0x08006294, b"\x00\xbf" + _h(0xB500) + _t_bl(0x08006298, lbl["lookup_head_pulse"]) + _h(0xBD00))
+    _put(0x0800634E, _h(0xB500) + _t_bl(0x08006350, lbl["lookup_multi_256"]) + _h(0xBD00))
+    _put(0x08004B00, b"\x00\xbf" + _t_mov(0, 1) + _t_bl(0x08004B04, lbl["lookup_head_pulse"]) + _t_mov(1, 0) + _t_b(0x08004B14 - (0x08004B0A + 4)))
+    _put(0x0800446C, _t_bl(0x0800446C, lbl["flash_save_ext"]))
+    _put(0x0800CD44, _h(0xB500) + _t_bl(0x0800CD46, lbl["flash_load_ext"]) + _h(0xBC08) + _h(0x469E) + b"\x00\xbf")
+    _put(0x080050DC, _t_bl(0x080050DC, lbl["m_disp_dec"]) + _t_b(0x0800511C - (0x080050E0 + 4)))
+    _put(0x0800B406, _t_bl(0x0800B406, lbl["rf_clamp"]) + _t_b(0x0800B482 - (0x0800B40A + 4)) + b"\x00\xbf" * 5)
+    _put(0x0800465A, _t_bl(0x0800465A, lbl["m_key_dec_od11"]) + _t_b(0x0800467C - (0x0800465E + 4)) + b"\x00\xbf" * 10)
+    _put(0x080085B0, _t_bl(0x080085B0, lbl["m_key_inc_od11"]) + _t_b(0x080085CE - (0x080085B4 + 4)) + b"\x00\xbf" * 4)
+    _put(0x080061F8, _h(0xB500) + _t_bl(0x080061FA, lbl["hss_clamp"]) + _h(0xBC08) + _h(0x469E) + b"\x00\xbf" * 14)
+    _put(0x08008224, _t_bl(0x08008224, lbl["thermal_clamp"]))
+    _put(0x08009480, _t_bl(0x08009480, lbl["ui_key_indicator"]))
+
+    for addr in (0x0800ACB6, 0x08006274, 0x08004AE6, 0x08005088, 0x0800508A):
+        assert buf[addr - BASE] == 0x64
+        buf[addr - BASE] = PWR_MIN_8192
+    return bytes(buf), [{
+        "addr": ad200.CAVE_BASE,
+        "offset": ad200.CAVE_BASE - ad200.BASE,
+        "before": "1/1024 cave",
+        "after": "1/8192 cave (%d B)" % len(blob1),
+        "desc": "实验：解锁 AD200Pro 4 灯头 1/2048~1/8192 + 段码 1/048,1/096,1/192",
+    }]
+
+
+def verify_ad200_8192(patched: bytes) -> list[tuple[bool, str]]:
+    from devices import ad200
+    from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB
+    from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_SP, UC_ARM_REG_LR
+    uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
+    uc.mem_map(0x08000000, 0x20000)
+    uc.mem_write(ad200.BASE, patched)
+    uc.mem_map(0x20000000, 0x4000)
+    SENT = 0x20000400
+    uc.mem_write(SENT, b"\xfe\xe7")
+
+    def call_pulse(h1: int, h2: int, pwr: int, od11: int = 0) -> int:
+        uc.mem_write(0x20000166, b"\x00"); uc.mem_write(0x20000184, bytes([pwr]))
+        uc.mem_write(0x200001D0, bytes([h1, 0, h2])); uc.mem_write(0x2000015D, b"\x01")
+        uc.mem_write(ad200.SETTINGS_BASE + 7, b"\x00")
+        uc.mem_write(ad200.SETTINGS_BASE + ad200.OD11_FLAG_IDX, bytes([od11]))
+        uc.reg_write(UC_ARM_REG_SP, 0x20000880); uc.reg_write(UC_ARM_REG_LR, SENT | 1)
+        uc.emu_start(0x0800626C | 1, SENT, count=5000)
+        return uc.reg_read(UC_ARM_REG_R0) & 0xFFFF
+
+    heads = [
+        ("H0", 0, 0, {0x82: 22, 0x78: 28, 0x6E: 35, 0x64: 42, 0x00: 5300}, 8500),
+        ("H1", 2, 0, {0x82: 26, 0x78: 34, 0x6E: 42, 0x64: 50, 0x00: 5000}, 8200),
+        ("H2", 4, 0, {0x82: 75, 0x78: 98, 0x6E: 120, 0x64: 143, 0x00: 5600}, 8700),
+        ("H3", 4, 6, {0x82: 64, 0x78: 83, 0x6E: 102, 0x64: 122, 0x00: 5600}, 8700),
+    ]
+    ok_all = True
+    summary = []
+    for name, h1, h2, exp, od_exp in heads:
+        got = {p: call_pulse(h1, h2, p, 0) for p in exp}
+        god = call_pulse(h1, h2, 0x00, 1)
+        if got != exp or god != od_exp:
+            ok_all = False
+        summary.append(f"{name}:{got[0x82]}/{got[0x78]}/{got[0x6E]}/{got[0x64]}us")
+    return [(ok_all, "Unicorn 1/8192 4灯头脉宽: " + ", ".join(summary))]
+
+
+# ===========================================================================
+# 4. Godox AD200 Pro Version A
+# ===========================================================================
+def apply_ad200a_8192(base_patched: bytes) -> tuple[bytes, list[dict]]:
+    from devices import ad200a
+    from families import cm0_flash
+    buf = bytearray(base_patched)
+    BASE = 0x08003000
+
+    def _put(addr: int, data: bytes):
+        o = addr - BASE
+        buf[o:o + len(data)] = data
+
+    a = cm0_flash.Asm(ad200a._CAVE_BASE)
+    a.label("thermal")
+    a.emit(cm0_flash.t_ldrb_reg(0, 3, 0)); a.emit(cm0_flash.t_cmp_imm(0, 0x50))
+    a.branch("bls", "th_ok"); a.emit(cm0_flash.t_movs_imm(0, 0x50))
+    a.label("th_ok"); a.emit(cm0_flash.t_ldrb_reg(0, 1, 0)); a.emit(cm0_flash.t_bx_lr())
+
+    a.label("disp")
+    a.emit(cm0_flash.t_uxtb(0, 0)); a.emit(cm0_flash.t_cmp_imm(0, 13))
+    a.branch("bls", "disp_ok"); a.emit(cm0_flash.t_strb_reg(6, 4, 5)); a.emit(cm0_flash.t_movs_imm(0, 0))
+    a.label("disp_ok")
+    a.emit(cm0_flash.t_lsls_imm(1, 0, 1)); a.emit(cm0_flash.t_adds_reg(1, 1, 0))
+    a.ldr_pc(2, "disp_tbl_ptr"); a.emit(cm0_flash.t_adds_reg(1, 1, 2))
+    a.emit(cm0_flash.t_ldrb_imm(0, 1, 0)); a.emit(cm0_flash.t_ldrb_imm(7, 1, 1)); a.emit(cm0_flash.t_ldrb_imm(5, 1, 2))
+    a.emit(cm0_flash.t_bx_lr())
+
+    a.align4()
+    a.label("disp_tbl_ptr")
+    tbl_addr = a.here() + 4
+    a.word(tbl_addr)
+    a.emit(bytes([
+        1, 9, 2,  0, 9, 6,  0, 4, 8,  0, 2, 4,
+        5, 1, 2,  2, 5, 6,  1, 2, 8,  6, 4, 0,  3, 2, 0,
+        1, 6, 0,  8, 0, 0,  4, 0, 0,  2, 0, 0,  1, 0, 0,
+    ]))
+    cave_blob = a.finish()
+    assert len(cave_blob) <= len(ad200a._CAVE_ORIG_196)
+    _put(ad200a._CAVE_BASE, cave_blob)
+    labels = dict(a.labels)
+
+    _put(0x080080B0, cm0_flash.t_bl(0x080080B0, labels["thermal"]))
+    a_dp = cm0_flash.Asm(0x08005104)
+    a_dp.bl(labels["disp"]); a_dp.emit(cm0_flash.t_cmp_imm(7, 0))
+    a_dp.branch("beq", 0x080051AC); a_dp.branch("b", 0x08005148); a_dp.emit(cm0_flash.t_nop())
+    _put(0x08005104, a_dp.finish())
+
+    for addr, _orig_b, new_b, _desc in ad200a._build_od11_patches(PWR_MIN_8192, has_power_tier=True):
+        _put(addr, new_b)
+
+    P8192_CAVE = 0x0800D580
+    ap = cm0_flash.Asm(P8192_CAVE)
+    ap.label("lookup_8192")
+    ap.emit(cm0_flash.t_movs_imm(2, 0))
+    ap.emit(cm0_flash.t_cmp_imm(1, 2)); ap.branch("beq", "h1")
+    ap.emit(cm0_flash.t_cmp_imm(1, 3)); ap.branch("beq", "h1")
+    ap.emit(cm0_flash.t_cmp_imm(1, 4)); ap.branch("bne", "calc")
+    ap.emit(cm0_flash.t_movs_imm(2, 2))
+    ap.emit(cm0_flash.t_cmp_imm(3, 6)); ap.branch("bne", "calc")
+    ap.emit(cm0_flash.t_movs_imm(2, 3)); ap.branch("b", "calc")
+    ap.label("h1")
+    ap.emit(cm0_flash.t_movs_imm(2, 1))
+    ap.label("calc")
+    ap.emit(cm0_flash.t_movs_imm(1, 0xCA))
+    ap.emit(struct.pack("<H", 0x434A))
+    ap.ldr_pc(1, "lit_ttl0")
+    ap.emit(cm0_flash.t_adds_reg(1, 1, 2))
+    ap.emit(cm0_flash.t_cmp_imm(0, 30)); ap.branch("blo", "sub")
+    ap.emit(cm0_flash.t_subs_imm8(0, 30))
+    ap.emit(cm0_flash.t_lsls_imm(0, 0, 1))
+    ap.emit(cm0_flash.t_ldrh_reg(0, 1, 0))
+    ap.emit(cm0_flash.t_bx_lr())
+    ap.label("sub")
+    ap.emit(struct.pack("<H", 0x880A))
+    ap.emit(cm0_flash.t_lsls_imm(0, 0, 1))
+    ap.emit(cm0_flash.t_adds_imm8(0, 68))
+    ap.emit(struct.pack("<H", 0x4350))
+    ap.emit(cm0_flash.t_lsrs_imm(0, 0, 7))
+    ap.emit(cm0_flash.t_bx_lr())
+    ap.align4()
+    ap.label("lit_ttl0"); ap.word(ad200a._TTL_HEAD0_1024)
+    p8_blob = ap.finish()
+    assert len(p8_blob) <= 266
+    _put(P8192_CAVE, p8_blob)
+
+    am = cm0_flash.Asm(0x0800617E)
+    am.emit(cm0_flash.t_push(0, lr=True)); am.bl(P8192_CAVE); am.bl(ad200a._OD11_CAVE_BASE); am.emit(cm0_flash.t_pop(0, pc=True))
+    _put(0x0800617E, am.finish())
+
+    at = cm0_flash.Asm(0x08004B2E)
+    at.emit(cm0_flash.t_mov(2, 0)); at.emit(cm0_flash.t_mov(0, 1)); at.emit(cm0_flash.t_mov(1, 2))
+    at.bl(P8192_CAVE); at.emit(cm0_flash.t_mov(1, 0)); at.branch("b", 0x08004B40)
+    _put(0x08004B2E, at.finish())
+
+    for addr in (0x080050B4, 0x080050B6, 0x0800615C, 0x08004B12):
+        assert buf[addr - BASE] == 0x64
+        buf[addr - BASE] = PWR_MIN_8192
+    return bytes(buf), [{
+        "addr": P8192_CAVE,
+        "offset": P8192_CAVE - BASE,
+        "before": "0xFF (%d B)" % len(p8_blob),
+        "after": "1/8192 cave (%d B)" % len(p8_blob),
+        "desc": "实验：解锁 AD200Pro VerA 4 灯头 1/2048~1/8192 + 段码 1/048,1/096,1/192",
+    }]
+
+
+def verify_ad200a_8192(patched: bytes) -> list[tuple[bool, str]]:
+    from devices import ad200a
+    from families import cm0_flash
+    from unicorn.arm_const import UC_ARM_REG_R0
+    heads = [
+        ("H0", 0, 0, {0x82: 22, 0x78: 28, 0x6E: 35, 0x64: 42, 0x00: 5300}),
+        ("H1", 2, 0, {0x82: 26, 0x78: 34, 0x6E: 42, 0x64: 50, 0x00: 5000}),
+        ("H2", 4, 0, {0x82: 75, 0x78: 98, 0x6E: 120, 0x64: 143, 0x00: 5600}),
+        ("H3", 4, 6, {0x82: 64, 0x78: 83, 0x6E: 102, 0x64: 122, 0x00: 5600}),
+    ]
+    ok_all = True
+    summary = []
+    for name, h1, h2, exp in heads:
+        got = {}
+        for pwr in exp:
+            ram = {0x2000004A: b"\x00", 0x20000068: bytes([pwr]), 0x2000000A: bytes([h1]),
+                   0x2000000C: bytes([h2]), 0x20000041: b"\x01", 0x2000034B: b"\x00", ad200a._OD11_BASE: b"\x00"}
+            mu = cm0_flash.run_uc_call(patched, 0x08006154, ram_init=ram)
+            got[pwr] = mu.reg_read(UC_ARM_REG_R0) & 0xFFFF
+        if got != exp:
+            ok_all = False
+        summary.append(f"{name}:{got[0x82]}/{got[0x78]}/{got[0x6E]}/{got[0x64]}us")
+    ram_od = {0x2000004A: b"\x00", 0x20000068: b"\x00", 0x2000000A: b"\x00",
+              0x2000000C: b"\x00", 0x20000041: b"\x01", 0x2000034B: b"\x00", ad200a._OD11_BASE: b"\x01"}
+    pw_od = cm0_flash.run_uc_call(patched, 0x08006154, ram_init=ram_od).reg_read(UC_ARM_REG_R0) & 0xFFFF
+    return [
+        (ok_all, "Unicorn 1/8192 4灯头脉宽: " + ", ".join(summary)),
+        (pw_od == (5300 * 13) >> 3, f"Unicorn 1/8192 1.1/1 满放脉宽 H0={pw_od}us"),
+    ]
