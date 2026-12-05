@@ -835,14 +835,14 @@ _KEY_BADGE_RTL = bytes([
     0xBD, 0xDB, 0xE7, 0x81, 0xFF, 0xFF, 0x7E, 0x00,
 ])
 _AR_BADGE_RTL = bytes([
-    0x7E, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xB3, 0xDD,
-    0xED, 0x81, 0xFF, 0xFF, 0xFF, 0x83, 0xED, 0xED,
-    0x83, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7E, 0x00,
+    0x7E, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xCD, 0xBB,
+    0xB7, 0x81, 0xFF, 0xFF, 0xFF, 0xC1, 0xB7, 0xB7,
+    0xC1, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7E, 0x00,
 ])
 _ATK_BADGE_RTL = bytes([
     0x7E, 0xFF, 0xFF, 0xBD, 0xDB, 0xE7, 0x81, 0xFF,
-    0xFF, 0xFD, 0xFD, 0x81, 0xFD, 0xFD, 0xFF, 0xFF,
-    0x83, 0xED, 0xED, 0x83, 0xFF, 0xFF, 0x7E, 0x00,
+    0xFF, 0xBF, 0xBF, 0x81, 0xBF, 0xBF, 0xFF, 0xFF,
+    0xC1, 0xB7, 0xB7, 0xC1, 0xFF, 0xFF, 0x7E, 0x00,
 ])
 
 
@@ -2531,7 +2531,7 @@ def _emit_avr_anti_replay(
         a.emit(_avr_ldi(24, 0x5A)); a.emit(_avr_sts(ar_xy + 4, 24))
         a.emit(_avr_ldi(24, 0xA5)); a.emit(_avr_sts(ar_xy + 5, 24))
         a.emit(_avr_lds(24, id_addr)); a.emit(_avr_sts(ar_xy + 6, 24))
-        a.emit(_avr_lds(24, ch_ram)); a.emit(_avr_sts(ar_xy + 7, 24))
+        a.emit(_avr_lds(24, ch_ram)); a.emit(_avr_inc(24)); a.emit(_avr_sts(ar_xy + 7, 24))
         a.emit(_avr_ldi(26, _avr_lo8(ar_xy))); a.emit(_avr_ldi(27, _avr_hi8(ar_xy)))
         a.emit(_avr_ldi(30, _avr_lo8(k128_addr))); a.emit(_avr_ldi(31, _avr_hi8(k128_addr)))
         a.emit(_avr_jmp(speck_addr))
@@ -6398,7 +6398,7 @@ def _verify_avr_anti_replay(
         etx.sram[0x2100:0x2104] = p4
         etx.regs[24] = 0x00; etx.regs[25] = 0x21; etx.regs[22] = 4
         ok_tx1 = etx.run(ar["tx_fifo_addr"], max_insns=20000)
-        want_f = antireplay.pack_secure_frame(key, p4, 0x000123, tx_id=tx_id, channel=ch_test, rf_id=id_test)
+        want_f = antireplay.pack_secure_frame(key, p4, 0x000123, tx_id=tx_id, channel=ch_test + 1, rf_id=id_test)
         ok_tx = ok_tx1 and len(sent_frames) == 1 and sent_frames[0] == (0x7F, want_f)
         # KEY=1 直通 4B
         sent_frames.clear()
@@ -6448,7 +6448,7 @@ def _verify_avr_anti_replay(
             return bytes(erx.sram[0x2120:0x2120 + out_len]), erx.sram[atk_ram]
 
         p_trig = bytes([0xD5, 0x09, 0x00, 0x01])
-        f_c1 = antireplay.pack_secure_frame(key, p_trig, 100, tx_id=0, channel=ch_test, rf_id=id_test)
+        f_c1 = antireplay.pack_secure_frame(key, p_trig, 100, tx_id=0, channel=ch_test + 1, rf_id=id_test)
         out1, atk1 = _feed_rx(f_c1)
         ok_rx = (out1 == p_trig and atk1 == 0)
 
@@ -6458,27 +6458,27 @@ def _verify_avr_anti_replay(
 
         # 篡改 1 bit -> 必须拦截清零并触发 ATK=1!
         erx.sram[atk_ram] = 0
-        f_bad = bytearray(antireplay.pack_secure_frame(key, p_trig, 101, tx_id=0, channel=ch_test, rf_id=id_test))
+        f_bad = bytearray(antireplay.pack_secure_frame(key, p_trig, 101, tx_id=0, channel=ch_test + 1, rf_id=id_test))
         f_bad[0] ^= 0x01
         out_bad, atk_bad = _feed_rx(bytes(f_bad))
         ok_rx = ok_rx and (out_bad == b"\x00\x00\x00\x00" and atk_bad == 1)
 
         # 丢 2000 包 (ctr=2100, diff=2000 <= 4096) -> 正常解密并清除 ATK=0!
         p_pwr = bytes([0xA9, 0x0A, 0xBC, 0x64])
-        f_gap = antireplay.pack_secure_frame(key, p_pwr, 2100, tx_id=0, channel=ch_test, rf_id=id_test)
+        f_gap = antireplay.pack_secure_frame(key, p_pwr, 2100, tx_id=0, channel=ch_test + 1, rf_id=id_test)
         out_gap, atk_gap = _feed_rx(f_gap)
         ok_rx = ok_rx and (out_gap == p_pwr and atk_gap == 0)
 
         # 丢 5000 包 (ctr=7100, diff=5000 > 4096) -> KeeLoq 第 1 帧挂起不闪光不置 ATK, 第 2 帧 7101 立刻重同步!
-        f_far1 = antireplay.pack_secure_frame(key, p_trig, 7100, tx_id=0, channel=ch_test, rf_id=id_test)
-        f_far2 = antireplay.pack_secure_frame(key, p_trig, 7101, tx_id=0, channel=ch_test, rf_id=id_test)
+        f_far1 = antireplay.pack_secure_frame(key, p_trig, 7100, tx_id=0, channel=ch_test + 1, rf_id=id_test)
+        f_far2 = antireplay.pack_secure_frame(key, p_trig, 7101, tx_id=0, channel=ch_test + 1, rf_id=id_test)
         out_f1, atk_f1 = _feed_rx(f_far1)
         ok_rx = ok_rx and (out_f1 == b"\x00\x00\x00\x00" and atk_f1 == 0 and (erx.sram[cand_val_ram] & 1) == 1)
         out_f2, atk_f2 = _feed_rx(f_far2)
         ok_rx = ok_rx and (out_f2 == p_trig and atk_f2 == 0 and (erx.sram[cand_val_ram] & 1) == 0)
 
         # 多机位 TX_ID=2 独立计数槽 (ctr=50 互不干扰 slot0=7101!)
-        f_cam2 = antireplay.pack_secure_frame(key, p_pwr, 50, tx_id=2, channel=ch_test, rf_id=id_test)
+        f_cam2 = antireplay.pack_secure_frame(key, p_pwr, 50, tx_id=2, channel=ch_test + 1, rf_id=id_test)
         out_c2, atk_c2 = _feed_rx(f_cam2)
         ok_rx = ok_rx and (out_c2 == p_pwr and atk_c2 == 0)
 

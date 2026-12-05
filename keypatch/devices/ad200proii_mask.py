@@ -342,6 +342,7 @@ ORIG_SITES = {
     0x080383E0: bytes.fromhex("0520009000230122"),
     0x080384F8: b"V%d.%d%d\x00\x00\x00\x00",
     0x08038498: b"1/512\x00\x00\x00",
+    0x0803843C: b"1.0\x00",
     # M91 -> TTL101
     0x0800FF38: bytes.fromhex("de020408"),
     0x08010064: bytes.fromhex("de020408"),
@@ -2214,6 +2215,7 @@ def _build_all_patches(key: int, opts: dict) -> tuple[list[tuple[int, bytes, str
             (0x08014904, bytes.fromhex("6429"), "fmt_power floor 0x5A -> 0x64"),
             (0x080177CE, bytes.fromhex("64200a78642a"), "Flash EEPROM load floor 0x5A -> 0x64"),
             (0x08038498, b"1/1024\x00\x00", "主菜单功率显示步进选项 1/512 -> 1/1024"),
+            (0x0803843C, b"0.0\x00", "主菜单功率显示小数步进选项 1.0 -> 0.0"),
         ])
         if not overdrive_11:
             patches.append((0x0800EBCA, bytes.fromhex("c0f16400"), "RX rsb #0x64"))

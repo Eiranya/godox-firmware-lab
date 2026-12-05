@@ -71,14 +71,14 @@ DEVICE = {
              "掉电保存，SYNC=KEY^ID 支持 CH+ID 双区分）；内置三层抗重放内核（F9=Ar 自动切换 12B SPECK-64/128 滚动码 + 32 位 MAC + CC2500 白化 + "
              "密钥频偏 + 封堵 0x1A PKTLEN=1 盲闪绕过 + 4096 滑动窗/KeeLoq 双帧重同步 + 主屏 AtK 重放告警）；全 16 组无线支持(A..F + 0..9，GR 键 16 组循环 + "
              "10 段 VA 屏原生显示 + 2.4G 0xA9 匹配 0x0A..0x0F/0x00..0x09/0x50 + 掉电保存)；版本显示 U-9.1；默认解锁本机与 2.4G/S1/S2 全模式 4 灯头 1/1024"
-             "(含 1/512，42/50/143/122µs + 段码 0.0~0.9 + t0.1 + HSS/热累计/F8 色温防越界)、途径 A 安全满放 1.1/1(不升压，8500/8200/8700/8700µs"
+             "(含 1/512，42/50/143/122µs + 段码 1/024 + t0.1 + HSS/热累计/F8 色温防越界)、途径 A 安全满放 1.1/1(不升压，8500/8200/8700/8700µs"
              " + RF 0xFE 同步 + 段码 1.1) + 主屏独立 C.Fn 图标常驻指示密钥开启",
     "usage": {
         "toggle": "长按 MENU 进入 C.Fn 翻至新增第 9 项 F9（无线天线图标亮起），旋钮三态切换 OFF / On / Ar(抗重放)（即时生效，F8 稳定色温保持原厂）",
         "on_state": "F9=On 为常规私钥锁定（SYNC=KEY^ID, 4B 帧）；F9=Ar 为三层抗重放（12B SPECK-64/128 + 白化 + 频偏 + 封堵 PKTLEN=1，检测到重放/篡改主屏报 AtK）",
         "off_state": "F9=OFF 主屏 C.Fn 图标熄灭并完全恢复原厂 4B 帧、无白化与原厂频点，同步字回到原厂 50024/(ID+1)",
         "indicator": "主屏 C.Fn(0,1) 常亮=KEY/Ar 开启（与 F8 COLOR 零冲突）；重放拦截主屏底行显示 AtK + 无线图标；F9 页亮无线天线显示 OFF/On/Ar；版本显示 U-9.1",
-        "side_effect": "不劫持任何原厂 F1..F8 菜单项（F8 稳定色温 COLOR 100% 原厂功能保留）；1/1024 显示 0.0~0.9，1.1/1 显示 1.1 且不修改充电电压，HSS 自动钳位不越界",
+        "side_effect": "不劫持任何原厂 F1..F8 菜单项（F8 稳定色温 COLOR 100% 原厂功能保留）；1/1024 显示 1/024(+0.1~+0.9)，1.1/1 显示 1.1 且不修改充电电压，HSS 自动钳位不越界",
         "persistence": "是（F9 三态开关 OFF/On/Ar、16 组别 A..F/0..9、F8 稳定色温与 1/1024 M 功率档位均随 Flash 参数记录掉电保存）",
     },
     "options": [
@@ -86,7 +86,7 @@ DEVICE = {
             "id": "unlock_1024",
             "label": "解锁 1/1024 超低功率档位（含 1/512）",
             "description": "M 模式（本机与 2.4G 接收引闪/S1/S2）由 1/256 下探至 1/1024（4 灯头复用原厂 TTL 标定表 42/50/143/122µs + IGBT 脉宽下限保护；"
-                           "段码屏 1/1024 自动熄灭 1/ 显示 0.0~0.9，t0.1 显示 1/23800s，含 HSS/热累计/F8 色温防越界与 X3 远程 0x64 同步）",
+                           "段码屏 1/1024 直接点亮 1/ 显示 1/024（含 +0.1~+0.9），t0.1 显示 1/23800s，含 HSS/热累计/F8 色温防越界与 X3 远程 0x64 同步）",
             "type": "bool",
             "default": True,
             "filename_tag": {True: "1024", False: "no1024"},
@@ -798,9 +798,6 @@ def _build_cave(unlock_512: bool, ui_redesign: bool,
         a.label("m_disp_dec")
         if use_1024 or use_od11:
             a.push([4], lr=True)
-            if use_1024:
-                a.cmp_imm(0, 0)
-                a.branch("beq", "md_00")
             if use_od11:
                 a.cmp_imm(0, max_q)
                 a.branch("bne", "md_slash")
@@ -809,21 +806,6 @@ def _build_cave(unlock_512: bool, ui_redesign: bool,
                 a.cmp_imm(3, 0)
                 a.branch("bne", "md_od11")
             a.branch("b", "md_slash")
-            if use_1024:
-                a.label("md_00")
-                a.mov(4, 1)              # r4 = rem (0..9)
-                a.movs(0, 0)
-                a.movs(1, 0x12)
-                a.bl(0x08009150)         # digMain1 = '0'
-                a.movs(0, 0)
-                a.movs(1, 0x16)
-                a.bl(SEG_SET_FN)         # 小数点 (SEG 22, COM 0)
-                a.mov(0, 4)
-                a.movs(1, 0x10)
-                a.bl(0x080091BC)         # digMain2 = rem ('0'..'9')
-                a.pop([4, 5], pc=False)
-                a.ldr_lbl(3, "lit_done_50ba")
-                a.bx(3)
             if use_od11:
                 a.label("md_od11")
                 a.movs(0, 1)
@@ -839,13 +821,11 @@ def _build_cave(unlock_512: bool, ui_redesign: bool,
                 a.ldr_lbl(3, "lit_done_50ba")
                 a.bx(3)
             a.label("md_slash")
-            if use_1024:
-                a.subs_i(0, 0, 1)        # q-1 -> 0..9 (512..1)
-            elif not use_512:
-                a.adds_i(0, 0, 1)        # 256 基数: q+1 -> 1..8 (256..2)
-            a.cmp_imm(0, 9)
+            if not use_1024:
+                a.adds_i(0, 0, 1 if use_512 else 2)  # 512 基数->1..10; 256 基数->2..10
+            a.cmp_imm(0, 10)
             a.branch("bls", "md_ok")
-            a.movs(0, 9)
+            a.movs(0, 10)
             a.label("md_ok")
             a.mov(4, 0)
             a.movs(0, 3)
@@ -860,9 +840,10 @@ def _build_cave(unlock_512: bool, ui_redesign: bool,
             a.ldrb_i(5, 3, 2)
             a.pop([4], pc=True)
         else:
-            a.cmp_imm(0, 9)
+            a.adds_i(0, 0, 1)            # 512 基数 -> 1..10
+            a.cmp_imm(0, 10)
             a.branch("bls", "md_ok")
-            a.movs(0, 9)
+            a.movs(0, 10)
             a.label("md_ok")
             a.lsls_i(2, 0, 1)
             a.adds_r(2, 2, 0)
@@ -1028,7 +1009,7 @@ def _build_cave(unlock_512: bool, ui_redesign: bool,
                 a.emit(struct.pack("<H", v))
         a.label("tbl_denom")
         a.raw(bytes([
-            5, 1, 2,  2, 5, 6,  1, 2, 8,  6, 4, 0,  3, 2, 0,
+            0, 2, 4,  5, 1, 2,  2, 5, 6,  1, 2, 8,  6, 4, 0,  3, 2, 0,
             1, 6, 0,  8, 0, 0,  4, 0, 0,  2, 0, 0,  1, 0, 0,
         ]))
         a.align4_zero()
@@ -2821,19 +2802,21 @@ def verify(patched: bytes, key: int, full: bool = True,
             disp_ok = disp_ok and m512_ok
             disp_msgs.append("1/512+0.3(1/=%s,b6=0x%02X)" % (_seg_is_lit(mb, 22, 3), mb[6]))
         if use_1024:
-            mb00, e00 = _m_disp(0x64, 0)  # 1/1024 -> 0.0
-            mb05, e05 = _m_disp(0x5F, 0)  # 1/1024 +0.5 -> 0.5
-            mb09, e09 = _m_disp(0x5B, 0)  # 1/1024 +0.9 -> 0.9
-            m00_ok = (e00 is None and not _seg_is_lit(mb00, 22, 3) and _seg_is_lit(mb00, 22, 0)
-                      and (mb00[10] & 0x7F) == 0 and (mb00[9] & 0x7F) == 0x5F
-                      and (mb00[8] & 0x77) == 0x57 and bool(mb00[6] & 0x40) and (mb00[6] & 0x37) == 0)
-            m05_ok = (e05 is None and not _seg_is_lit(mb05, 22, 3) and _seg_is_lit(mb05, 22, 0)
-                      and (mb05[10] & 0x7F) == 0 and (mb05[9] & 0x7F) == 0x5F
-                      and (mb05[8] & 0x77) == 0x63 and bool(mb05[6] & 0x40) and (mb05[6] & 0x37) == 0)
-            m09_ok = (e09 is None and not _seg_is_lit(mb09, 22, 3) and _seg_is_lit(mb09, 22, 0)
-                      and (mb09[8] & 0x77) == 0x73 and (mb09[6] & 0x37) == 0)
+            mb00, e00 = _m_disp(0x64, 0)  # 1/1024 -> 1/024
+            mb05, e05 = _m_disp(0x5F, 0)  # 1/1024 +0.5 -> 1/024 +0.5
+            mb09, e09 = _m_disp(0x5B, 0)  # 1/1024 +0.9 -> 1/024 +0.9
+            m00_ok = (e00 is None and _seg_is_lit(mb00, 22, 3) and not _seg_is_lit(mb00, 22, 0)
+                      and (mb00[10] & 0x7F) == 0x5F and (mb00[9] & 0x7F) == 0x3D
+                      and (mb00[8] & 0x77) == 0x72 and (mb00[6] & 0x37) == 0)
+            m05_ok = (e05 is None and _seg_is_lit(mb05, 22, 3) and not _seg_is_lit(mb05, 22, 0)
+                      and (mb05[10] & 0x7F) == 0x5F and (mb05[9] & 0x7F) == 0x3D
+                      and (mb05[8] & 0x77) == 0x72 and (mb05[6] & 0x37) == 0x27)
+            m09_ok = (e09 is None and _seg_is_lit(mb09, 22, 3) and not _seg_is_lit(mb09, 22, 0)
+                      and (mb09[10] & 0x7F) == 0x5F and (mb09[9] & 0x7F) == 0x3D
+                      and (mb09[8] & 0x77) == 0x72 and (mb09[6] & 0x37) == 0x37)
             disp_ok = disp_ok and m00_ok and m05_ok and m09_ok
-            disp_msgs.append("0.0(b9=0x%02X,b8=0x%02X)/0.5(b8=0x%02X)" % (mb00[9], mb00[8], mb05[8]))
+            disp_msgs.append("1/024(1/=%s,b10=0x%02X,b9=0x%02X,b8=0x%02X)/+0.5(b6=0x%02X)"
+                             % (_seg_is_lit(mb00, 22, 3), mb00[10], mb00[9], mb00[8], mb05[6]))
         results.append((disp_ok, "M 功率段码验证: " + ", ".join(disp_msgs)))
 
     if eff_full and use_od11:

@@ -602,8 +602,9 @@ def build_cc2500_ar_patches(
         c += t_movs_imm(2, 24)
         c += t_rors(0, 2)
         c += t_mov(5, 0)                                     # r5 = x1
-        # y1 = (cur_ch << 24) | (cur_id << 16) | 0xA55A
+        # y1 = ((cur_ch + 1) << 24) | (cur_id << 16) | 0xA55A
         c += t_ldrb_imm(1, 4, 1)
+        c += t_adds_ri(1, 1, 1)                              # cur_ch (0..31) -> channel (1..32)
         c += t_lsls(1, 1, 24)
         c += t_ldr_lit(2, cave1_va + len(c), lit_id)
         c += t_ldrb_imm(2, 2, 0)
@@ -768,7 +769,7 @@ def build_cc2500_ar_patches(
         c += t_adds_rr(5, 5, 2)                              # freq += freq_delta
         c += t_movs_imm(1, ar_mod.SECURE_PKTLEN)             # PKTLEN = 12
         c += t_movs_imm(6, ar_mod.CC2500_WHITE_DATA_BIT)     # PKTCTRL0 = 0x40 (WHITE_DATA)
-        c += t_movs_imm(7, 0x22 | ar_mod.CC2500_PREAMBLE_8B_MASK)  # MDMCFG1 = 0x62 (8B preamble)
+        c += t_movs_imm(7, 0x02 | ar_mod.CC2500_PREAMBLE_8B_MASK)  # MDMCFG1 = 0x42 (8B preamble)
         bn_prog = len(c); c += b"\x00\x00"
         norm_va = base_va + len(c)
         c[bne_norm:bne_norm + 2] = t_bcond(base_va + bne_norm, norm_va, 0x1)
@@ -1058,7 +1059,7 @@ def _expected_ar_setch_calls(spec: ModelSpec, payload: bytes, key: int, ch: int,
         f0 = payload[ft_off + 64 + ch]
     if flag == ar.flag_ar_value:
         f2, f1, f0 = ar_mod.apply_cc2500_freq_offset(f2, f1, f0, key)
-        pktlen, pktctrl0, mdmcfg1 = ar_mod.SECURE_PKTLEN, ar_mod.CC2500_WHITE_DATA_BIT, 0x22 | ar_mod.CC2500_PREAMBLE_8B_MASK
+        pktlen, pktctrl0, mdmcfg1 = ar_mod.SECURE_PKTLEN, ar_mod.CC2500_WHITE_DATA_BIT, 0x02 | ar_mod.CC2500_PREAMBLE_8B_MASK
     else:
         pktlen, pktctrl0, mdmcfg1 = 4, 0x00, 0x22
     calls: list[tuple] = []
@@ -1250,7 +1251,7 @@ def verify_cc2500_ar(
         raw_p = bytes([0xD5, 0x09, 0x00, 0x00])
         f_raw = run_tx(raw_p, spec.flag_on_value)
         f1 = run_tx(raw_p, ar.flag_ar_value)
-        u1 = ar_mod.unpack_secure_frame(key, f1, channel=7, rf_id=37)
+        u1 = ar_mod.unpack_secure_frame(key, f1, channel=8, rf_id=37)
         ok_tx = (
             f_raw == raw_p and len(f1) == 12
             and u1["ok"] and u1["payload4"] == raw_p
@@ -1265,22 +1266,22 @@ def verify_cc2500_ar(
     if ar.role in ("rx", "trx"):
         raw_p = bytes([0xD5, 0x09, 0x00, 0x00])
         if f1 is None:
-            f1 = ar_mod.pack_secure_frame(key, raw_p, ctr=65, tx_id=tx_id, channel=7, rf_id=37)
+            f1 = ar_mod.pack_secure_frame(key, raw_p, ctr=65, tx_id=tx_id, channel=8, rf_id=37)
         out_raw, _ = run_rx(raw_p, spec.flag_on_value)
         out1, atk1 = run_rx(f1, ar.flag_ar_value)
         out_rep, atk_rep = run_rx(f1, ar.flag_ar_value)
-        f2 = ar_mod.pack_secure_frame(key, bytes([0xA9, 0x0A, 0xBC, 0xFE]), ctr=66, tx_id=tx_id, channel=7, rf_id=37)
+        f2 = ar_mod.pack_secure_frame(key, bytes([0xA9, 0x0A, 0xBC, 0xFE]), ctr=66, tx_id=tx_id, channel=8, rf_id=37)
         bad = bytearray(f2); bad[0] ^= 1
         out_bad, atk_bad = run_rx(bytes(bad), ar.flag_ar_value)
         out2, atk2 = run_rx(f2, ar.flag_ar_value)
-        f_gap = ar_mod.pack_secure_frame(key, bytes([0xA9, 0x0F, 0xBC, 0x64]), ctr=2066, tx_id=tx_id, channel=7, rf_id=37)
+        f_gap = ar_mod.pack_secure_frame(key, bytes([0xA9, 0x0F, 0xBC, 0x64]), ctr=2066, tx_id=tx_id, channel=8, rf_id=37)
         out_g, atk_g = run_rx(f_gap, ar.flag_ar_value)
-        f_r1 = ar_mod.pack_secure_frame(key, raw_p, ctr=7500, tx_id=tx_id, channel=7, rf_id=37)
-        f_r2 = ar_mod.pack_secure_frame(key, raw_p, ctr=7501, tx_id=tx_id, channel=7, rf_id=37)
+        f_r1 = ar_mod.pack_secure_frame(key, raw_p, ctr=7500, tx_id=tx_id, channel=8, rf_id=37)
+        f_r2 = ar_mod.pack_secure_frame(key, raw_p, ctr=7501, tx_id=tx_id, channel=8, rf_id=37)
         out_r1, atk_r1 = run_rx(f_r1, ar.flag_ar_value)
         out_r2, atk_r2 = run_rx(f_r2, ar.flag_ar_value)
         other_tid = (tx_id + 1) & 3
-        f_s2 = ar_mod.pack_secure_frame(key, bytes([0xA9, 0x00, 0xBC, 0x50]), ctr=10, tx_id=other_tid, channel=7, rf_id=37)
+        f_s2 = ar_mod.pack_secure_frame(key, bytes([0xA9, 0x00, 0xBC, 0x50]), ctr=10, tx_id=other_tid, channel=8, rf_id=37)
         out_s2, atk_s2 = run_rx(f_s2, ar.flag_ar_value)
         ok_rx = (
             out_raw == raw_p
