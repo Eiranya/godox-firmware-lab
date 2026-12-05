@@ -79,9 +79,12 @@ class X3UsbTransport(private val context: Context) : TriggerTransport {
             openDevice(device)
         } else {
             updateStatus("请求 X3 USB 访问权限...", false)
+            val permIntent = Intent(ACTION_USB_PERMISSION).apply {
+                setPackage(context.packageName)
+            }
             val flags = PendingIntent.FLAG_UPDATE_CURRENT or
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
-            val pi = PendingIntent.getBroadcast(context, 0, Intent(ACTION_USB_PERMISSION), flags)
+            val pi = PendingIntent.getBroadcast(context, 0, permIntent, flags)
             usbManager.requestPermission(device, pi)
         }
     }
@@ -170,14 +173,28 @@ class X3UsbTransport(private val context: Context) : TriggerTransport {
         if (receiverRegistered) return
         val filter = IntentFilter().apply {
             addAction(ACTION_USB_PERMISSION)
+            addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
             addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            context.registerReceiver(usbReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            // 系统 UsbManager 跨进程回调必须使用 RECEIVER_EXPORTED
+            context.registerReceiver(usbReceiver, filter, Context.RECEIVER_EXPORTED)
         } else {
             context.registerReceiver(usbReceiver, filter)
         }
         receiverRegistered = true
+    }
+
+    fun inspectUsbBus(): String {
+        val list = usbManager.deviceList.values
+        if (list.isEmpty()) return "USB OTG 总线无设备（请检查数据线是否支持 OTG、X3 是否已开机）"
+        return list.joinToString("\n") { d ->
+            val match = if (d.vendorId == TriggerProtocol.X3_USB_VID && d.productId == TriggerProtocol.X3_USB_PID) " [★X3匹配]" else ""
+            val perm = if (usbManager.hasPermission(d)) "已授权" else "未授权"
+            "VID=0x%04X PID=0x%04X (%s, ifc=%d, %s)%s".format(
+                d.vendorId, d.productId, d.productName ?: d.deviceName, d.interfaceCount, perm, match
+            )
+        }
     }
 
     private fun updateStatus(msg: String, ok: Boolean) {

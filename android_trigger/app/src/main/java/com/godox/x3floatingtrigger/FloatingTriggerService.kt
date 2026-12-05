@@ -5,6 +5,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
@@ -48,6 +49,7 @@ class FloatingTriggerService : Service() {
 
     private lateinit var tvStatus: TextView
     private lateinit var tvDelay: TextView
+    private lateinit var tvDiag: TextView
     private lateinit var tvPower: TextView
     private lateinit var extraPanel: LinearLayout
 
@@ -65,7 +67,13 @@ class FloatingTriggerService : Service() {
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         delayMs = Prefs.getDelayMs(this)
         groupAPwr = Prefs.getGroupAPower(this)
-        startForeground(NOTIF_ID, buildNotification())
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(NOTIF_ID, buildNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            } else {
+                startForeground(NOTIF_ID, buildNotification())
+            }
+        }
         createFloatingPanel()
         TriggerHub.addListener(statusListener)
     }
@@ -172,7 +180,7 @@ class FloatingTriggerService : Service() {
             setPadding(dp(10), dp(8), dp(10), dp(8))
             setOnClickListener {
                 val ok = TriggerHub.fire(1)
-                if (!ok) Toast.makeText(this@FloatingTriggerService, "未连接引闪器", Toast.LENGTH_SHORT).show()
+                setDiag(if (ok) "⚡ TEST 发送成功" else "❌ TEST 失败：请先连 X3/X3Pro")
             }
         }
         val lpShutter = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
@@ -182,7 +190,7 @@ class FloatingTriggerService : Service() {
         mainRow.addView(btnTest)
         container.addView(mainRow)
 
-        // 延迟微调行：-5  -1  Δt=65ms  +1  +5
+        // 延迟微调行：-50 -10 Δt +10 +50
         val delayRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -193,12 +201,23 @@ class FloatingTriggerService : Service() {
             setTextColor(Color.WHITE)
             setPadding(dp(4), 0, dp(4), 0)
         }
-        delayRow.addView(makeMiniBtn("-5") { adjustDelay(-5) })
-        delayRow.addView(makeMiniBtn("-1") { adjustDelay(-1) })
+        delayRow.addView(makeMiniBtn("-50") { adjustDelay(-50) })
+        delayRow.addView(makeMiniBtn("-10") { adjustDelay(-10) })
         delayRow.addView(tvDelay)
-        delayRow.addView(makeMiniBtn("+1") { adjustDelay(1) })
-        delayRow.addView(makeMiniBtn("+5") { adjustDelay(5) })
+        delayRow.addView(makeMiniBtn("+10") { adjustDelay(10) })
+        delayRow.addView(makeMiniBtn("+50") { adjustDelay(50) })
         container.addView(delayRow)
+
+        // 实时诊断状态行
+        tvDiag = TextView(this).apply {
+            text = "就绪 · 点 ⚙ 标定原厂快门位置"
+            textSize = 10f
+            setTextColor(Color.parseColor("#93C5FD"))
+            setPadding(0, dp(3), 0, 0)
+            maxWidth = dp(215)
+            isSingleLine = true
+        }
+        container.addView(tvDiag)
 
         // 折叠扩展区：标定快门坐标 + A 组功率 + 造型灯 + 同步提示
         extraPanel = LinearLayout(this).apply {
@@ -267,9 +286,13 @@ class FloatingTriggerService : Service() {
         }
 
     private fun adjustDelay(delta: Int) {
-        delayMs = (delayMs + delta).coerceIn(0, 500)
+        delayMs = (delayMs + delta).coerceIn(0, 1000)
         Prefs.setDelayMs(this, delayMs)
         tvDelay.text = "Δt ${delayMs}ms"
+    }
+
+    private fun setDiag(msg: String) {
+        rootView?.post { tvDiag.text = msg }
     }
 
     private fun adjustGroupAPower(delta: Int) {
@@ -287,24 +310,38 @@ class FloatingTriggerService : Service() {
 
     /**
      * 核心同步流程：
-     * 1. 无障碍服务立即点击标定的原厂相机快门位置 (x, y)
-     * 2. 高精度调度器等待 Δt 毫秒后触发 X3 (USB) 或 X3 Pro (BLE) 发射 2.4G 引闪
+     * 1. 无障碍服务以 45ms 点击标定的原厂相机快门位置 (x, y)
+     * 2. 在手指抬起 (onCompleted) 瞬间开始高精度计时 Δt 毫秒后触发 X3 (USB) 或 X3 Pro (BLE) 引闪
      */
     private fun triggerSyncedShot() {
         val acc = ShutterAccessibilityService.instance
         if (acc == null) {
-            Toast.makeText(this, "请先开启“神牛悬浮引闪快门联动”无障碍服务", Toast.LENGTH_SHORT).show()
+            setDiag("❌ 无障碍未开启！请到设置打开快门联动")
+            Toast.makeText(this, "请先开启“神牛悬浮引闪快门联动”无障碍服务", Toast.LENGTH_LONG).show()
             return
         }
-        if (!TriggerHub.connected) {
-            Toast.makeText(this, "引闪器未连接，仅触发相机快门", Toast.LENGTH_SHORT).show()
-        }
         val (sx, sy) = Prefs.getShutterPos(this)
-        acc.tapShutter(sx, sy)
         val waitMs = delayMs.toLong()
-        scheduler.schedule({
-            TriggerHub.fire(1)
-        }, waitMs, TimeUnit.MILLISECONDS)
+        setDiag("点击(${sx.toInt()},${sy.toInt()}) → 等${waitMs}ms...")
+        val dispatched = acc.tapShutter(
+            sx,
+            sy,
+            onCompleted = {
+                scheduler.schedule({
+                    val ok = TriggerHub.fire(1)
+                    setDiag(
+                        if (ok) "✅ 快门+引闪完成 (Δt=${waitMs}ms)"
+                        else "⚠️ 快门已点，但引闪器未连接"
+                    )
+                }, waitMs, TimeUnit.MILLISECONDS)
+            },
+            onCancelled = {
+                setDiag("⚠️ 快门点击被系统取消，请重新标定")
+            }
+        )
+        if (!dispatched) {
+            setDiag("❌ 无障碍手势派发失败，请重启无障碍")
+        }
     }
 
     private fun showCrosshairCalibrator() {

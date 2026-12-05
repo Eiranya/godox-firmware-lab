@@ -16,7 +16,7 @@ object Prefs {
 
     fun setDelayMs(ctx: Context, ms: Int) {
         ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
-            .edit().putInt(KEY_DELAY_MS, ms.coerceIn(0, 500)).apply()
+            .edit().putInt(KEY_DELAY_MS, ms.coerceIn(0, 1000)).apply()
     }
 
     fun getShutterPos(ctx: Context): Pair<Float, Float> {
