@@ -89,7 +89,12 @@ class FloatingTriggerService : Service() {
 
     private val statusListener: (String, Boolean) -> Unit = { msg, ok ->
         panelView?.post {
-            tvStatus.text = if (ok) "● $msg" else "○ $msg"
+            val shortMsg = when {
+                ok && msg.contains("X3 Pro", ignoreCase = true) -> "X3Pro BLE"
+                ok && msg.contains("X3", ignoreCase = true) -> "X3 USB"
+                else -> msg.take(14)
+            }
+            tvStatus.text = if (ok) "● $shortMsg" else "○ $shortMsg"
             tvStatus.setTextColor(Color.parseColor(if (ok) "#4ADE80" else "#FBBF24"))
         }
     }
@@ -115,6 +120,13 @@ class FloatingTriggerService : Service() {
         createControlPanel()
         createBigShutterButton()
         TriggerHub.addListener(statusListener)
+        // 启动时立即自动检测引闪器，并每 2.5 秒巡检热插拔断线自动重连
+        TriggerHub.autoDetectAndConnect(this, force = true)
+        scheduler.scheduleAtFixedRate({
+            if (!TriggerHub.connected) {
+                TriggerHub.autoDetectAndConnect(this@FloatingTriggerService)
+            }
+        }, 2500L, 2500L, TimeUnit.MILLISECONDS)
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -192,7 +204,9 @@ class FloatingTriggerService : Service() {
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             overlayWindowType(),
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -201,7 +215,7 @@ class FloatingTriggerService : Service() {
         }
 
         val outerRing = FrameLayout(this).apply {
-            background = makeBg("#6610141D", 44, "#CCF59E0B", 2)
+            background = makeBg("#770B1220", 44, "#CC00D4FF", 2)
             setPadding(dp(6), dp(6), dp(6), dp(6))
         }
         bigShutterInner = TextView(this).apply {
@@ -209,8 +223,8 @@ class FloatingTriggerService : Service() {
             textSize = 17f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#0B0D12"))
-            background = makeBg("#F2F59E0B", 36, "#FEF08A", 2)
+            setTextColor(Color.parseColor("#050A14"))
+            background = makeBg("#F200D4FF", 36, "#BAE6FD", 2)
             width = dp(66)
             height = dp(66)
         }
@@ -279,7 +293,9 @@ class FloatingTriggerService : Service() {
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             overlayWindowType(),
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -294,8 +310,8 @@ class FloatingTriggerService : Service() {
             text = "⚙"
             textSize = 18f
             gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#F59E0B"))
-            background = makeBg("#E610141D", 20, "#F59E0B", 1)
+            setTextColor(Color.parseColor("#00D4FF"))
+            background = makeBg("#E60B1220", 20, "#00D4FF", 1)
             width = dp(40)
             height = dp(40)
             visibility = View.GONE
@@ -306,7 +322,7 @@ class FloatingTriggerService : Service() {
 
         fullCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = makeBg("#E610141D", 14, "#40F59E0B", 1)
+            background = makeBg("#E60B1220", 14, "#5500D4FF", 1)
             setPadding(dp(9), dp(7), dp(9), dp(8))
         }
 
@@ -438,6 +454,26 @@ class FloatingTriggerService : Service() {
             setOnClickListener { showCrosshairCalibrator() }
         }
         extraPanel.addView(btnCalib)
+
+        val btnAi = TextView(this).apply {
+            text = "🎨 幻梦 AI 修图（直修刚拍照片）"
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor("#FBBF24"))
+            background = makeBg("#261D0D", 9, "#F59E0B")
+            setPadding(dp(10), dp(7), dp(10), dp(7))
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(6)
+            }
+            setOnClickListener {
+                val i = Intent(this@FloatingTriggerService, AiRetouchActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivity(i)
+            }
+        }
+        extraPanel.addView(btnAi)
 
         val pwrRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -698,32 +734,53 @@ class FloatingTriggerService : Service() {
                     return@execute
                 }
 
-                // 阶段 2：在命中区间内 10ms 步进单闪精细扫描
+                // 阶段 2：在命中区间内 15ms 步进单闪精扫，越过前帘起扫期锁定全画幅均匀区！
                 val fineSamples = mutableListOf<SyncAnalyzer.SweepSample>()
-                val fineList = SyncAnalyzer.buildFineSweep10ms(hitStartMs)
+                val fineList = SyncAnalyzer.buildFineSweep(hitStartMs)
                 for ((idx, tMs) in fineList.withIndex()) {
                     if (!sweeping.get()) break
-                    setDiag("✨ [2/2] 10ms精扫 ${idx + 1}/${fineList.size} (${tMs}ms)...", "#38BDF8")
+                    setDiag("✨ [2/2] 精扫 ${idx + 1}/${fineList.size} (${tMs}ms)...", "#38BDF8")
                     val zones = shootWithPulseOffsets(listOf(tMs))
                     if (zones != null) {
                         val a = SyncAnalyzer.analyzeWithBaseline(zones, baseZones)
                         fineSamples.add(SyncAnalyzer.SweepSample(tMs, a))
+                        if (a.verdict == SyncAnalyzer.SyncVerdict.PERFECT && fineSamples.count { it.analysis.verdict == SyncAnalyzer.SyncVerdict.PERFECT } >= 2) {
+                            break
+                        }
                     }
                     Thread.sleep(420)
+                }
+
+                // 若精扫末尾仍是前帘偏早半边亮 (TOO_EARLY)，自动向右延伸找真正的全亮区！
+                val hasPerfectAlready = fineSamples.any { it.analysis.verdict == SyncAnalyzer.SyncVerdict.PERFECT }
+                val lastSample = fineSamples.maxByOrNull { it.delayMs }
+                if (sweeping.get() && !hasPerfectAlready && lastSample != null && lastSample.analysis.verdict == SyncAnalyzer.SyncVerdict.TOO_EARLY) {
+                    val extList = SyncAnalyzer.buildExtendRightSweep(lastSample.delayMs)
+                    for ((idx, tMs) in extList.withIndex()) {
+                        if (!sweeping.get()) break
+                        setDiag("✨ [延伸] 避开前帘 ${idx + 1}/${extList.size} (${tMs}ms)...", "#38BDF8")
+                        val zones = shootWithPulseOffsets(listOf(tMs))
+                        if (zones != null) {
+                            val a = SyncAnalyzer.analyzeWithBaseline(zones, baseZones)
+                            fineSamples.add(SyncAnalyzer.SweepSample(tMs, a))
+                            if (a.verdict == SyncAnalyzer.SyncVerdict.PERFECT) break
+                        }
+                        Thread.sleep(420)
+                    }
                 }
 
                 val best = SyncAnalyzer.pickBestFromSweep(fineSamples)
                 if (best != null && best.hitFlash) {
                     setDelayAbsolute(best.bestDelayMs)
                     val a = best.bestSample.analysis
-                    val msg = "✨ 锁定 Δt=${best.bestDelayMs}ms (Δ+${a.deltaLuma.toInt()} 匀${(a.uniformity * 100).toInt()}%)"
-                    Prefs.setLastCalibSummary(this, "$msg · 宽扫命中${hitStartMs}ms区间")
-                    setDiag(msg, "#4ADE80")
+                    val tag = if (best.hasPerfectFrame) "🟢全亮锁定" else "🟡已推离前帘"
+                    val msg = "$tag Δt=${best.bestDelayMs}ms (Δ+${a.deltaLuma.toInt()} 匀${(a.uniformity * 100).toInt()}%)"
+                    Prefs.setLastCalibSummary(this, "$msg · 推荐1/8s单闪")
+                    setDiag(msg, if (best.hasPerfectFrame) "#4ADE80" else "#FBBF24")
                 } else {
-                    // 宽扫 3 连命中但单闪没吃满 -> 说明快门略快或有轻微抖动，自动定在宽扫中心并建议开双闪
-                    val fallback = hitStartMs + 20
+                    val fallback = hitStartMs + 45
                     setDelayAbsolute(fallback)
-                    val msg = "⚡ 定在 ${fallback}ms (建议开「双闪」或把快门调慢到1/15s)"
+                    val msg = "⚡ 建议 Δt=${fallback}ms (快门调至1/8s并切回单闪)"
                     Prefs.setLastCalibSummary(this, msg)
                     setDiag(msg, "#FBBF24")
                 }

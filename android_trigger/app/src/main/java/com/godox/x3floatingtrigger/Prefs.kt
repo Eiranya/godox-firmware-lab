@@ -19,6 +19,10 @@ object Prefs {
     private const val KEY_AUTO_MONITOR = "auto_monitor_sync"
     private const val KEY_DOUBLE_FLASH = "double_flash_envelope"
     private const val KEY_LAST_CALIB = "last_calib_summary"
+    private const val KEY_AI_PROVIDER = "ai_provider"
+    private const val KEY_AI_BASE_URL = "ai_base_url"
+    private const val KEY_AI_API_KEY = "ai_api_key"
+    private const val KEY_AI_MODEL = "ai_model"
 
     fun isLandscape(ctx: Context): Boolean {
         val dm = ctx.resources.displayMetrics
@@ -132,5 +136,44 @@ object Prefs {
     fun setLastCalibSummary(ctx: Context, text: String) {
         ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
             .edit().putString(KEY_LAST_CALIB, text).apply()
+    }
+
+    fun getAiProvider(ctx: Context): AiRetouchClient.Provider {
+        val raw = ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
+            .getString(KEY_AI_PROVIDER, AiRetouchClient.Provider.OPENAI_COMPAT.name)
+        return runCatching { AiRetouchClient.Provider.valueOf(raw ?: "") }
+            .getOrDefault(AiRetouchClient.Provider.OPENAI_COMPAT)
+    }
+
+    fun setAiProvider(ctx: Context, p: AiRetouchClient.Provider) {
+        ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
+            .edit().putString(KEY_AI_PROVIDER, p.name).apply()
+    }
+
+    fun getAiBaseUrl(ctx: Context): String =
+        ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
+            .getString(KEY_AI_BASE_URL, getAiProvider(ctx).defaultUrl) ?: ""
+
+    fun setAiBaseUrl(ctx: Context, url: String) {
+        ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
+            .edit().putString(KEY_AI_BASE_URL, url.trim()).apply()
+    }
+
+    fun getAiApiKey(ctx: Context): String =
+        ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
+            .getString(KEY_AI_API_KEY, "") ?: ""
+
+    fun setAiApiKey(ctx: Context, key: String) {
+        ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
+            .edit().putString(KEY_AI_API_KEY, key.trim()).apply()
+    }
+
+    fun getAiModel(ctx: Context): String =
+        ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
+            .getString(KEY_AI_MODEL, getAiProvider(ctx).defaultModel) ?: ""
+
+    fun setAiModel(ctx: Context, model: String) {
+        ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
+            .edit().putString(KEY_AI_MODEL, model.trim()).apply()
     }
 }

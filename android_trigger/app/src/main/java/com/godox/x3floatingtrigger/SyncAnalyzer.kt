@@ -6,21 +6,24 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * 闪光同步视觉分析器 v3（宽包络 3 连探针无缝粗扫 + 10ms 单闪精扫 + 差分基准）：
+ * 闪光同步视觉分析器 v4（前帘起扫精准定位 + 全亮区自动延伸 + 目标快门中心换算）：
  *
- * 彻底解决「完全卡不到点」的两大物理难题：
- * 1. 宽包络粗扫：覆盖 0..720ms，每档 T 发射 [T, T+20ms, T+40ms] 三连探针（60ms 无缝宽带），
- *    无论手机快门滞后在 0..720ms 的哪一毫秒，都不可能从步进缝隙中漏过去！
- * 2. 10ms 单闪精扫：粗扫命中区间 [hitT, hitT+60ms] 后，自动在 [hitT-10 .. hitT+50] 以 10ms 步进单闪精测，
- *    通过能量加权质心锁定曝光窗口正中心！
- * 3. 无闪光环境光基准差分（ΔLuma = 实拍 - 基准），彻底杜绝室内环境光误判。
+ * 基于 OPPO 实机 1s 快门 Δt=149ms 半边亮实证：
+ * - 0..135ms：未开快门 (NO_FLASH)
+ * - 135..165ms：前帘起扫期 (TOO_EARLY，半边亮半边暗)
+ * - 170ms+：全画幅 100% 敞开区 (PERFECT)
+ *
+ * v4 核心改进：
+ * 1. 全画幅均匀帧 (PERFECT) 权重绝对碾压半边亮帧 (TOO_EARLY/TOO_LATE)，绝不再被高亮度半边帧骗停！
+ * 2. 若精扫区间末尾仍为 TOO_EARLY（刚过前帘一半），自动向右延伸探测 (+30/+60/+95ms) 直到找到真正的 PERFECT 全亮帧！
+ * 3. 支持按目标快门速度（1/8s, 1/10s, 1/15s, 1s）自动计算避开前帘起扫的安全中心 Δt！
  */
 object SyncAnalyzer {
 
     enum class SyncVerdict {
         PERFECT,       // 全画幅均匀吃满闪光
-        TOO_EARLY,     // 顶部/左侧偏亮 -> 偏早，应增大 Δt
-        TOO_LATE,      // 底部/右侧偏亮 -> 偏晚，应减小 Δt
+        TOO_EARLY,     // 前帘刚扫一半（半边亮）-> 必须继续增大 Δt
+        TOO_LATE,      // 后帘刚扫一半（另一半亮）-> 必须减小 Δt
         NO_FLASH,      // 与环境基准无明显亮度增量 -> 未吃上闪光
         BAND_MIDDLE    // 仅中间亮带 -> 快门速度过快
     }
@@ -54,20 +57,39 @@ object SyncAnalyzer {
         val bestDelayMs: Int,
         val bestSample: SweepSample,
         val hitFlash: Boolean,
+        val hasPerfectFrame: Boolean,
         val allSamples: List<SweepSample>
     )
 
     /** 阶段 1：12 档无缝宽包络粗扫起点（每档发 T / T+20 / T+40ms，无缝覆盖 0..720ms） */
     val WIDE_PROBE_STARTS_MS = listOf(0, 60, 120, 180, 240, 300, 360, 420, 480, 540, 600, 660)
-
-    /** 宽包络每档内的 3 连探针相对偏移 */
     val WIDE_PROBE_OFFSETS_MS = listOf(0, 20, 40)
 
-    /** 阶段 2：在命中的 60ms 区间内以 10ms 步进做单闪精细扫描 */
-    fun buildFineSweep10ms(coarseStartMs: Int): List<Int> {
-        return listOf(-10, 0, 10, 20, 30, 40, 50)
+    /** 阶段 2：命中粗扫区间后，以 15ms 步进单闪扫描（并多向右覆盖 +75ms 确保越过前帘起扫期！） */
+    fun buildFineSweep(coarseStartMs: Int): List<Int> {
+        return listOf(-10, 5, 20, 35, 50, 65, 85)
             .map { (coarseStartMs + it).coerceIn(0, 1000) }
             .distinct()
+    }
+
+    /** 若精扫末尾仍是 TOO_EARLY，生成继续向右推进找全亮区的延伸点 */
+    fun buildExtendRightSweep(lastTestedMs: Int): List<Int> {
+        return listOf(25, 55, 90)
+            .map { (lastTestedMs + it).coerceIn(0, 1000) }
+            .distinct()
+    }
+
+    /**
+     * 已知实测最早进入全亮区的时刻 firstFullOpenMs（或前帘半开时刻），
+     * 按日常目标快门速度（如 1/8s=125ms, 1/10s=100ms, 1/15s=66ms）推荐稳妥安全中心 Δt。
+     */
+    fun recommendSafeDelayForShutter(firstFullOpenMs: Int, shutterDenom: Int): Int {
+        val shutterMs = (1000.0 / shutterDenom.coerceAtLeast(1)).roundToInt()
+        val readoutMargin = 32
+        val safeWindow = (shutterMs - readoutMargin).coerceAtLeast(10)
+        // 落在全开窗口的 ~45% 位置，最大化抗 ±25ms 系统抖动余量
+        val offset = (safeWindow * 0.45).roundToInt().coerceIn(15, 80)
+        return (firstFullOpenMs + offset).coerceIn(0, 1000)
     }
 
     fun extractZones(luma: IntArray, width: Int, height: Int): ZoneMetrics {
@@ -141,14 +163,17 @@ object SyncAnalyzer {
         val uniformity = min(vUnif, hUnif)
 
         val effectiveDelta = deltaAvg.coerceAtLeast(0.0)
-        val score = effectiveDelta * (0.25 + 0.75 * uniformity)
+        // v4：大幅提高均匀度权重（uniformity^2），彻底防止“超亮半边图”打败“全屏均匀图”！
+        val score = effectiveDelta * (0.10 + 0.90 * uniformity * uniformity)
 
         val noFlashThreshold = if (baseline != null) 10.0 else 30.0
         val peakThreshold = if (baseline != null) 15.0 else 38.0
 
         val diffV = dTop - dBot
-        val diffH = dLeft - dRight
-        val mainDiff = if (abs(diffV) >= abs(diffH)) diffV else diffH
+        val diffH = dRight - dLeft   // OPPO 竖屏前帘从右往左扫，右亮左暗同样是偏早！
+        val absV = abs(diffV)
+        val absH = abs(diffH)
+        val mainDiff = if (absH >= absV) diffH else diffV
 
         return when {
             peakDelta < peakThreshold && effectiveDelta < noFlashThreshold -> FrameAnalysis(
@@ -156,39 +181,39 @@ object SyncAnalyzer {
                 SyncVerdict.NO_FLASH, 0,
                 "🔴 未吃上闪光 (Δ亮 ${deltaAvg.roundToInt()})"
             )
-            uniformity >= 0.72 && effectiveDelta >= noFlashThreshold -> FrameAnalysis(
+            uniformity >= 0.74 && effectiveDelta >= noFlashThreshold -> FrameAnalysis(
                 shot, deltaAvg, uniformity, score,
                 SyncVerdict.PERFECT, 0,
-                "🟢 同步完美 (+${effectiveDelta.roundToInt()} 匀${(uniformity * 100).roundToInt()}%)"
+                "🟢 全画幅同步 (+${effectiveDelta.roundToInt()} 匀${(uniformity * 100).roundToInt()}%)"
             )
             mainDiff > 14.0 -> {
                 val step = when {
-                    mainDiff > 50.0 -> 20
-                    mainDiff > 26.0 -> 12
-                    else -> 8
+                    mainDiff > 60.0 -> 35
+                    mainDiff > 30.0 -> 25
+                    else -> 15
                 }
                 FrameAnalysis(
                     shot, deltaAvg, uniformity, score,
                     SyncVerdict.TOO_EARLY, +step,
-                    "🟡 偏早半边亮 (+${effectiveDelta.roundToInt()}) → +${step}ms"
+                    "🟡 前帘偏早半边亮 (+${effectiveDelta.roundToInt()}) → 应 +${step}ms"
                 )
             }
             mainDiff < -14.0 -> {
                 val step = when {
-                    abs(mainDiff) > 50.0 -> 20
-                    abs(mainDiff) > 26.0 -> 12
-                    else -> 8
+                    abs(mainDiff) > 60.0 -> 35
+                    abs(mainDiff) > 30.0 -> 25
+                    else -> 15
                 }
                 FrameAnalysis(
                     shot, deltaAvg, uniformity, score,
                     SyncVerdict.TOO_LATE, -step,
-                    "🟡 偏晚半边亮 (+${effectiveDelta.roundToInt()}) → -${step}ms"
+                    "🟡 后帘偏晚半边亮 (+${effectiveDelta.roundToInt()}) → 应 -${step}ms"
                 )
             }
             (dMid > dTop + 14.0 && dMid > dBot + 14.0) || (dCenter > dLeft + 14.0 && dCenter > dRight + 14.0) -> FrameAnalysis(
                 shot, deltaAvg, uniformity, score,
                 SyncVerdict.BAND_MIDDLE, 0,
-                "🟠 中间亮带 (+${effectiveDelta.roundToInt()}) · 建议快门1/15s"
+                "🟠 中间亮带 (+${effectiveDelta.roundToInt()}) · 请把快门调慢至1/8s"
             )
             else -> FrameAnalysis(
                 shot, deltaAvg, uniformity, score,
@@ -198,33 +223,34 @@ object SyncAnalyzer {
         }
     }
 
+    /**
+     * v4 择优策略：
+     * 1. 若存在 PERFECT（全画幅均匀）帧：只在 PERFECT 帧中择优，若有多档 PERFECT 则取窗口安全中心（偏离前帘至少 +20ms）！
+     * 2. 若全是半边亮帧：按 suggestedDeltaMs 主动推离边缘（+35ms）避免停在起扫线上！
+     */
     fun pickBestFromSweep(samples: List<SweepSample>): SweepResult? {
         if (samples.isEmpty()) return null
-        val scored = samples.sortedByDescending { s ->
-            val bonus = when (s.analysis.verdict) {
-                SyncVerdict.PERFECT -> 35.0
-                SyncVerdict.TOO_EARLY, SyncVerdict.TOO_LATE -> 12.0
-                SyncVerdict.BAND_MIDDLE -> 6.0
-                SyncVerdict.NO_FLASH -> -50.0
-            }
-            s.analysis.score + bonus
-        }
-        val best = scored.first()
-        val hitFlash = best.analysis.verdict != SyncVerdict.NO_FLASH
-        if (!hitFlash) return SweepResult(best.delayMs, best, false, samples)
 
-        val neighbors = samples.filter {
-            it.analysis.verdict != SyncVerdict.NO_FLASH &&
-                abs(it.delayMs - best.delayMs) <= 35 &&
-                it.analysis.score >= best.analysis.score * 0.65
+        val perfects = samples.filter { it.analysis.verdict == SyncVerdict.PERFECT }
+        if (perfects.isNotEmpty()) {
+            val sortedP = perfects.sortedBy { it.delayMs }
+            val bestP = perfects.maxByOrNull { it.analysis.score }!!
+            val targetMs = if (sortedP.size >= 2) {
+                // 取全部全亮帧的中位数偏右一点，彻底避开前帘起扫边缘
+                val midIdx = sortedP.size / 2
+                sortedP[midIdx].delayMs
+            } else {
+                bestP.delayMs
+            }
+            return SweepResult(targetMs.coerceIn(0, 1000), bestP, true, true, samples)
         }
-        val refined = if (neighbors.size >= 2) {
-            val wSum = neighbors.sumOf { it.analysis.score.coerceAtLeast(1.0) }
-            val weighted = neighbors.sumOf { it.delayMs * it.analysis.score.coerceAtLeast(1.0) } / wSum
-            weighted.roundToInt().coerceIn(0, 1000)
-        } else {
-            (best.delayMs + best.analysis.suggestedDeltaMs).coerceIn(0, 1000)
+
+        val hits = samples.filter { it.analysis.verdict != SyncVerdict.NO_FLASH }
+        if (hits.isEmpty()) {
+            return SweepResult(samples.first().delayMs, samples.first(), false, false, samples)
         }
-        return SweepResult(refined, best, true, samples)
+        val bestHit = hits.maxByOrNull { it.analysis.score }!!
+        val pushed = (bestHit.delayMs + bestHit.analysis.suggestedDeltaMs).coerceIn(0, 1000)
+        return SweepResult(pushed, bestHit, true, false, samples)
     }
 }
