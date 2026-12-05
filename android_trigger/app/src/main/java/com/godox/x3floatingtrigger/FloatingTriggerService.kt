@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
@@ -17,6 +18,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -25,12 +27,15 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.abs
 
 /**
- * 悬浮窗引闪服务 v1.1.0：
- * - 支持一键折叠为极简悬浮球（⚡）不挡取景，点击即展开
- * - 内置「✨ 自动测延迟」一键阶梯扫描（20ms..285ms），读取刚拍照片三区亮度自动锁定最优 Δt
- * - 内置「自动纠偏」实时监测：每次拍完自动检测卷帘偏移（顶部亮+ms / 底部亮-ms）并自动微调 Δt
+ * 悬浮窗引闪服务 v1.3.0：
+ * 1. 双窗口设计：
+ *    - 独立超大号圆形「⚡ 拍」悬浮快门键（76dp，可自由拖拽，横竖屏独立记忆位置，长按试闪）
+ *    - 紧凑参数控制面板（支持横屏/竖屏自动适配坐标与位置、可一键折叠为小圆点）
+ * 2. 横竖屏双套快门标定坐标：旋转手机自动切换竖屏/横屏标定好的原厂相机快门位置！
+ * 3. v3 宽包络 3 连探针无缝粗扫 (0..720ms) + 10ms 单闪精扫锁中心 + 可选双闪抗抖动包络。
  */
 class FloatingTriggerService : Service() {
 
@@ -41,35 +46,49 @@ class FloatingTriggerService : Service() {
 
     private lateinit var wm: WindowManager
     private lateinit var photoMonitor: PhotoSyncMonitor
-    private var rootView: View? = null
-    private var crosshairView: View? = null
+
+    // 窗口 1：控制面板
+    private var panelView: View? = null
     private lateinit var panelParams: WindowManager.LayoutParams
+
+    // 窗口 2：独立大号圆形快门按钮
+    private var bigShutterView: View? = null
+    private lateinit var bigShutterParams: WindowManager.LayoutParams
+    private lateinit var bigShutterInner: TextView
+
+    // 窗口 3：快门位置标定红圈
+    private var crosshairView: View? = null
 
     private val scheduler = Executors.newSingleThreadScheduledExecutor()
     private val worker = Executors.newSingleThreadExecutor()
     private val sweeping = AtomicBoolean(false)
+
     @Volatile
     private var cachedBaseline: SyncAnalyzer.ZoneMetrics? = null
 
-    private var delayMs: Int = 65
+    private var delayMs: Int = 120
     private var groupAPwr: Int = 50
     private var modelingOn: Boolean = false
     private var autoMonitorOn: Boolean = true
+    private var doubleFlashOn: Boolean = false
     private var expandedSettings: Boolean = false
     private var minimized: Boolean = false
 
     private lateinit var fullCard: LinearLayout
     private lateinit var miniOrb: TextView
     private lateinit var tvStatus: TextView
+    private lateinit var tvOrientBadge: TextView
     private lateinit var tvDelay: TextView
     private lateinit var tvAutoChip: TextView
+    private lateinit var tvDoubleChip: TextView
     private lateinit var tvDiag: TextView
     private lateinit var tvPower: TextView
     private lateinit var btnSweep: TextView
+    private lateinit var btnCalib: TextView
     private lateinit var extraPanel: LinearLayout
 
     private val statusListener: (String, Boolean) -> Unit = { msg, ok ->
-        rootView?.post {
+        panelView?.post {
             tvStatus.text = if (ok) "● $msg" else "○ $msg"
             tvStatus.setTextColor(Color.parseColor(if (ok) "#4ADE80" else "#FBBF24"))
         }
@@ -84,6 +103,7 @@ class FloatingTriggerService : Service() {
         delayMs = Prefs.getDelayMs(this)
         groupAPwr = Prefs.getGroupAPower(this)
         autoMonitorOn = Prefs.isAutoMonitorEnabled(this)
+        doubleFlashOn = Prefs.isDoubleFlashEnabled(this)
 
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -92,16 +112,39 @@ class FloatingTriggerService : Service() {
                 startForeground(NOTIF_ID, buildNotification())
             }
         }
-        createFloatingPanel()
+        createControlPanel()
+        createBigShutterButton()
         TriggerHub.addListener(statusListener)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // 横屏 <-> 竖屏旋转时，自动切换快门坐标、重置大按钮到对应方向记忆位置并防止面板越界
+        val land = newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE || Prefs.isLandscape(this)
+        panelView?.post {
+            refreshOrientationBadge(land)
+            val dm = resources.displayMetrics
+            panelParams.x = panelParams.x.coerceIn(dp(6), (dm.widthPixels - dp(220)).coerceAtLeast(dp(6)))
+            panelParams.y = panelParams.y.coerceIn(dp(20), (dm.heightPixels - dp(120)).coerceAtLeast(dp(20)))
+            panelView?.let { runCatching { wm.updateViewLayout(it, panelParams) } }
+
+            val (bx, by) = Prefs.getBigBtnPos(this, land)
+            bigShutterParams.x = bx.coerceIn(dp(6), (dm.widthPixels - dp(84)).coerceAtLeast(dp(6)))
+            bigShutterParams.y = by.coerceIn(dp(20), (dm.heightPixels - dp(84)).coerceAtLeast(dp(20)))
+            bigShutterView?.let { runCatching { wm.updateViewLayout(it, bigShutterParams) } }
+
+            setDiag(if (land) "已切换【横屏】快门坐标" else "已切换【竖屏】快门坐标", "#7DD3FC")
+        }
     }
 
     override fun onDestroy() {
         sweeping.set(false)
         TriggerHub.removeListener(statusListener)
         removeCrosshair()
-        rootView?.let { runCatching { wm.removeView(it) } }
-        rootView = null
+        panelView?.let { runCatching { wm.removeView(it) } }
+        bigShutterView?.let { runCatching { wm.removeView(it) } }
+        panelView = null
+        bigShutterView = null
         scheduler.shutdownNow()
         worker.shutdownNow()
         super.onDestroy()
@@ -113,81 +156,186 @@ class FloatingTriggerService : Service() {
             (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).createNotificationChannel(ch)
         }
         return NotificationCompat.Builder(this, CH_ID)
-            .setSmallIcon(android.R.drawable.ic_menu_camera)
+            .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle("神牛 X3/X3Pro 悬浮引闪运行中")
-            .setContentText("专业模式建议 1/15s~1/30s · 支持自动监测与校准闪光延迟")
+            .setContentText("支持横竖屏独立快门标定 · 独立大号圆形快门按钮")
             .setOngoing(true)
             .build()
     }
 
-    private fun dp(v: Int): Int =
-        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
-
-    private fun makeBg(colorHex: String, radiusDp: Int = 14, strokeHex: String? = null): GradientDrawable =
-        GradientDrawable().apply {
-            setColor(Color.parseColor(colorHex))
-            if (strokeHex != null) setStroke(dp(1), Color.parseColor(strokeHex))
-            cornerRadius = dp(radiusDp).toFloat()
-        }
-
-    private fun createFloatingPanel() {
-        val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+    private fun overlayWindowType(): Int =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
         } else {
             @Suppress("DEPRECATION")
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
-        panelParams = WindowManager.LayoutParams(
+    private fun dp(v: Int): Int =
+        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
+
+    private fun makeBg(colorHex: String, radiusDp: Int = 14, strokeHex: String? = null, strokeDp: Int = 1): GradientDrawable =
+        GradientDrawable().apply {
+            setColor(Color.parseColor(colorHex))
+            if (strokeHex != null) setStroke(dp(strokeDp), Color.parseColor(strokeHex))
+            cornerRadius = dp(radiusDp).toFloat()
+        }
+
+    /**
+     * 窗口 2：独立超大号圆形快门按钮（76dp x 76dp）
+     * 短按 = 同步拍照 + 引闪；长按 = TEST 试闪；按住拖动可任意摆放。
+     */
+    private fun createBigShutterButton() {
+        val land = Prefs.isLandscape(this)
+        val (bx, by) = Prefs.getBigBtnPos(this, land)
+        bigShutterParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
-            overlayType,
+            overlayWindowType(),
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = dp(12)
-            y = dp(110)
+            x = bx
+            y = by
+        }
+
+        val outerRing = FrameLayout(this).apply {
+            background = makeBg("#6610141D", 44, "#CCF59E0B", 2)
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+        }
+        bigShutterInner = TextView(this).apply {
+            text = "⚡\n拍"
+            textSize = 17f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor("#0B0D12"))
+            background = makeBg("#F2F59E0B", 36, "#FEF08A", 2)
+            width = dp(66)
+            height = dp(66)
+        }
+        outerRing.addView(bigShutterInner)
+
+        var initX = 0
+        var initY = 0
+        var touchX = 0f
+        var touchY = 0f
+        var downTime = 0L
+        var moved = false
+
+        outerRing.setOnTouchListener { _, ev ->
+            when (ev.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    initX = bigShutterParams.x
+                    initY = bigShutterParams.y
+                    touchX = ev.rawX
+                    touchY = ev.rawY
+                    downTime = System.currentTimeMillis()
+                    moved = false
+                    bigShutterInner.scaleX = 0.92f
+                    bigShutterInner.scaleY = 0.92f
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = (ev.rawX - touchX).toInt()
+                    val dy = (ev.rawY - touchY).toInt()
+                    if (abs(dx) > 10 || abs(dy) > 10) moved = true
+                    if (moved) {
+                        bigShutterParams.x = initX + dx
+                        bigShutterParams.y = initY + dy
+                        wm.updateViewLayout(outerRing, bigShutterParams)
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    bigShutterInner.scaleX = 1.0f
+                    bigShutterInner.scaleY = 1.0f
+                    if (moved) {
+                        Prefs.setBigBtnPos(this, bigShutterParams.x, bigShutterParams.y, Prefs.isLandscape(this))
+                    } else if (ev.action == MotionEvent.ACTION_UP) {
+                        val heldMs = System.currentTimeMillis() - downTime
+                        if (heldMs >= 550) {
+                            val ok = TriggerHub.fire(1)
+                            setDiag(if (ok) "⚡ 长按试闪 (TEST) 成功" else "❌ 引闪器未连接", if (ok) "#4ADE80" else "#F87171")
+                        } else {
+                            triggerSyncedShot()
+                        }
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+
+        bigShutterView = outerRing
+        wm.addView(outerRing, bigShutterParams)
+    }
+
+    /**
+     * 窗口 1：紧凑控制面板（支持折叠、横竖屏标识、自动测延迟、双闪保险）
+     */
+    private fun createControlPanel() {
+        panelParams = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            overlayWindowType(),
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = dp(10)
+            y = dp(70)
         }
 
         val wrapper = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
-        // 1) 极简悬浮球（最小化态）
+        // 面板最小化圆点（不影响大号独立快门按钮！）
         miniOrb = TextView(this).apply {
-            text = "⚡"
-            textSize = 20f
+            text = "⚙"
+            textSize = 18f
             gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#0B0D12"))
-            background = makeBg("#E6F59E0B", 24, "#FDE68A")
-            width = dp(48)
-            height = dp(48)
+            setTextColor(Color.parseColor("#F59E0B"))
+            background = makeBg("#E610141D", 20, "#F59E0B", 1)
+            width = dp(40)
+            height = dp(40)
             visibility = View.GONE
             setOnClickListener { setMinimized(false) }
         }
         enableDrag(miniOrb, panelParams, wrapper, allowClick = true)
         wrapper.addView(miniOrb)
 
-        // 2) 完整悬浮卡片
         fullCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = makeBg("#E610141D", 16, "#33F59E0B")
-            setPadding(dp(10), dp(8), dp(10), dp(10))
+            background = makeBg("#E610141D", 14, "#40F59E0B", 1)
+            setPadding(dp(9), dp(7), dp(9), dp(8))
         }
 
-        // 顶栏：拖拽区 + 状态 + 最小化 + 设置 + 关闭
+        // 顶栏
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
         tvStatus = TextView(this).apply {
             text = "○ ${TriggerHub.lastStatus}"
-            textSize = 11f
+            textSize = 10.5f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.parseColor("#FBBF24"))
-            maxWidth = dp(148)
+            maxWidth = dp(112)
             isSingleLine = true
         }
+        tvOrientBadge = TextView(this).apply {
+            textSize = 9.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#BAE6FD"))
+            background = makeBg("#0F2942", 5, "#38BDF8")
+            setPadding(dp(5), dp(2), dp(5), dp(2))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(4) }
+        }
         header.addView(tvStatus, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        header.addView(tvOrientBadge)
         header.addView(makeMiniBtn("—") { setMinimized(true) })
         header.addView(makeMiniBtn("⚙") {
             expandedSettings = !expandedSettings
@@ -197,89 +345,79 @@ class FloatingTriggerService : Service() {
         enableDrag(header, panelParams, wrapper)
         fullCard.addView(header)
 
-        // 主操作栏：⚡ 闪光快门 + TEST + ✨ 测延迟
-        val mainRow = LinearLayout(this).apply {
+        // 工具行：✨宽域测延迟 + TEST + 双闪开关 + 自动纠偏
+        val toolRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(7), 0, dp(6))
+            setPadding(0, dp(6), 0, dp(5))
         }
-        val btnShutter = TextView(this).apply {
-            text = "⚡ 闪光快门"
-            textSize = 13.5f
+        btnSweep = TextView(this).apply {
+            text = "✨自动测延迟"
+            textSize = 11.5f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             setTextColor(Color.parseColor("#0B0D12"))
-            background = makeBg("#F59E0B", 11)
-            setPadding(dp(13), dp(9), dp(13), dp(9))
-            setOnClickListener { triggerSyncedShot() }
-        }
-        val btnTest = TextView(this).apply {
-            text = "TEST"
-            textSize = 11.5f
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
-            background = makeBg("#1E293B", 10, "#334155")
-            setPadding(dp(9), dp(9), dp(9), dp(9))
-            setOnClickListener {
-                val ok = TriggerHub.fire(1)
-                setDiag(if (ok) "⚡ TEST 发送成功" else "❌ TEST 失败：请先连 X3/X3Pro", if (ok) "#4ADE80" else "#F87171")
-            }
-        }
-        btnSweep = TextView(this).apply {
-            text = "✨测延迟"
-            textSize = 11.5f
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#BAE6FD"))
-            background = makeBg("#0F2942", 10, "#38BDF8")
-            setPadding(dp(9), dp(9), dp(9), dp(9))
+            background = makeBg("#38BDF8", 8)
+            setPadding(dp(9), dp(6), dp(9), dp(6))
             setOnClickListener { toggleAutoSweep() }
         }
-        mainRow.addView(btnShutter, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(5) })
-        mainRow.addView(btnTest, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(5) })
-        mainRow.addView(btnSweep)
-        fullCard.addView(mainRow)
+        val btnTest = makeMiniBtn("TEST") {
+            val ok = TriggerHub.fire(1)
+            setDiag(if (ok) "⚡ TEST 发送成功" else "❌ TEST 失败：请先连 X3/X3Pro", if (ok) "#4ADE80" else "#F87171")
+        }
+        tvDoubleChip = TextView(this).apply {
+            textSize = 10.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(6), dp(5), dp(6), dp(5))
+            setOnClickListener {
+                doubleFlashOn = !doubleFlashOn
+                Prefs.setDoubleFlashEnabled(this@FloatingTriggerService, doubleFlashOn)
+                refreshChips()
+                setDiag(if (doubleFlashOn) "⚡⚡ 双闪抗抖动已开 (Δt & +16ms)" else "单闪模式", "#FBBF24")
+            }
+        }
+        tvAutoChip = TextView(this).apply {
+            textSize = 10.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(6), dp(5), dp(6), dp(5))
+            setOnClickListener {
+                autoMonitorOn = !autoMonitorOn
+                Prefs.setAutoMonitorEnabled(this@FloatingTriggerService, autoMonitorOn)
+                refreshChips()
+            }
+        }
+        toolRow.addView(btnSweep, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(4) })
+        toolRow.addView(btnTest)
+        toolRow.addView(tvDoubleChip, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(3) })
+        toolRow.addView(tvAutoChip)
+        fullCard.addView(toolRow)
 
-        // 延迟微调 + 自动纠偏芯片
+        // 延迟微调行：-50 -10 Δt +10 +50
         val delayRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
         tvDelay = TextView(this).apply {
             text = "Δt ${delayMs}ms"
-            textSize = 11.5f
+            textSize = 12f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.parseColor("#F8FAFC"))
-            setPadding(dp(4), 0, dp(4), 0)
+            setPadding(dp(5), 0, dp(5), 0)
         }
-        tvAutoChip = TextView(this).apply {
-            textSize = 10.5f
-            typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(7), dp(4), dp(7), dp(4))
-            setOnClickListener {
-                autoMonitorOn = !autoMonitorOn
-                Prefs.setAutoMonitorEnabled(this@FloatingTriggerService, autoMonitorOn)
-                refreshAutoChip()
-                setDiag(if (autoMonitorOn) "🟢 已开启拍后自动监测纠偏" else "已关闭自动纠偏", "#93C5FD")
-            }
-        }
-        refreshAutoChip()
         delayRow.addView(makeMiniBtn("-50") { adjustDelay(-50) })
         delayRow.addView(makeMiniBtn("-10") { adjustDelay(-10) })
         delayRow.addView(tvDelay)
         delayRow.addView(makeMiniBtn("+10") { adjustDelay(10) })
         delayRow.addView(makeMiniBtn("+50") { adjustDelay(50) })
-        delayRow.addView(tvAutoChip)
         fullCard.addView(delayRow)
 
-        // 实时诊断/测光反馈条
+        // 实时诊断状态条
         tvDiag = TextView(this).apply {
-            text = "就绪 · 点 ⚙ 标定快门 · 点 ✨测延迟 自动校准"
+            text = "大圆键拍照(长按试闪) · 点⚙标定当前方向快门"
             textSize = 10.5f
             setTextColor(Color.parseColor("#93C5FD"))
             setPadding(dp(2), dp(5), dp(2), 0)
-            maxWidth = dp(245)
+            maxWidth = dp(255)
             isSingleLine = true
         }
         fullCard.addView(tvDiag)
@@ -290,8 +428,7 @@ class FloatingTriggerService : Service() {
             visibility = View.GONE
             setPadding(0, dp(7), 0, 0)
         }
-        val btnCalib = TextView(this).apply {
-            text = "🎯 标定原厂相机快门位置"
+        btnCalib = TextView(this).apply {
             textSize = 12f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
@@ -324,7 +461,7 @@ class FloatingTriggerService : Service() {
         extraPanel.addView(pwrRow)
 
         extraPanel.addView(TextView(this).apply {
-            text = "专业模式建议：快门 1/15~1/30s · MF 对焦 · ISO 50~100"
+            text = "测延迟建议：闪光灯设 1/32~1/64 · 专业模式快门 1/15s · MF 对焦"
             textSize = 10f
             setTextColor(Color.parseColor("#94A3B8"))
             setPadding(0, dp(5), 0, 0)
@@ -332,8 +469,16 @@ class FloatingTriggerService : Service() {
         fullCard.addView(extraPanel)
 
         wrapper.addView(fullCard)
-        rootView = wrapper
+        panelView = wrapper
         wm.addView(wrapper, panelParams)
+
+        refreshChips()
+        refreshOrientationBadge(Prefs.isLandscape(this))
+    }
+
+    private fun refreshOrientationBadge(landscape: Boolean) {
+        tvOrientBadge.text = if (landscape) "横屏" else "竖屏"
+        btnCalib.text = if (landscape) "🎯 标定【横屏】原厂快门位置" else "🎯 标定【竖屏】原厂快门位置"
     }
 
     private fun setMinimized(min: Boolean) {
@@ -342,10 +487,14 @@ class FloatingTriggerService : Service() {
         miniOrb.visibility = if (min) View.VISIBLE else View.GONE
     }
 
-    private fun refreshAutoChip() {
+    private fun refreshChips() {
         tvAutoChip.text = if (autoMonitorOn) "自动:开" else "自动:关"
         tvAutoChip.setTextColor(Color.parseColor(if (autoMonitorOn) "#4ADE80" else "#94A3B8"))
         tvAutoChip.background = makeBg(if (autoMonitorOn) "#14532D" else "#1E293B", 6, if (autoMonitorOn) "#22C55E" else "#334155")
+
+        tvDoubleChip.text = if (doubleFlashOn) "双闪:开" else "单闪"
+        tvDoubleChip.setTextColor(Color.parseColor(if (doubleFlashOn) "#FDE047" else "#94A3B8"))
+        tvDoubleChip.background = makeBg(if (doubleFlashOn) "#422006" else "#1E293B", 6, if (doubleFlashOn) "#F59E0B" else "#334155")
     }
 
     private fun makeMiniBtn(label: String, onClick: () -> Unit): TextView =
@@ -356,7 +505,7 @@ class FloatingTriggerService : Service() {
             setTextColor(Color.parseColor("#E2E8F0"))
             gravity = Gravity.CENTER
             background = makeBg("#1F2735", 6, "#334155")
-            setPadding(dp(7), dp(4), dp(7), dp(4))
+            setPadding(dp(7), dp(5), dp(7), dp(5))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -364,14 +513,12 @@ class FloatingTriggerService : Service() {
             setOnClickListener { onClick() }
         }
 
-    private fun adjustDelay(delta: Int) {
-        setDelayAbsolute(delayMs + delta)
-    }
+    private fun adjustDelay(delta: Int) = setDelayAbsolute(delayMs + delta)
 
     private fun setDelayAbsolute(newMs: Int) {
         delayMs = newMs.coerceIn(0, 1000)
         Prefs.setDelayMs(this, delayMs)
-        rootView?.post { tvDelay.text = "Δt ${delayMs}ms" }
+        panelView?.post { tvDelay.text = "Δt ${delayMs}ms" }
     }
 
     private fun adjustGroupAPower(delta: Int) {
@@ -388,14 +535,14 @@ class FloatingTriggerService : Service() {
     }
 
     private fun setDiag(msg: String, colorHex: String = "#93C5FD") {
-        rootView?.post {
+        panelView?.post {
             tvDiag.text = msg
             tvDiag.setTextColor(Color.parseColor(colorHex))
         }
     }
 
     /**
-     * 单次协同拍摄（以按下瞬间 t=0 起算，真正覆盖 0..1000ms）+ 拍后自动差分测光纠偏
+     * 单次协同拍摄（自动按当前横/竖屏取快门坐标；支持单闪或双闪抗抖动包络）
      */
     private fun triggerSyncedShot() {
         if (sweeping.get()) {
@@ -407,25 +554,27 @@ class FloatingTriggerService : Service() {
             setDiag("❌ 无障碍未开启！请先在系统设置打开", "#F87171")
             return
         }
+        val land = Prefs.isLandscape(this)
+        val (sx, sy) = Prefs.getShutterPos(this, land)
         val prevPhotoId = if (autoMonitorOn) (photoMonitor.queryLatestPhoto()?.id ?: -1L) else -1L
-        val (sx, sy) = Prefs.getShutterPos(this)
         val curDelay = delayMs.toLong()
-        setDiag("点击(${sx.toInt()},${sy.toInt()}) → Δt=${curDelay}ms...", "#FBBF24")
+        setDiag("${if (land) "横" else "竖"}(${sx.toInt()},${sy.toInt()}) Δt=${curDelay}ms...", "#FBBF24")
 
         val dispatched = acc.tapShutter(
             sx,
             sy,
-            onCancelled = {
-                setDiag("⚠️ 快门手势被取消，请重新标定", "#F87171")
-            }
+            onCancelled = { setDiag("⚠️ 快门手势被取消，请重新标定", "#F87171") }
         )
         if (!dispatched) {
             setDiag("❌ 无障碍手势派发失败", "#F87171")
             return
         }
-        // 以按下瞬间 t=0 起算，覆盖零延迟抓拍与慢速响应全区间
+
         scheduler.schedule({
             val ok = TriggerHub.fire(1)
+            if (ok && doubleFlashOn) {
+                scheduler.schedule({ TriggerHub.fire(1) }, 16L, TimeUnit.MILLISECONDS)
+            }
             if (!ok) {
                 setDiag("⚠️ 快门已点，但引闪器未连接", "#FBBF24")
                 return@schedule
@@ -445,8 +594,7 @@ class FloatingTriggerService : Service() {
                     setDiag("✅ 引闪完成 (未读到新照，请授相册权限)", "#94A3B8")
                 } else {
                     if (analysis.suggestedDeltaMs != 0) {
-                        val nextDelay = (delayMs + analysis.suggestedDeltaMs).coerceIn(0, 1000)
-                        setDelayAbsolute(nextDelay)
+                        setDelayAbsolute(delayMs + analysis.suggestedDeltaMs)
                     }
                     val color = when (analysis.verdict) {
                         SyncAnalyzer.SyncVerdict.PERFECT -> "#4ADE80"
@@ -460,16 +608,16 @@ class FloatingTriggerService : Service() {
     }
 
     /**
-     * 两阶段差分自动校准（Auto-Sweep v2）：
-     * - 阶段 0：不引闪拍 1 张纯环境光基准照（彻底消除室内亮环境误判！）
-     * - 阶段 1：12 档宽域粗扫 (0..440ms，以按下 t=0 起算)
-     * - 阶段 2：粗扫峰值附近 ±15ms 精扫 + 能量加权质心锁定曝光窗口正中心！
+     * v3 宽包络无缝粗扫 (0..720ms) + 10ms 单闪精扫锁中心：
+     * - 阶段 0：不引闪拍 1 张环境光基准照
+     * - 阶段 1：12 档 60ms 步进，每档在 [T, T+20ms, T+40ms] 发 3 连轻探针（无缝覆盖 0..720ms 零死角！）
+     * - 阶段 2：命中后切回单闪，在 [hitT-10 .. hitT+50] 以 10ms 步进精测，能量加权质心锁定曝光窗口正中！
      */
     private fun toggleAutoSweep() {
         if (sweeping.get()) {
             sweeping.set(false)
             setDiag("已停止自动测延迟", "#94A3B8")
-            rootView?.post { btnSweep.text = "✨测延迟" }
+            panelView?.post { btnSweep.text = "✨自动测延迟" }
             return
         }
         val acc = ShutterAccessibilityService.instance
@@ -482,95 +630,106 @@ class FloatingTriggerService : Service() {
             return
         }
         sweeping.set(true)
-        rootView?.post { btnSweep.text = "■停止" }
-        val (sx, sy) = Prefs.getShutterPos(this)
+        panelView?.post { btnSweep.text = "■停止" }
+        val land = Prefs.isLandscape(this)
+        val (sx, sy) = Prefs.getShutterPos(this, land)
 
-        fun shootAndMeasure(candMs: Int?, baseline: SyncAnalyzer.ZoneMetrics?): SyncAnalyzer.ZoneMetrics? {
+        fun shootWithPulseOffsets(fireTimesMs: List<Int>): SyncAnalyzer.ZoneMetrics? {
             val prevId = photoMonitor.queryLatestPhoto()?.id ?: -1L
             val latch = CountDownLatch(1)
             var dispatched = false
-            rootView?.post {
+            panelView?.post {
                 dispatched = acc.tapShutter(sx, sy)
-                if (dispatched && candMs != null) {
-                    scheduler.schedule({
-                        TriggerHub.fire(1)
-                        latch.countDown()
-                    }, candMs.toLong(), TimeUnit.MILLISECONDS)
+                if (dispatched && fireTimesMs.isNotEmpty()) {
+                    val lastIdx = fireTimesMs.lastIndex
+                    fireTimesMs.forEachIndexed { idx, tMs ->
+                        scheduler.schedule({
+                            TriggerHub.fire(1)
+                            if (idx == lastIdx) latch.countDown()
+                        }, tMs.toLong().coerceAtLeast(0L), TimeUnit.MILLISECONDS)
+                    }
                 } else {
                     latch.countDown()
                 }
             }
-            latch.await(1500, TimeUnit.MILLISECONDS)
+            latch.await(2000, TimeUnit.MILLISECONDS)
             if (!dispatched) return null
             return photoMonitor.waitForNewPhotoZones(prevId, timeoutMs = 2800L)
         }
 
         worker.execute {
             try {
-                // 阶段 0：拍 1 张无闪光环境基准照
-                setDiag("✨ [0/2] 采集环境光基准照(不闪)...", "#7DD3FC")
-                val baseZones = shootAndMeasure(candMs = null, baseline = null)
+                // 阶段 0：无闪光基准照
+                setDiag("✨ [0/2] 采集环境光基准(不闪)...", "#7DD3FC")
+                val baseZones = shootWithPulseOffsets(emptyList())
                 if (baseZones == null) {
-                    setDiag("❌ 未读到相机照片！请确认快门已标定且已授相册权限", "#F87171")
+                    setDiag("❌ 未读到相机照片！请标定快门并授相册权限", "#F87171")
                     return@execute
                 }
                 cachedBaseline = baseZones
-                Thread.sleep(400)
+                Thread.sleep(380)
 
-                // 阶段 1：宽域 12 档粗扫 (0..440ms)
-                val samples = mutableListOf<SyncAnalyzer.SweepSample>()
-                val coarse = SyncAnalyzer.COARSE_SWEEP_DELAYS_MS
-                var consecutiveHits = 0
-                for ((idx, candMs) in coarse.withIndex()) {
+                // 阶段 1：宽包络 3 连探针无缝粗扫 0..720ms
+                var hitStartMs: Int? = null
+                var bestCoarseDelta = -999.0
+                val starts = SyncAnalyzer.WIDE_PROBE_STARTS_MS
+                for ((idx, startMs) in starts.withIndex()) {
                     if (!sweeping.get()) break
-                    setDiag("✨ [1/2] 粗扫 ${idx + 1}/${coarse.size} (Δt=${candMs}ms)...", "#7DD3FC")
-                    val zones = shootAndMeasure(candMs, baseZones)
+                    setDiag("✨ [1/2] 宽扫 ${idx + 1}/${starts.size} (${startMs}~${startMs + 40}ms)...", "#7DD3FC")
+                    val pulses = SyncAnalyzer.WIDE_PROBE_OFFSETS_MS.map { startMs + it }
+                    val zones = shootWithPulseOffsets(pulses)
                     if (zones != null) {
-                        val analysis = SyncAnalyzer.analyzeWithBaseline(zones, baseZones)
-                        samples.add(SyncAnalyzer.SweepSample(candMs, analysis))
-                        if (analysis.verdict == SyncAnalyzer.SyncVerdict.PERFECT) {
-                            consecutiveHits++
-                            // 连续测到 2 档完美命中即可提前进入精扫，省快门
-                            if (consecutiveHits >= 2) break
-                        } else if (consecutiveHits > 0 && analysis.verdict == SyncAnalyzer.SyncVerdict.NO_FLASH) {
-                            // 已经离开曝光窗口，无需继续往后扫
+                        val a = SyncAnalyzer.analyzeWithBaseline(zones, baseZones)
+                        if (a.deltaLuma > bestCoarseDelta) bestCoarseDelta = a.deltaLuma
+                        if (a.verdict != SyncAnalyzer.SyncVerdict.NO_FLASH) {
+                            hitStartMs = startMs
+                            setDiag("★ 宽扫命中 ${startMs}~${startMs + 40}ms (Δ+${a.deltaLuma.toInt()}) 进精扫!", "#4ADE80")
+                            Thread.sleep(450)
                             break
                         }
                     }
                     Thread.sleep(450)
                 }
 
-                // 阶段 2：若粗扫命中闪光，在峰值附近做 ±15ms 精扫
-                val coarseBest = SyncAnalyzer.pickBestFromSweep(samples)
-                if (sweeping.get() && coarseBest != null && coarseBest.hitFlash) {
-                    val tested = samples.map { it.delayMs }.toSet()
-                    val fineList = SyncAnalyzer.buildFineSweepDelays(coarseBest.bestDelayMs).filter { it !in tested }
-                    for ((i, fineMs) in fineList.withIndex()) {
-                        if (!sweeping.get()) break
-                        setDiag("✨ [2/2] 精扫 ${i + 1}/${fineList.size} (Δt=${fineMs}ms)...", "#38BDF8")
-                        val zones = shootAndMeasure(fineMs, baseZones)
-                        if (zones != null) {
-                            samples.add(SyncAnalyzer.SweepSample(fineMs, SyncAnalyzer.analyzeWithBaseline(zones, baseZones)))
-                        }
-                        Thread.sleep(450)
-                    }
-                }
-
-                val finalBest = SyncAnalyzer.pickBestFromSweep(samples)
-                if (finalBest != null && finalBest.hitFlash) {
-                    setDelayAbsolute(finalBest.bestDelayMs)
-                    val a = finalBest.bestSample.analysis
-                    val msg = "✨ 锁定 Δt=${finalBest.bestDelayMs}ms (Δ亮+${a.deltaLuma.toInt()} 匀${(a.uniformity * 100).toInt()}%)"
-                    Prefs.setLastCalibSummary(this, "$msg · 基准${baseZones.avg.toInt()} · 测${samples.size}档")
-                    setDiag(msg, "#4ADE80")
-                } else {
-                    val msg = "❌ 全程未检测到闪光增量！请把快门调慢至1/15s并确认灯闪"
+                if (hitStartMs == null) {
+                    val msg = "❌ 0~720ms 未检到闪光(最大Δ${bestCoarseDelta.toInt()}) 请降ISO/快门1/15s"
                     Prefs.setLastCalibSummary(this, msg)
                     setDiag(msg, "#F87171")
+                    return@execute
+                }
+
+                // 阶段 2：在命中区间内 10ms 步进单闪精细扫描
+                val fineSamples = mutableListOf<SyncAnalyzer.SweepSample>()
+                val fineList = SyncAnalyzer.buildFineSweep10ms(hitStartMs)
+                for ((idx, tMs) in fineList.withIndex()) {
+                    if (!sweeping.get()) break
+                    setDiag("✨ [2/2] 10ms精扫 ${idx + 1}/${fineList.size} (${tMs}ms)...", "#38BDF8")
+                    val zones = shootWithPulseOffsets(listOf(tMs))
+                    if (zones != null) {
+                        val a = SyncAnalyzer.analyzeWithBaseline(zones, baseZones)
+                        fineSamples.add(SyncAnalyzer.SweepSample(tMs, a))
+                    }
+                    Thread.sleep(420)
+                }
+
+                val best = SyncAnalyzer.pickBestFromSweep(fineSamples)
+                if (best != null && best.hitFlash) {
+                    setDelayAbsolute(best.bestDelayMs)
+                    val a = best.bestSample.analysis
+                    val msg = "✨ 锁定 Δt=${best.bestDelayMs}ms (Δ+${a.deltaLuma.toInt()} 匀${(a.uniformity * 100).toInt()}%)"
+                    Prefs.setLastCalibSummary(this, "$msg · 宽扫命中${hitStartMs}ms区间")
+                    setDiag(msg, "#4ADE80")
+                } else {
+                    // 宽扫 3 连命中但单闪没吃满 -> 说明快门略快或有轻微抖动，自动定在宽扫中心并建议开双闪
+                    val fallback = hitStartMs + 20
+                    setDelayAbsolute(fallback)
+                    val msg = "⚡ 定在 ${fallback}ms (建议开「双闪」或把快门调慢到1/15s)"
+                    Prefs.setLastCalibSummary(this, msg)
+                    setDiag(msg, "#FBBF24")
                 }
             } finally {
                 sweeping.set(false)
-                rootView?.post { btnSweep.text = "✨测延迟" }
+                panelView?.post { btnSweep.text = "✨自动测延迟" }
             }
         }
     }
@@ -580,17 +739,12 @@ class FloatingTriggerService : Service() {
             removeCrosshair()
             return
         }
-        val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-        } else {
-            @Suppress("DEPRECATION")
-            WindowManager.LayoutParams.TYPE_PHONE
-        }
-        val (sx, sy) = Prefs.getShutterPos(this)
+        val land = Prefs.isLandscape(this)
+        val (sx, sy) = Prefs.getShutterPos(this, land)
         val cp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
-            overlayType,
+            overlayWindowType(),
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
@@ -613,20 +767,21 @@ class FloatingTriggerService : Service() {
             height = dp(52)
         }
         val btnLock = TextView(this).apply {
-            text = "锁定快门"
+            text = if (land) "锁定横屏快门" else "锁定竖屏快门"
             textSize = 11f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.WHITE)
             background = makeBg("#DC2626", 8)
             setPadding(dp(9), dp(4), dp(9), dp(4))
             setOnClickListener {
+                val curLand = Prefs.isLandscape(this@FloatingTriggerService)
                 val loc = IntArray(2)
                 target.getLocationOnScreen(loc)
                 val cx = loc[0] + target.width / 2f
                 val cy = loc[1] + target.height / 2f
-                Prefs.setShutterPos(this@FloatingTriggerService, cx, cy)
+                Prefs.setShutterPos(this@FloatingTriggerService, cx, cy, curLand)
                 removeCrosshair()
-                setDiag("🎯 已锁定快门 (${cx.toInt()}, ${cy.toInt()})", "#4ADE80")
+                setDiag("🎯 已锁定${if (curLand) "横屏" else "竖屏"}快门 (${cx.toInt()},${cy.toInt()})", "#4ADE80")
             }
         }
         box.addView(target)
@@ -634,7 +789,7 @@ class FloatingTriggerService : Service() {
         enableDrag(target, cp, box)
         crosshairView = box
         wm.addView(box, cp)
-        Toast.makeText(this, "拖动红圈对准原厂相机快门按钮，点“锁定快门”", Toast.LENGTH_LONG).show()
+        Toast.makeText(this, "拖动红圈对准${if (land) "横屏" else "竖屏"}原厂快门，点锁定", Toast.LENGTH_LONG).show()
     }
 
     private fun removeCrosshair() {
@@ -666,7 +821,7 @@ class FloatingTriggerService : Service() {
                 MotionEvent.ACTION_MOVE -> {
                     val dx = (ev.rawX - touchX).toInt()
                     val dy = (ev.rawY - touchY).toInt()
-                    if (kotlin.math.abs(dx) > 6 || kotlin.math.abs(dy) > 6) moved = true
+                    if (abs(dx) > 6 || abs(dy) > 6) moved = true
                     params.x = initX + dx
                     params.y = initY + dy
                     wm.updateViewLayout(movedView, params)

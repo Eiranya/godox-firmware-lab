@@ -5,33 +5,81 @@ import android.content.Context
 object Prefs {
     private const val NAME = "godox_x3_floating_prefs"
     private const val KEY_DELAY_MS = "sync_delay_ms"
-    private const val KEY_SHUTTER_X = "shutter_x"
-    private const val KEY_SHUTTER_Y = "shutter_y"
+    private const val KEY_SHUTTER_PORT_X = "shutter_port_x"
+    private const val KEY_SHUTTER_PORT_Y = "shutter_port_y"
+    private const val KEY_SHUTTER_LAND_X = "shutter_land_x"
+    private const val KEY_SHUTTER_LAND_Y = "shutter_land_y"
+    private const val KEY_BIG_BTN_PORT_X = "big_btn_port_x"
+    private const val KEY_BIG_BTN_PORT_Y = "big_btn_port_y"
+    private const val KEY_BIG_BTN_LAND_X = "big_btn_land_x"
+    private const val KEY_BIG_BTN_LAND_Y = "big_btn_land_y"
     private const val KEY_BLE_CODE = "ble_radio_code"
     private const val KEY_GROUP_A_PWR = "group_a_pwr"
     private const val KEY_MODE = "device_mode"
     private const val KEY_AUTO_MONITOR = "auto_monitor_sync"
+    private const val KEY_DOUBLE_FLASH = "double_flash_envelope"
     private const val KEY_LAST_CALIB = "last_calib_summary"
 
+    fun isLandscape(ctx: Context): Boolean {
+        val dm = ctx.resources.displayMetrics
+        return dm.widthPixels > dm.heightPixels
+    }
+
     fun getDelayMs(ctx: Context): Int =
-        ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE).getInt(KEY_DELAY_MS, 65)
+        ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE).getInt(KEY_DELAY_MS, 120)
 
     fun setDelayMs(ctx: Context, ms: Int) {
         ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
             .edit().putInt(KEY_DELAY_MS, ms.coerceIn(0, 1000)).apply()
     }
 
-    fun getShutterPos(ctx: Context): Pair<Float, Float> {
+    /** 自动按当前横屏/竖屏读取对应的原厂相机快门标定坐标 */
+    fun getShutterPos(ctx: Context, landscape: Boolean = isLandscape(ctx)): Pair<Float, Float> {
         val sp = ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
         val dm = ctx.resources.displayMetrics
-        val defX = dm.widthPixels * 0.5f
-        val defY = dm.heightPixels * 0.86f
-        return Pair(sp.getFloat(KEY_SHUTTER_X, defX), sp.getFloat(KEY_SHUTTER_Y, defY))
+        return if (landscape) {
+            val defX = dm.widthPixels * 0.90f
+            val defY = dm.heightPixels * 0.50f
+            Pair(sp.getFloat(KEY_SHUTTER_LAND_X, defX), sp.getFloat(KEY_SHUTTER_LAND_Y, defY))
+        } else {
+            val defX = dm.widthPixels * 0.50f
+            val defY = dm.heightPixels * 0.86f
+            Pair(sp.getFloat(KEY_SHUTTER_PORT_X, defX), sp.getFloat(KEY_SHUTTER_PORT_Y, defY))
+        }
     }
 
-    fun setShutterPos(ctx: Context, x: Float, y: Float) {
-        ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
-            .edit().putFloat(KEY_SHUTTER_X, x).putFloat(KEY_SHUTTER_Y, y).apply()
+    fun setShutterPos(ctx: Context, x: Float, y: Float, landscape: Boolean = isLandscape(ctx)) {
+        val ed = ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE).edit()
+        if (landscape) {
+            ed.putFloat(KEY_SHUTTER_LAND_X, x).putFloat(KEY_SHUTTER_LAND_Y, y)
+        } else {
+            ed.putFloat(KEY_SHUTTER_PORT_X, x).putFloat(KEY_SHUTTER_PORT_Y, y)
+        }
+        ed.apply()
+    }
+
+    fun getBigBtnPos(ctx: Context, landscape: Boolean = isLandscape(ctx)): Pair<Int, Int> {
+        val sp = ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
+        val dm = ctx.resources.displayMetrics
+        return if (landscape) {
+            val defX = (dm.widthPixels * 0.76f).toInt()
+            val defY = (dm.heightPixels * 0.62f).toInt()
+            Pair(sp.getInt(KEY_BIG_BTN_LAND_X, defX), sp.getInt(KEY_BIG_BTN_LAND_Y, defY))
+        } else {
+            val defX = (dm.widthPixels * 0.72f).toInt()
+            val defY = (dm.heightPixels * 0.66f).toInt()
+            Pair(sp.getInt(KEY_BIG_BTN_PORT_X, defX), sp.getInt(KEY_BIG_BTN_PORT_Y, defY))
+        }
+    }
+
+    fun setBigBtnPos(ctx: Context, x: Int, y: Int, landscape: Boolean = isLandscape(ctx)) {
+        val ed = ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE).edit()
+        if (landscape) {
+            ed.putInt(KEY_BIG_BTN_LAND_X, x).putInt(KEY_BIG_BTN_LAND_Y, y)
+        } else {
+            ed.putInt(KEY_BIG_BTN_PORT_X, x).putInt(KEY_BIG_BTN_PORT_Y, y)
+        }
+        ed.apply()
     }
 
     fun getBleCode(ctx: Context): String =
@@ -68,9 +116,17 @@ object Prefs {
             .edit().putBoolean(KEY_AUTO_MONITOR, enabled).apply()
     }
 
+    fun isDoubleFlashEnabled(ctx: Context): Boolean =
+        ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE).getBoolean(KEY_DOUBLE_FLASH, false)
+
+    fun setDoubleFlashEnabled(ctx: Context, enabled: Boolean) {
+        ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_DOUBLE_FLASH, enabled).apply()
+    }
+
     fun getLastCalibSummary(ctx: Context): String =
         ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
-            .getString(KEY_LAST_CALIB, "尚未自动校准（启动悬浮窗点 ✨ 测延迟 即可自动寻找最佳 Δt）")
+            .getString(KEY_LAST_CALIB, "尚未自动校准（启动悬浮窗点 ✨测延迟 自动宽域扫描 0~720ms）")
             ?: ""
 
     fun setLastCalibSummary(ctx: Context, text: String) {
