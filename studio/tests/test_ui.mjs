@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 /**
- * studio/tests/test_ui.mjs — 可视化密钥工坊的 UI 回归（无头 Edge + CDP）。
+ * studio/tests/test_ui.mjs — 可视化密钥工坊的 UI 回归（无头浏览器 + CDP）。
  *
  * 用法：
  *   node studio/tests/test_ui.mjs --url http://127.0.0.1:18780/
  *   node studio/tests/test_ui.mjs --url http://127.0.0.1:18903/?mock=1 --out %TEMP%\studio.png
  *
  * 说明：
- *  - 自己拉起 headless Edge（唯一 --user-data-dir / 唯一调试端口），结束只清理自己的进程树；
+ *  - 自己拉起 headless 浏览器（唯一 --user-data-dir / 唯一调试端口），结束只清理自己的进程树；
  *  - 通过 CDP 断言：页面标题、设备卡片、密钥校验、生成结果、下载链接、控制台无错误；
  *  - 截图保存到 --out（默认 %TEMP%/studio_ui_e2e.png）。
  */
@@ -17,8 +17,25 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 
-const EDGE = process.env.EDGE_PATH
-  || 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
+// Windows 默认路径保持不变；macOS 没有 msedge.exe，按 Chrome/Edge/Chromium 顺序找。
+// 仍可用 EDGE_PATH 环境变量覆盖（两端都生效）。
+const WINDOWS_BROWSER_DEFAULT = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
+const MACOS_BROWSER_CANDIDATES = [
+  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+  '/Applications/Chromium.app/Contents/MacOS/Chromium',
+];
+
+function resolveBrowser() {
+  if (process.env.EDGE_PATH) return process.env.EDGE_PATH;
+  if (process.platform === 'darwin') {
+    const found = MACOS_BROWSER_CANDIDATES.find((p) => fs.existsSync(p));
+    return found || MACOS_BROWSER_CANDIDATES[0];
+  }
+  return WINDOWS_BROWSER_DEFAULT;
+}
+
+const EDGE = resolveBrowser();
 
 function parseArgs(argv) {
   const out = { url: 'http://127.0.0.1:18780/', out: path.join(os.tmpdir(), 'studio_ui_e2e.png'), timeout: 90000, all: false, only: '' };
@@ -118,8 +135,8 @@ async function httpJson(url, init) {
 }
 
 async function main() {
-  if (!fs.existsSync(EDGE)) throw new Error('找不到 Edge: ' + EDGE);
-  console.log('[info] Edge:', EDGE);
+  if (!fs.existsSync(EDGE)) throw new Error('找不到可用浏览器（Edge/Chrome/Chromium，可用 EDGE_PATH 指定）: ' + EDGE);
+  console.log('[info] Browser:', EDGE);
   console.log('[info] URL :', opts.url);
 
   // 0) 目标可访问性（后端或静态服务）
@@ -132,7 +149,7 @@ async function main() {
     throw new Error('目标不可访问: ' + opts.url + ' — ' + e.message);
   }
 
-  // 1) 启动 headless Edge（唯一 user-data-dir + 唯一调试端口）
+  // 1) 启动 headless 浏览器（唯一 user-data-dir + 唯一调试端口）
   const debugPort = await freePort();
   userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-e2e-'));
   edge = spawn(EDGE, [
@@ -144,11 +161,13 @@ async function main() {
     '--hide-scrollbars',
     '--remote-allow-origins=*',
     '--window-size=1440,1400',
+    // 受限环境（root / 沙箱 CI）需要 --no-sandbox 才能建立 CDP；默认不开启
+    ...(process.env.E2E_NO_SANDBOX === '1' ? ['--no-sandbox'] : []),
     `--user-data-dir=${userDataDir}`,
     `--remote-debugging-port=${debugPort}`,
     'about:blank',
   ], { stdio: 'ignore', windowsHide: true });
-  console.log('[info] Edge PID:', edge.pid, 'debug port:', debugPort);
+  console.log('[info] Browser PID:', edge.pid, 'debug port:', debugPort);
 
   // 2) 等调试端点
   let targets = null;
@@ -160,7 +179,7 @@ async function main() {
       if (Array.isArray(targets) && targets.length) break;
     } catch { /* retry */ }
   }
-  if (!targets || !targets.length) throw new Error('Edge CDP 未就绪');
+  if (!targets || !targets.length) throw new Error('浏览器 CDP 未就绪');
   const page = targets.find((t) => t.type === 'page') || targets[0];
   console.log('[info] 页面 target:', page.id);
 
