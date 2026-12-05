@@ -150,30 +150,46 @@ object Prefs {
             .edit().putString(KEY_AI_PROVIDER, p.name).apply()
     }
 
-    fun getAiBaseUrl(ctx: Context): String =
-        ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
-            .getString(KEY_AI_BASE_URL, getAiProvider(ctx).defaultUrl) ?: ""
+    fun getAiBaseUrl(ctx: Context): String = getAiBaseUrl(ctx, getAiProvider(ctx))
 
-    fun setAiBaseUrl(ctx: Context, url: String) {
+    fun getAiBaseUrl(ctx: Context, p: AiRetouchClient.Provider): String =
         ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
-            .edit().putString(KEY_AI_BASE_URL, url.trim()).apply()
+            .getString("${KEY_AI_BASE_URL}_${p.name}", null)
+            ?.takeIf { it.isNotBlank() }
+            ?: p.defaultUrl
+
+    fun setAiBaseUrl(ctx: Context, url: String) = setAiBaseUrl(ctx, getAiProvider(ctx), url)
+
+    fun setAiBaseUrl(ctx: Context, p: AiRetouchClient.Provider, url: String) {
+        ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
+            .edit().putString("${KEY_AI_BASE_URL}_${p.name}", url.trim()).apply()
     }
 
-    fun getAiApiKey(ctx: Context): String =
-        ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
-            .getString(KEY_AI_API_KEY, "") ?: ""
+    fun getAiApiKey(ctx: Context): String = getAiApiKey(ctx, getAiProvider(ctx))
 
-    fun setAiApiKey(ctx: Context, key: String) {
+    fun getAiApiKey(ctx: Context, p: AiRetouchClient.Provider): String =
         ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
-            .edit().putString(KEY_AI_API_KEY, key.trim()).apply()
+            .getString("${KEY_AI_API_KEY}_${p.name}", "") ?: ""
+
+    fun setAiApiKey(ctx: Context, key: String) = setAiApiKey(ctx, getAiProvider(ctx), key)
+
+    fun setAiApiKey(ctx: Context, p: AiRetouchClient.Provider, key: String) {
+        ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
+            .edit().putString("${KEY_AI_API_KEY}_${p.name}", key.trim()).apply()
     }
 
-    fun getAiModel(ctx: Context): String =
-        ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
-            .getString(KEY_AI_MODEL, getAiProvider(ctx).defaultModel) ?: ""
+    fun getAiModel(ctx: Context): String = getAiModel(ctx, getAiProvider(ctx))
 
-    fun setAiModel(ctx: Context, model: String) {
+    fun getAiModel(ctx: Context, p: AiRetouchClient.Provider): String =
         ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
-            .edit().putString(KEY_AI_MODEL, model.trim()).apply()
+            .getString("${KEY_AI_MODEL}_${p.name}", null)
+            ?.takeIf { it.isNotBlank() }
+            ?: p.defaultModel
+
+    fun setAiModel(ctx: Context, model: String) = setAiModel(ctx, getAiProvider(ctx), model)
+
+    fun setAiModel(ctx: Context, p: AiRetouchClient.Provider, model: String) {
+        ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
+            .edit().putString("${KEY_AI_MODEL}_${p.name}", model.trim()).apply()
     }
 }
