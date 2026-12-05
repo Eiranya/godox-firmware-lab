@@ -3212,3 +3212,23 @@ details.detail[open] > summary svg { transform: rotate(180deg); }
   .catalog-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .cat-card-grid { grid-template-columns: 1fr; }
 }
+.device-danger-banner {
+  margin: 8px 0 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(239, 68, 68, 0.16);
+  border: 1.5px solid #ef4444;
+  color: #fecaca;
+  font-size: 12px;
+  line-height: 1.5;
+  font-weight: 500;
+}
+.device-danger-banner strong {
+  color: #ff6b6b;
+  font-weight: 700;
+}
+.cat-danger-banner {
+  margin: 0 0 12px;
+  padding: 10px 14px;
+  font-size: 13px;
+}

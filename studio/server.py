@@ -304,6 +304,8 @@ def _device_rows() -> list[dict]:
             row["options"] = info["options"]
         if "usage" in info:
             row["usage"] = info["usage"]
+        if "danger_warning" in info:
+            row["danger_warning"] = info["danger_warning"]
         rows.append(row)
     return rows
 

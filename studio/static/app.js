@@ -380,6 +380,9 @@
           '<span class="device-cap-tag is-ar" title="3 层 SPECK-64/128 抗重放 (12B 白化 · 640us · 频偏 · 独立开关)">抗重放 12B</span>' +
           (spLit ? '<span class="device-cap-tag">TX/RX·屏蔽光控</span>' : '') +
         '</div>' +
+        (dev.danger_warning
+          ? '<div class="device-danger-banner" role="alert"><strong>⚠️ 红色警告：</strong>' + esc(dev.danger_warning) + '</div>'
+          : '') +
         '<p class="device-notes" title="' + esc(dev.notes || dev.name) + '">' + esc(dev.notes || dev.name) + '</p>' +
         '<div class="device-foot">' +
           firmwareBadge(dev) +
@@ -2050,6 +2053,9 @@
             '</div>' +
             '<button type="button" class="btn btn-soft btn-xs cat-pick-btn" data-pick-id="' + esc(d.id) + '">去定制此设备</button>' +
           '</header>' +
+          (d.danger_warning
+            ? '<div class="device-danger-banner cat-danger-banner" role="alert"><strong>⚠️ 红色变砖警告：</strong>' + esc(d.danger_warning) + '</div>'
+            : '') +
           '<div class="cat-card-grid">' +
             '<div class="cat-col">' +
               '<h4>新增功能与作用</h4>' +

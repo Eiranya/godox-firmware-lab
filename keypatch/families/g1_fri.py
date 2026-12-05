@@ -614,6 +614,18 @@ def make_device_info(spec: dict) -> dict:
         "notes": notes,
         "usage": usage,
     }
+    if dev_id == "ad600m":
+        warn = (
+            "高危变砖警告：2021 年后改版主板的 AD600BM / AD600M 已改用 Godox G3 刷写且官方从未公开该版原厂固件。"
+            "若 Godox G1 无法识别你的设备（仅 G3 显示「设备已连接」），千万不要刷任何固件，否则无备份可救砖将永久报废！"
+            "本补丁仅限 Godox G1 可正常识别的老主板。"
+        )
+        info["danger_warning"] = warn
+        info["notes"] = "【高危警告：G1 识别不到千万别刷，21年后 G3 主板误刷必变砖】" + notes
+    elif dev_id == "ad600":
+        info["danger_warning"] = (
+            "刷写前请务必确认 Godox G1 能正常识别设备；若 G1 无法识别（仅 G3 连接），请勿强行刷写。"
+        )
     if spec["kind"] == "flash":
         info["options"] = [
             {
