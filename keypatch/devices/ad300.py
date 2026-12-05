@@ -65,14 +65,14 @@ DEVICE = {
              "掉电保存，SYNC=KEY^ID 支持 CH+ID 双区分）；内置三层抗重放内核（F9=Ar 时自动切换 12B SPECK-64/128 滚动码 + 32 位 MAC + CC2500 白化 + 密钥频偏 + "
              "封堵 0x1A PKTLEN=1 盲闪绕过 + 4096 滑动窗/KeeLoq 双帧重同步 + 主屏 AtK 重放告警）；全 16 组无线支持(A..F + 0..9，GR 键 16 组循环 + 10 段 VA 屏原生显示 + "
              "2.4G 0xA9 匹配 0x0A..0x0F/0x00..0x09/0x50 + 掉电保存)；版本显示 U-9.1；默认解锁本机与 2.4G/S1/S2 全模式 3 硬件版 1/1024"
-             "（TTL_101 61/73µs + IGBT 下限保护 + 段码 0.0~0.9 + t0.1 + HSS/Flash/RF）、途径 A 安全满放 1.1/1（不升压，5400µs->8500µs"
+             "（TTL_101 61/73µs + IGBT 下限保护 + 段码 1/024 + t0.1 + HSS/Flash/RF）、途径 A 安全满放 1.1/1（不升压，5400µs->8500µs"
              " + RF 0xFE 同步 + 段码 1.1）+ 主屏独立 C.Fn 图标常驻指示密钥开启",
     "usage": {
         "toggle": "长按 MENU 进入 C.Fn 翻至新增第 9 项 F9（无线天线图标亮起），旋钮三态切换 OFF / On / Ar(抗重放)（即时生效，F8 稳定色温保持原厂）",
         "on_state": "F9=On 为常规私钥锁定（SYNC=KEY^ID, 4B 帧）；F9=Ar 为三层抗重放（12B SPECK-64/128 + 白化 + 频偏 + 封堵 PKTLEN=1，检测到重放/篡改主屏报 AtK）",
         "off_state": "F9=OFF 主屏 C.Fn 图标熄灭并完全恢复原厂显示风格、4B 帧、无白化与原厂频点，同步字回到原厂 50024/(ID+1)",
         "indicator": "主屏 C.Fn(0,1) 常亮=KEY/Ar 开启（与 F8 COLOR 零冲突）；重放拦截主屏底行显示 AtK + 无线图标；F9 页亮无线天线显示 OFF/On/Ar；版本显示 U-9.1",
-        "side_effect": "不劫持任何原厂 F1..F8 菜单项（F8 稳定色温 COLOR 100% 原厂功能保留）；1/1024 显示 0.0~0.9，1.1/1 显示 1.1 且不修改充电电压，Multi 保持 1/256",
+        "side_effect": "不劫持任何原厂 F1..F8 菜单项（F8 稳定色温 COLOR 100% 原厂功能保留）；1/1024 显示 1/024(+0.1~+0.9)，1.1/1 显示 1.1 且不修改充电电压，Multi 保持 1/256",
         "persistence": "是（F9 三态开关 OFF/On/Ar、16 组别 A..F/0..9、F8 稳定色温与 1/1024 M 功率档位均随 Flash 参数记录掉电保存）",
     },
     "options": [
@@ -80,7 +80,7 @@ DEVICE = {
             "id": "unlock_1024",
             "label": "解锁 1/1024 超低功率档位（含 1/512）",
             "description": "M 模式（本机与 2.4G 接收引闪/S1/S2）由 1/256 安全下探至 1/1024（兼容 3 硬件版本 TTL_101 标定 61/73µs + IGBT 下限保护；"
-                           "段码屏 1/1024 自动熄灭 1/ 显示 0.0~0.9，t0.1 同步更新，含 HSS/Flash/RF 与 F8 色温防越界）",
+                           "段码屏 1/1024 直接点亮 1/ 显示 1/024（含 +0.1~+0.9），t0.1 同步更新，含 HSS/Flash/RF 与 F8 色温防越界）",
             "type": "bool",
             "default": True,
             "filename_tag": {True: "1024", False: "no1024"},
@@ -812,9 +812,6 @@ def _build_cave(unlock_1024: bool, ui_redesign: bool,
         # 3) M 功率分母解码 (0x08004E6E)
         a.label("m_disp_dec")
         a.push([4], lr=True)
-        if use_1024:
-            a.cmp_imm(0, 0)
-            a.branch("beq", "md_00")
         if use_od11:
             a.cmp_imm(0, max_q)
             a.branch("bne", "md_slash")
@@ -823,21 +820,6 @@ def _build_cave(unlock_1024: bool, ui_redesign: bool,
             a.cmp_imm(3, 0)
             a.branch("bne", "md_od11")
         a.branch("b", "md_slash")
-        if use_1024:
-            a.label("md_00")
-            a.mov(4, 1)                  # rem = 0..9
-            a.movs(0, 0)
-            a.movs(1, 0x12)
-            a.bl(0x08008EAC)             # digMain1 = '0'
-            a.movs(0, 0)
-            a.movs(1, 0x11)
-            a.bl(SEG_SET_FN)             # 小数点 (SEG 17, COM 0)
-            a.mov(0, 4)
-            a.movs(1, 0x10)
-            a.bl(0x08008F18)             # digMain2 = rem ('0'..'9')
-            a.pop([4, 5], pc=False)
-            a.ldr_lbl(3, "lit_done_4eba")
-            a.bx(3)
         if use_od11:
             a.label("md_od11")
             a.movs(0, 1)
@@ -853,13 +835,11 @@ def _build_cave(unlock_1024: bool, ui_redesign: bool,
             a.ldr_lbl(3, "lit_done_4eba")
             a.bx(3)
         a.label("md_slash")
-        if use_1024:
-            a.subs_i(0, 0, 1)
-        else:
-            a.adds_i(0, 0, 1)
-        a.cmp_imm(0, 9)
+        if not use_1024:
+            a.adds_i(0, 0, 2)            # 256 基数 -> 2..10
+        a.cmp_imm(0, 10)
         a.branch("bls", "md_ok")
-        a.movs(0, 9)
+        a.movs(0, 10)
         a.label("md_ok")
         a.mov(4, 0)
         a.movs(0, 3)
@@ -1005,7 +985,7 @@ def _build_cave(unlock_1024: bool, ui_redesign: bool,
         a.word(0x08004EBA | 1)
         a.label("tbl_denom")
         a.raw(bytes([
-            5, 1, 2,  2, 5, 6,  1, 2, 8,  6, 4, 0,  3, 2, 0,
+            0, 2, 4,  5, 1, 2,  2, 5, 6,  1, 2, 8,  6, 4, 0,  3, 2, 0,
             1, 6, 0,  8, 0, 0,  4, 0, 0,  2, 0, 0,  1, 0, 0,
         ]))
         a.align4_zero()
@@ -2860,16 +2840,17 @@ def verify(patched: bytes, key: int, full: bool = True,
             mb05, e05 = _m_disp(0x5F, 0)
             mb512, e512 = _m_disp(0x57, 0)
             m1024_ok = (e00 is None and e05 is None and e512 is None
-                        and not _seg_is_lit(mb00, 22, 3) and _seg_is_lit(mb00, 17, 0)
-                        and (mb00[10] & 0x7F) == 0 and (mb00[9] & 0x7F) == 0x5F
-                        and (mb00[8] & 0x77) == 0x57 and (mb00[6] & 0x37) == 0
-                        and not _seg_is_lit(mb05, 22, 3) and _seg_is_lit(mb05, 17, 0)
-                        and (mb05[8] & 0x77) == 0x63 and (mb05[6] & 0x37) == 0
+                        and _seg_is_lit(mb00, 22, 3) and not _seg_is_lit(mb00, 17, 0)
+                        and (mb00[10] & 0x7F) == 0x5F and (mb00[9] & 0x7F) == 0x3D
+                        and (mb00[8] & 0x77) == 0x72 and (mb00[6] & 0x37) == 0
+                        and _seg_is_lit(mb05, 22, 3) and not _seg_is_lit(mb05, 17, 0)
+                        and (mb05[10] & 0x7F) == 0x5F and (mb05[9] & 0x7F) == 0x3D
+                        and (mb05[8] & 0x77) == 0x72 and (mb05[6] & 0x37) == 0x27
                         and _seg_is_lit(mb512, 22, 3) and not _seg_is_lit(mb512, 17, 0)
                         and (mb512[10] & 0x7F) == 0x6B and (mb512[6] & 0x37) == 0x37)
             m_disp_ok = m_disp_ok and m1024_ok
-            m_parts.append("0.0(b9=0x%02X,b8=0x%02X), 0.5(b8=0x%02X), 1/512+0.3(b6=0x%02X)"
-                           % (mb00[9], mb00[8], mb05[8], mb512[6]))
+            m_parts.append("1/024(1/=%s,b10=0x%02X,b9=0x%02X,b8=0x%02X), +0.5(b6=0x%02X), 1/512+0.3(b6=0x%02X)"
+                           % (_seg_is_lit(mb00, 22, 3), mb00[10], mb00[9], mb00[8], mb05[6], mb512[6]))
         results.append((m_disp_ok, "M 功率段码验证: " + ", ".join(m_parts)))
 
     if overdrive_11:
@@ -3083,7 +3064,7 @@ def verify(patched: bytes, key: int, full: bool = True,
                  and _seg_is_lit(bk_both, 0, 1) and _seg_is_lit(bk_both, 28, 1)
                  and _seg_is_lit(bk1_t, 0, 1) and not _seg_is_lit(bk0_t, 0, 1)
                  and bool(gm1 & 0x10) and bool(gm0 & 0x10)
-                 and (not unlock_1024 or (not _seg_is_lit(bk1_m, 22, 3) and _seg_is_lit(bk1_m, 17, 0)))
+                 and (not unlock_1024 or (_seg_is_lit(bk1_m, 22, 3) and not _seg_is_lit(bk1_m, 17, 0)))
                  and ar_ui_ok)
         results.append((ui_ok,
                         "display_task 0x08008F84 主屏独立 C.Fn(0,1) 密钥灯验证: M+HSS KEY=ON(C.Fn=%s,COLOR=%s,HSS=0x%02X), "

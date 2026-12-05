@@ -5108,6 +5108,16 @@ def _patch_entries(
     ext_patches: list[tuple[int, bytes, bytes, str]] = []
     if spec.ext_sl is not None:
         ext_blob, ext_labels, ext_patches = _build_speedlight_ext(spec, key, eff_opts)
+        if eff_opts.get("unlock_1024", False) and payload_in is not None:
+            for orig_s, new_s, desc_s in (
+                (b"1/256\x00\x00\x00", b"1/1024\x00\x00", "主菜单功率步进摘要 1/256 -> 1/1024"),
+                (b"1/256\n2.0\x00\x00\x00", b"1/1024\n0.0\x00\x00", "主菜单类型/步进滚轮 1/256\\n2.0 -> 1/1024\\n0.0"),
+            ):
+                pos = payload_in.find(orig_s)
+                if pos < 0:
+                    pos = payload_in.find(new_s)
+                if pos >= 0:
+                    ext_patches.append((BASE + pos, orig_s, new_s, desc_s))
     elif spec.ext_lm is not None and payload_in is not None:
         ext_blob, ext_labels, ext_patches = _build_luxmaster_ext(spec, key, eff_opts, payload_in)
     if ext_blob:
