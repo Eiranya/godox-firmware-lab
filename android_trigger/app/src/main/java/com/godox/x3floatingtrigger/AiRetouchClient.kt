@@ -270,6 +270,11 @@ object AiRetouchClient {
             if (code in 200..299) {
                 if (provider == Provider.GRS) {
                     val j = runCatching { JSONObject(body) }.getOrNull()
+                    val apiCode = j?.optInt("code", 0) ?: 0
+                    if (apiCode != 0) {
+                        val msg = j?.optString("msg", "").orEmpty().ifBlank { body.take(80) }
+                        return@runCatching Pair(false, "GRS ERR ($apiCode): $msg")
+                    }
                     val credits = j?.optJSONObject("data")?.optLong("credits", -1L) ?: -1L
                     if (credits >= 0) Pair(true, "GRS OK · CREDITS $credits") else Pair(true, "GRS OK ($code)")
                 } else {

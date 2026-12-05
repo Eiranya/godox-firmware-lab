@@ -1,8 +1,13 @@
-# 神牛 X3 / X3 Pro 悬浮引闪器（Android）
+# 神牛 X3 / X3 Pro 悬浮引闪器 & 幻梦 AI 修图（Android · v2.1.0）
 
-配合手机**原厂相机专业模式（Pro Mode）**使用的轻量级悬浮窗引闪 App，同时兼容：
-- **Godox X3 全系（C/S/N/F/O/L）**：通过 **Type-C USB OTG** 有线直连（需刷入本仓库 `keypatch/x3_usb_trigger.py` 生成的固件补丁，100% 保留 G3 升级且可与私有密钥补丁 0 冲突叠加）。
-- **Godox X3 Pro 全系（C/S/N/F/O）**：通过 **BLE 蓝牙**无线直连（原厂固件直接支持，利用 `0xFFF1` 触发 `PA1` 硬件中断极速引闪，`0xFEC7` 下发 `0xF0 A0/A1` 参数）。
+配合手机**原厂相机专业模式（Pro Mode）**使用的原生 Kotlin 悬浮窗引闪 + 端侧 AI 修图 App，无任何 WebView / H5 依赖，直接安装即可使用：
+
+- **Godox X3 全系（C/S/N/F/O/L）**：通过 **Type-C USB OTG** 有线直连（需刷入本仓库 `keypatch/x3_usb_trigger.py` 生成的固件补丁，亚毫秒级触发，100% 保留 G3 升级且可与私有密钥补丁 0 冲突叠加）。
+- **Godox X3 Pro 全系（C/S/N/F/O）**：通过 **BLE 蓝牙**无线直连（原厂固件直接支持，利用 `0xFFF1` 触发 `PA1` 硬件中断极速引闪，`0xFEC7` 下发 `0xF0 A0/A1` 分组功率与造型灯参数）。
+- **幻梦 AI 修图（100% 原生 Kotlin UI）**：内置原生修图工作流，支持 **GRS 云端（国内直连 / 海外站）** 与 **New API** 双渠道、4 槽参考图输入、预设模板、历史记录与本地画廊；API Key 仅保存在本机 `SharedPreferences`，不上传任何第三方服务器。
+
+> [!TIP]
+> **直接下载安装包**：仓库已附带最新调试版 APK：[`out/GodoxX3FloatingTrigger-debug.apk`](out/GodoxX3FloatingTrigger-debug.apk)（Android 8.0+ / API 26+，可直接传到手机安装）。
 
 ---
 
@@ -25,14 +30,17 @@ tools\python\python.exe keypatch\verify_x3_usb_trigger.py
 
 ---
 
-## 2. 编译安装 Android APK
+## 2. 从源码自行编译 APK
 
-1. 用 **Android Studio** 打开 `android_trigger/` 目录（需要 JDK 17+ 与 Android SDK 34）。
-2. 连接 Android 手机并点击 **Run**，或命令行执行：
+需要 **JDK 17 / 21** 与 **Android SDK 34**（`compileSdk = 34`）：
+
+1. 用 **Android Studio** 打开 `android_trigger/` 目录并点击 **Run**；
+2. 或在命令行执行：
    ```powershell
    ./gradlew assembleDebug
    ```
-3. 安装生成的 `app/build/outputs/apk/debug/app-debug.apk`。
+   > Windows 若仓库位于含中文路径下，建议将 `android_trigger/` 复制到纯英文临时目录再运行 Gradle，可避免 AAPT2 路径编码报错。
+3. 产物位于 `app/build/outputs/apk/debug/app-debug.apk`。
 
 ---
 
@@ -49,3 +57,13 @@ tools\python\python.exe keypatch\verify_x3_usb_trigger.py
 4. **标定快门与微调延迟 `Δt`**：
    - 点悬浮窗右上角 `⚙` → `🎯 标定原厂相机快门位置`，把红圈拖到原厂相机快门按钮上点「锁定快门」。
    - 按悬浮窗 **`⚡ 闪光快门`** 试拍：若画面偏暗或出现黑带，按 `-5 / +5 / -1 / +1` 微调 `Δt`（一般手机在 `40ms ~ 120ms` 之间），直到全画幅均匀吃满闪光（参数自动永久保存）。
+
+---
+
+## 4. 幻梦 AI 修图配置说明
+
+1. 进入 App 底部 **「AI 修图」→「设置」**。
+2. 按你手头的 API Key 来源填写对应渠道：
+   - **GRS 云端**：填写 GRSAI 官网（`grsai.dakka.com.cn` 国内站 / `grsaiapi.com` 海外站）签发的 API Key，可点「查积分」即时校验 Key 有效性与剩余积分；
+   - **New API**：填写任意 OpenAI 兼容中转站 / 自建 New API 的 Base URL 与 API Key，可一键拉取可用模型列表。
+3. 切回「生成」页选择对应平台与模型，导入照片即可一键修图。
