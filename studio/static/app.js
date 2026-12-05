@@ -106,6 +106,10 @@
     deviceFilter: 'all',
     deviceQuery: '',
     deviceOptions: {},
+    compactOptions: (function () {
+      try { return window.localStorage.getItem('godox_compact_opts') !== '0'; }
+      catch (e) { return true; }
+    })(),
     key: { text: '', hex: '', decimal: null, sync1: '', sync0: '', valid: false, checking: false },
     keySeq: 0,
     health: null,
@@ -665,18 +669,26 @@
       return;
     }
     root.classList.remove('hidden');
+    root.classList.toggle('is-compact', !!state.compactOptions);
     root.innerHTML =
       '<div class="dev-options-head">' +
-        '<span class="dev-options-title">设备增强选项</span>' +
-        '<span class="dev-options-hint">默认与原厂一致</span>' +
+        '<div class="dev-options-head-left">' +
+          '<span class="dev-options-title">设备增强选项</span>' +
+          '<span class="dev-options-hint">' + (state.compactOptions ? '简洁样式（悬停看说明）' : '详情模式 · 默认与原厂一致') + '</span>' +
+        '</div>' +
+        '<button type="button" class="dev-options-mode-btn" id="dev-opt-mode-toggle" aria-pressed="' + (state.compactOptions ? 'true' : 'false') + '">' +
+          (state.compactOptions ? '显示详情' : '简洁样式') +
+        '</button>' +
       '</div>' +
       groups.map(function (g) {
+        var hasOd13 = false;
         var rows = g.opts.map(function (opt) {
           var oid = optionIdOf(opt);
           var label = opt.label || opt.title || opt.name || oid;
           var desc = opt.description || opt.desc || opt.help || '';
           var defVal = optionDefaultOf(opt);
           var curVal = getDeviceOptionValue(g.dev.id, opt);
+          if (oid === 'overdrive_level' && String(curVal) === '1.3') hasOd13 = true;
           var isChoice = Array.isArray(opt.choices) && opt.choices.length > 0;
           var isBool = !isChoice && (opt.type === 'bool' || opt.type === 'boolean' || typeof defVal === 'boolean');
           var controlHtml = '';
@@ -698,8 +710,9 @@
             controlHtml =
               '<input type="text" class="dev-opt-text mono" data-opt-dev="' + esc(g.dev.id) + '" data-opt-id="' + esc(oid) + '" value="' + esc(curVal) + '">';
           }
+          var rowCls = 'switch-row dev-opt-row' + (isChoice ? ' dev-opt-row-choice' : '');
           return '' +
-            '<label class="switch-row dev-opt-row">' +
+            '<label class="' + rowCls + '"' + (desc ? ' title="' + esc(desc) + '"' : '') + '>' +
               '<span class="switch-copy">' +
                 '<span class="switch-title">' + esc(label) + ' ' + riskBadgeHtml(opt.risk) +
                   ' <span class="dev-opt-def">默认:' + esc(formatOptDefault(opt)) + '</span></span>' +
@@ -708,6 +721,9 @@
               controlHtml +
             '</label>';
         }).join('');
+        var od13Warn = hasOd13
+          ? '<div class="dev-opt-danger-note">⚠️ 已选 1.3/1 娱乐超频：仅作娱乐测试，拉长 IGBT 导通压榨余电，严禁高频连闪，机子烧了概不负责！</div>'
+          : '';
         return '' +
           '<div class="dev-options-card">' +
             '<div class="dev-options-card-head">' +
@@ -715,8 +731,18 @@
               '<span class="mono">' + esc(g.dev.firmware_version || g.dev.id) + '</span>' +
             '</div>' +
             '<div class="switch-list">' + rows + '</div>' +
+            od13Warn +
           '</div>';
       }).join('');
+
+    var modeBtn = root.querySelector('#dev-opt-mode-toggle');
+    if (modeBtn) {
+      modeBtn.addEventListener('click', function () {
+        state.compactOptions = !state.compactOptions;
+        try { window.localStorage.setItem('godox_compact_opts', state.compactOptions ? '1' : '0'); } catch (e) {}
+        renderDeviceOptions();
+      });
+    }
 
     Array.prototype.forEach.call(root.querySelectorAll('[data-opt-dev]'), function (inp) {
       inp.addEventListener('change', function () {
@@ -724,6 +750,7 @@
         var oid = inp.getAttribute('data-opt-id');
         var val = inp.type === 'checkbox' ? !!inp.checked : inp.value;
         setDeviceOptionValue(did, oid, val);
+        if (oid === 'overdrive_level') renderDeviceOptions();
       });
     });
     updateOptionSummary();

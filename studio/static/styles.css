@@ -3078,12 +3078,34 @@ details.detail[open] > summary svg { transform: rotate(180deg); }
 }
 .dev-options-head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 8px;
 }
+.dev-options-head-left {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
 .dev-options-title { font-size: 12.5px; font-weight: 600; color: var(--ink); }
 .dev-options-hint { font-size: 11px; color: var(--ink-3); }
+.dev-options-mode-btn {
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line-2);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--ink-2);
+  font-size: 11px;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.dev-options-mode-btn:hover {
+  background: rgba(255, 255, 255, 0.09);
+  color: var(--ink);
+  border-color: var(--amber);
+}
 .dev-options-card {
   border-radius: var(--r);
   border: 1px solid var(--line);
@@ -3118,6 +3140,57 @@ details.detail[open] > summary svg { transform: rotate(180deg); }
   background: var(--bg-2);
   color: var(--ink);
   font-size: 12px;
+}
+.dev-opt-danger-note {
+  margin-top: 8px;
+  padding: 6px 10px;
+  border-radius: var(--r-xs);
+  border: 1px solid rgba(255, 110, 125, 0.45);
+  background: rgba(255, 80, 96, 0.12);
+  color: #ffb8c0;
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+/* 简洁样式：隐藏冗长说明与默认标注，采用紧凑网格单行开关 */
+.dev-options-root.is-compact {
+  gap: 8px;
+}
+.dev-options-root.is-compact .dev-options-card {
+  padding: 8px 10px;
+}
+.dev-options-root.is-compact .dev-options-card-head {
+  margin-bottom: 6px;
+}
+.dev-options-root.is-compact .switch-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+  gap: 6px 8px;
+}
+.dev-options-root.is-compact .dev-opt-row {
+  padding: 6px 9px;
+  min-height: 34px;
+  gap: 8px;
+  align-items: center;
+  border-radius: var(--r-xs);
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid rgba(255, 255, 255, 0.05);
+}
+.dev-options-root.is-compact .dev-opt-row-choice {
+  grid-column: 1 / -1;
+}
+.dev-options-root.is-compact .switch-desc,
+.dev-options-root.is-compact .dev-opt-def {
+  display: none;
+}
+.dev-options-root.is-compact .switch-title {
+  font-size: 12px;
+  line-height: 1.3;
+}
+.dev-options-root.is-compact .dev-opt-select {
+  height: 26px;
+  font-size: 11.5px;
+  max-width: 195px;
 }
 
 /* Step 3：生成结果快捷联动按钮 */

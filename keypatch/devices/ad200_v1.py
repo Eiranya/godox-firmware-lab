@@ -99,6 +99,7 @@ DEVICE = {
             "description": "绝不改动电容充电高压，仅在 1/1 之上新增独立 1.1 档（绝不跳过 1/1），安全将满放脉宽从 5000/5600us 拉长至 8000/8600us（上限 5500->9000us），支持无线接收 RF 0xFE",
             "filename_tag": {False: "no11"},
         },
+        dict(ext_8192.OVERDRIVE_LEVEL_OPTION),
         dict(ext_8192.UNLOCK_8192_OPTION),
     ],
 }
@@ -1638,8 +1639,17 @@ def apply(data: bytes, key: int, options: dict | None = None) -> tuple[bytes, li
         patched, log = fam.apply_model(SPEC, data, key, options=base_opts)
         patched, log8 = ext_8192.apply_ad200_v1_8192(patched)
         log.extend(log8)
-        return patched, log
-    return fam.apply_model(SPEC, data, key, options=options)
+    else:
+        patched, log = fam.apply_model(SPEC, data, key, options=options)
+    if (norm.get("overdrive_11") or norm.get("unlock_8192")) and norm.get("overdrive_level") == "1.3":
+        import dfuse
+        info = dfuse.unpack_dfu(patched)
+        pay = bytearray(info["targets"][0]["elements"][0]["data"])
+        for desc in ext_8192.apply_ad200_v1_od13(pay):
+            log.append({"addr": 0x0800A73C, "offset": 0x0800A73C - fam.BASE,
+                        "before": "1.1/1", "after": "1.3/1", "desc": desc})
+        patched = dfuse.repack_dfu(patched, bytes(pay))
+    return patched, log
 
 
 def verify(patched: bytes, key: int, options: dict | None = None) -> list[tuple[bool, str]]:
@@ -1654,4 +1664,9 @@ def verify(patched: bytes, key: int, options: dict | None = None) -> list[tuple[
                  "输出长度 %d 与原厂 %d 一致" % (len(patched), SPEC.dfu_size))]
         res8.extend(ext_8192.verify_ad200_v1_8192(patched))
         return res8
+    is_od13, patched_chk, od13_res = ext_8192.check_and_revert_ad200_v1_od13(patched)
+    if is_od13:
+        base_opts = ({**common.normalize_options(DEVICE, options), "overdrive_level": "1.1"}
+                     if options is not None else None)
+        return fam.verify_model(SPEC, patched_chk, key, options=base_opts) + od13_res
     return fam.verify_model(SPEC, patched, key, options=options)

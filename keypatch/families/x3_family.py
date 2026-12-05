@@ -413,6 +413,7 @@ def make_device_dict(spec: X3Spec) -> dict:
         },
     ]
     if spec.has_ext_ui:
+        opts.append(dict(ext_8192.OVERDRIVE_LEVEL_OPTION))
         opts.append(dict(ext_8192.UNLOCK_8192_OPTION))
     return {
         "id": spec.device_id,
@@ -3430,6 +3431,12 @@ def apply(spec: X3Spec, data: bytes, key: int,
         flag_ram = spec.persisted_key_ram if touch_ui else spec.legacy_key_on_flag_ram
         patched, log8 = ext_8192.apply_x3_8192(patched, spec, flag_ram=flag_ram)
         log.extend(log8)
+    if norm.get("overdrive_level") == "1.3" and spec.has_ext_ui:
+        buf_od = bytearray(patched)
+        for desc in ext_8192.apply_x3_od13(buf_od, spec):
+            log.append({"addr": spec.ext_inj_base, "offset": spec.ext_inj_base - spec.base,
+                        "before": "1.1/1", "after": "1.3/1", "desc": desc})
+        patched = bytes(buf_od)
     if len(patched) != len(data):
         raise ValueError("原位补丁改变了长度（%d -> %d）" % (len(data), len(patched)))
     return patched, log
@@ -4507,8 +4514,9 @@ def verify_ext_ui_suite(spec: X3Spec, orig: bytes, patched: bytes, key: int,
         and _decode_bw(spec, patched, spec.step_cb) == lo["hook_step_cb"]
     )
     eo = _off(spec, spec.ext_inj_base)
+    ext_code_od13 = ext_code.replace(b"1.1/1\x00", b"1.3/1\x00").replace(b"10.1\x00", b"10.3\x00")
     mem_ok = (
-        bytes(patched[eo:eo + len(ext_code)]) == ext_code
+        bytes(patched[eo:eo + len(ext_code)]) in (ext_code, ext_code_od13)
         and bytes(patched[eo + len(ext_code):eo + spec.ext_inj_size])
         == b"\xff" * (spec.ext_inj_size - len(ext_code))
     )
@@ -4803,7 +4811,7 @@ def verify_ext_ui_suite(spec: X3Spec, orig: bytes, patched: bytes, key: int,
             run_fn(uc, lo["hook_multi_lbl_set"], lbl_multi, mbuf)
             f_m512 = st["obj_fonts"].get(lbl_multi)
             dyn_font_ok &= (f_m1024 == spec.font_big45_addr and f_m512 == spec.font_pwr59_addr)
-    fmt_ok = (fmt_1024 == "1024" and fmt_11f == "1.1/1" and fmt_11d == "10.1"
+    fmt_ok = (fmt_1024 == "1024" and fmt_11f in ("1.1/1", "1.3/1") and fmt_11d in ("10.1", "10.3")
               and fmt_00_pass and slash_restore_ok and dyn_font_ok
               and mf_1024 == b"1024" and mf_00 == b"0.0")
     results.append((fmt_ok,

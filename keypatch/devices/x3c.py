@@ -2147,6 +2147,12 @@ def apply_keys(data: bytes, key: int, mode: str = "keybtn2",
     if unlock_8192:
         patched, log8 = ext_8192.apply_x3_8192(patched, UI_SPEC, flag_ram=flag_ram)
         log.extend(log8)
+    if norm.get("overdrive_level") == "1.3":
+        buf_od = bytearray(patched)
+        for desc in ext_8192.apply_x3_od13(buf_od, UI_SPEC):
+            log.append({"addr": UI_SPEC.ext_inj_base, "offset": UI_SPEC.ext_inj_base - UI_SPEC.base,
+                        "before": "1.1/1", "after": "1.3/1", "desc": desc})
+        patched = bytes(buf_od)
     assert len(patched) == len(data), "原位补丁改变了长度"
     return patched, log
 

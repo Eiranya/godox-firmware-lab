@@ -38,6 +38,25 @@ UNLOCK_8192_OPTION = {
     "filename_tag": {True: "8192", False: ""},
 }
 
+OVERDRIVE_LEVEL_OPTION = {
+    "id": "overdrive_level",
+    "label": "最强光超频档位（1.1/1 / 1.3/1）",
+    "description": (
+        "在开启 1.1/1 满放档的基础上自选最高档位："
+        "【1.1/1】为默认稳妥满放档；"
+        "【1.3/1】⚠️ 仅作娱乐测试！会大幅拉长 IGBT 导通脉宽压榨余电（不升压，但 IGBT/灯管发热量陡增），"
+        "严禁高频连闪，机子烧了概不负责，一切硬件损坏风险完全自担！"
+    ),
+    "type": "enum",
+    "choices": [
+        {"value": "1.1", "label": "1.1/1（默认）"},
+        {"value": "1.3", "label": "1.3/1（⚠️娱乐·烧机自负）"},
+    ],
+    "default": "1.1",
+    "risk": "high",
+    "filename_tag": {"1.1": "", "1.3": "od13"},
+}
+
 
 # ===========================================================================
 # 1. Godox X3 全 6 卡口 (x3c / x3s / x3n / x3f / x3o / x3l)
@@ -953,8 +972,10 @@ def verify_ad100_8192(patched: bytes) -> list[tuple[bool, str]]:
     pw_od = call_pulse(0x00, 1)
     all_pws = [call_pulse(p, 0) for p in range(0x00, 0x83)]
     mono = all(all_pws[i] >= all_pws[i + 1] and all_pws[i + 1] >= 14 for i in range(len(all_pws) - 1))
-    res.append((pws[0x82] == 14 and pws[0x78] == 18 and pws[0x6E] == 22 and pws[0x64] == 27 and pws[0x00] == 4500 and pw_od == 7200 and mono,
-                f"Unicorn 1/8192 脉宽: 1/8192={pws[0x82]}us, 1/4096={pws[0x78]}us, 1/2048={pws[0x6E]}us, 1/1024={pws[0x64]}us, 1.1/1={pw_od}us"))
+    want_od = 9600 if struct.unpack_from("<I", patched, 0x0800AFC0 - 0x08003000)[0] >= 11000 else 7200
+    od_tag = "1.3/1" if want_od == 9600 else "1.1/1"
+    res.append((pws[0x82] == 14 and pws[0x78] == 18 and pws[0x6E] == 22 and pws[0x64] == 27 and pws[0x00] == 4500 and pw_od == want_od and mono,
+                f"Unicorn 1/8192 脉宽: 1/8192={pws[0x82]}us, 1/4096={pws[0x78]}us, 1/2048={pws[0x6E]}us, 1/1024={pws[0x64]}us, {od_tag}={pw_od}us"))
 
     uc.mem_write(0x2000017D, b"\x00"); uc.mem_write(0x2000019C, bytes([0x82]))
     uc.reg_write(UC_ARM_REG_SP, 0x20001800); uc.reg_write(UC_ARM_REG_LR, SENT | 1)
@@ -1234,11 +1255,12 @@ def verify_ad200_8192(patched: bytes) -> list[tuple[bool, str]]:
         uc.emu_start(0x0800626C | 1, SENT, count=5000)
         return uc.reg_read(UC_ARM_REG_R0) & 0xFFFF
 
+    is_od13 = struct.unpack_from("<I", patched, 0x0800B16C - 0x08003000)[0] >= 12000
     heads = [
-        ("H0", 0, 0, {0x82: 22, 0x78: 28, 0x6E: 35, 0x64: 42, 0x00: 5300}, 8500),
-        ("H1", 2, 0, {0x82: 26, 0x78: 34, 0x6E: 42, 0x64: 50, 0x00: 5000}, 8200),
-        ("H2", 4, 0, {0x82: 75, 0x78: 98, 0x6E: 120, 0x64: 143, 0x00: 5600}, 8700),
-        ("H3", 4, 6, {0x82: 64, 0x78: 83, 0x6E: 102, 0x64: 122, 0x00: 5600}, 8700),
+        ("H0", 0, 0, {0x82: 22, 0x78: 28, 0x6E: 35, 0x64: 42, 0x00: 5300}, 11000 if is_od13 else 8500),
+        ("H1", 2, 0, {0x82: 26, 0x78: 34, 0x6E: 42, 0x64: 50, 0x00: 5000}, 10600 if is_od13 else 8200),
+        ("H2", 4, 0, {0x82: 75, 0x78: 98, 0x6E: 120, 0x64: 143, 0x00: 5600}, 11500 if is_od13 else 8700),
+        ("H3", 4, 6, {0x82: 64, 0x78: 83, 0x6E: 102, 0x64: 122, 0x00: 5600}, 11500 if is_od13 else 8700),
     ]
     ok_all = True
     summary = []
@@ -1390,9 +1412,12 @@ def verify_ad200a_8192(patched: bytes) -> list[tuple[bool, str]]:
     ram_od = {0x2000004A: b"\x00", 0x20000068: b"\x00", 0x2000000A: b"\x00",
               0x2000000C: b"\x00", 0x20000041: b"\x01", 0x2000034B: b"\x00", ad200a._OD11_BASE: b"\x01"}
     pw_od = cm0_flash.run_uc_call(patched, 0x08006154, ram_init=ram_od).reg_read(UC_ARM_REG_R0) & 0xFFFF
+    is_od13 = bytes.fromhex("11214843") in patched[0x0800D280 - 0x08003000:0x0800D280 - 0x08003000 + 448]
+    want_od = (5300 * (17 if is_od13 else 13)) >> 3
+    od_tag = "1.3/1" if is_od13 else "1.1/1"
     return [
         (ok_all, "Unicorn 1/8192 4灯头脉宽: " + ", ".join(summary)),
-        (pw_od == (5300 * 13) >> 3, f"Unicorn 1/8192 1.1/1 满放脉宽 H0={pw_od}us"),
+        (pw_od == want_od, f"Unicorn 1/8192 {od_tag} 满放脉宽 H0={pw_od}us"),
     ]
 
 
@@ -1730,8 +1755,244 @@ def verify_ad200_v1_8192(patched_dfu: bytes) -> list[tuple[bool, str]]:
                and not has_neg(s50) and has_neg(s58) and has_neg(s60) and has_neg(s68)
                and len({s50, s58, s60, s68}) == 4)
 
+    want_od_us = 11000 if struct.unpack_from("<I", pay, 0x0800A73C - BASE)[0] >= 12000 else 8000
+    od_tag = "1.3/1" if want_od_us == 11000 else "1.1/1"
     return static_res + [
         (rf_ok, "Unicorn 1/8192 RF 接收映射 (0x64->0x50, 0x6E->0x58, 0x78->0x60, 0x82->0x68, 0xFE->1.1)"),
-        (pw_ok and pw_od == 8000, "Unicorn 1/8192 3灯头脉宽: " + ", ".join(summary) + f", 1.1/1={pw_od}us"),
+        (pw_ok and pw_od == want_od_us, "Unicorn 1/8192 3灯头脉宽: " + ", ".join(summary) + f", {od_tag}={pw_od}us"),
         (disp_ok, "Unicorn 1/8192 段码显示: 1/1024=0.0(无负号), 1/2048=-1.0, 1/4096=-2.0, 1/8192=-3.0(负号段点亮且互异)"),
     ]
+
+
+# ===========================================================================
+# 6. 娱乐超频 1.3/1 叠加补丁（仅作娱乐测试，大幅拉长 IGBT 导通，烧机自负）
+# ===========================================================================
+def apply_x3_od13(buf: bytearray, spec) -> list[str]:
+    """X3 全 6 卡口：在扩展 UI 代码洞内将 1.1/1 & 10.1 文案替换为 1.3/1 & 10.3。"""
+    base_off = spec.ext_inj_base - spec.base
+    end_off = min(len(buf), base_off + 0x1000)
+    region = bytes(buf[base_off:end_off])
+    notes: list[str] = []
+    for old, new in ((b"1.1/1\x00", b"1.3/1\x00"), (b"10.1\x00", b"10.3\x00")):
+        pos = region.find(old)
+        if pos >= 0:
+            buf[base_off + pos:base_off + pos + len(new)] = new
+            notes.append(f"X3 1.3/1 显示文案 {old[:-1].decode()} -> {new[:-1].decode()}")
+    if not notes:
+        raise ValueError("未在 X3 扩展代码洞定位到 1.1/1 文案")
+    return notes
+
+
+def apply_ad100_od13(buf: bytearray) -> list[str]:
+    """AD100 Pro：1.3/1 娱乐超频（脉宽 7200->9600us，末级钳位 8500->11500us，OLED 1.1/1->1.3/1）。"""
+    FLASH_BASE = 0x08003000
+    notes: list[str] = []
+    # 1) CAVE_MD1_BASE (0x080055FE..+0x200): 7200us (e1 20 40 01) -> 9600us (96 20 80 01)
+    c_off = 0x080055FE - FLASH_BASE
+    region = bytes(buf[c_off:c_off + 0x180])
+    pat_pw = bytes.fromhex("e1204001")
+    pos = region.find(pat_pw)
+    if pos < 0:
+        raise ValueError("AD100 Pro 未定位到 7200us 满放指令")
+    buf[c_off + pos:c_off + pos + 4] = bytes.fromhex("96208001")
+    notes.append("AD100 Pro 1.3/1 满放脉宽 7200us -> 9600us（娱乐超频）")
+
+    # 2) 0x0800AFC0 电压补偿末级钳位 8500 -> 11500
+    clamp_off = 0x0800AFC0 - FLASH_BASE
+    if struct.unpack_from("<I", buf, clamp_off)[0] == 8500:
+        struct.pack_into("<I", buf, clamp_off, 11500)
+        notes.append("AD100 Pro 1.3/1 电压补偿末级钳位 8500 -> 11500us")
+
+    # 3) tbl_od11: [34,1, 39,11, 42,1, 48,10] (标准10B与8192 8B共有前缀) -> 42,3 ("1.3/1")
+    old_tbl = bytes([34, 1, 39, 11, 42, 1, 48, 10])
+    new_tbl = bytes([34, 1, 39, 11, 42, 3, 48, 10])
+    tpos = bytes(buf).find(old_tbl)
+    if tpos < 0:
+        raise ValueError("AD100 Pro 未定位到 OLED 1.1/1 字形表")
+    buf[tpos:tpos + len(new_tbl)] = new_tbl
+    notes.append("AD100 Pro OLED 显示 1.1/1 -> 1.3/1")
+    return notes
+
+
+def apply_ad200_od13(buf: bytearray) -> list[str]:
+    """AD200 Pro：1.3/1 娱乐超频（4灯头 8500/8200/8700/8700 -> 11000/10600/11500/11500us，上限 9000->12500，LCD 1.3）。"""
+    FLASH_BASE = 0x08003000
+    CAVE_OFF = 0x0800D18C - FLASH_BASE
+    CAVE_END = CAVE_OFF + 660
+    region = bytes(buf[CAVE_OFF:CAVE_END])
+    notes: list[str] = []
+
+    old_tbl = struct.pack("<4H", 8500, 8200, 8700, 8700)
+    new_tbl = struct.pack("<4H", 11000, 10600, 11500, 11500)
+    pos = region.find(old_tbl)
+    if pos < 0:
+        raise ValueError("AD200 Pro 未定位到 tbl_od11")
+    buf[CAVE_OFF + pos:CAVE_OFF + pos + 8] = new_tbl
+    notes.append("AD200 Pro 1.3/1 4灯头满放脉宽 -> 11000/10600/11500/11500us（娱乐超频）")
+
+    clamp_off = 0x0800B16C - FLASH_BASE
+    if struct.unpack_from("<I", buf, clamp_off)[0] == 9000:
+        struct.pack_into("<I", buf, clamp_off, 12500)
+        notes.append("AD200 Pro 1.3/1 电压补偿末级钳位 9000 -> 12500us")
+
+    # md_od11: movs r0, #1; movs r1, #0x10 (01 20 10 21) -> movs r0, #3; movs r1, #0x10 (03 20 10 21)
+    pat_disp = bytes.fromhex("01201021")
+    dpos = region.find(pat_disp)
+    if dpos < 0:
+        raise ValueError("AD200 Pro 未定位到段码 1.1 绘制指令")
+    buf[CAVE_OFF + dpos:CAVE_OFF + dpos + 4] = bytes.fromhex("03201021")
+    notes.append("AD200 Pro 段码屏显示 1.1 -> 1.3")
+    return notes
+
+
+def apply_ad200a_od13(buf: bytearray) -> list[str]:
+    """AD200 Pro VerA：1.3/1 娱乐超频（脉宽 13/8 -> 17/8=2.125x，钳位 9500->13000us，LCD 1.3）。"""
+    FLASH_BASE = 0x08003000
+    CAVE_OFF = 0x0800D280 - FLASH_BASE
+    CAVE_END = CAVE_OFF + 448
+    region = bytes(buf[CAVE_OFF:CAVE_END])
+    notes: list[str] = []
+
+    # 1) pulse_scale: movs r1, #13 (0d 21) -> movs r1, #17 (11 21)
+    p1 = region.find(bytes.fromhex("0d214843"))  # movs r1,#13; muls r0,r1
+    if p1 < 0:
+        raise ValueError("AD200 Pro VerA 未定位到 pulse_scale 13/8")
+    buf[CAVE_OFF + p1:CAVE_OFF + p1 + 2] = bytes.fromhex("1121")
+
+    # 2) t01_div: movs r0, #13 (0d 20) -> movs r0, #17 (11 20)
+    p2 = region.find(bytes.fromhex("0d204543"))  # movs r0,#13; muls r5,r0
+    if p2 >= 0:
+        buf[CAVE_OFF + p2:CAVE_OFF + p2 + 2] = bytes.fromhex("1120")
+    notes.append("AD200 Pro VerA 1.3/1 脉宽倍率 13/8(1.625x) -> 17/8(2.125x)（娱乐超频）")
+
+    # 3) p_9500 -> 13000
+    p3 = region.find(struct.pack("<I", 9500))
+    if p3 < 0:
+        raise ValueError("AD200 Pro VerA 未定位到 9500us 钳位常量")
+    struct.pack_into("<I", buf, CAVE_OFF + p3, 13000)
+    notes.append("AD200 Pro VerA 1.3/1 末级钳位 9500 -> 13000us")
+
+    # 4) disp_pre: movs r1, #0x10; movs r0, #1 (10 21 01 20) -> 10 21 03 20
+    p4 = region.find(bytes.fromhex("10210120"))
+    if p4 < 0:
+        raise ValueError("AD200 Pro VerA 未定位到段码 1.1 绘制指令")
+    buf[CAVE_OFF + p4:CAVE_OFF + p4 + 4] = bytes.fromhex("10210320")
+    notes.append("AD200 Pro VerA 段码屏显示 1.1 -> 1.3")
+    return notes
+
+
+def apply_ad200_v1_od13(pay: bytearray) -> list[str]:
+    """AD200 v1 (DFU)：1.3/1 娱乐超频（+3000 -> +6000us 即 11000/11600us，上限 9000->12500，LCD 1.3）。"""
+    BASE = 0x08003000
+    notes: list[str] = []
+    # 1) 在 _CAVE_SCALE_VA (0x08007D78) 或 _AD200V1_CAVE_8192_VA (0x0800C680) 中把 3000 -> 6000
+    replaced_add = False
+    for va, sz in ((0x08007D78, 60), (0x0800C680, 144)):
+        off = va - BASE
+        reg = bytes(pay[off:off + sz])
+        pos = reg.find(struct.pack("<I", 3000))
+        if pos >= 0:
+            struct.pack_into("<I", pay, off + pos, 6000)
+            replaced_add = True
+    if not replaced_add:
+        raise ValueError("AD200 v1 未定位到 +3000us 满放偏移量")
+    notes.append("AD200 v1 1.3/1 满放脉宽 +3000 -> +6000us (11000/11600us，娱乐超频)")
+
+    # 2) 0x0800A73C 末级上限 9000 -> 12500
+    clamp_off = 0x0800A73C - BASE
+    if struct.unpack_from("<I", pay, clamp_off)[0] == 9000:
+        struct.pack_into("<I", pay, clamp_off, 12500)
+        notes.append("AD200 v1 1.3/1 末级上限 9000 -> 12500us")
+
+    # 3) _CAVE_DISP_VA (0x0800A780): movs r4, #0x11 (11 24) -> movs r4, #0x13 (13 24)
+    disp_off = 0x0800A780 - BASE
+    dreg = bytes(pay[disp_off:disp_off + 122])
+    dpos = dreg.find(bytes.fromhex("1124"))
+    if dpos < 0:
+        raise ValueError("AD200 v1 未定位到段码 1.1 绘制指令 (movs r4,#0x11)")
+    pay[disp_off + dpos:disp_off + dpos + 2] = bytes.fromhex("1324")
+    notes.append("AD200 v1 段码屏显示 1.1 -> 1.3")
+    return notes
+
+
+def check_and_revert_ad100_od13(patched: bytes) -> tuple[bool, bytes, list[tuple[bool, str]]]:
+    """检测并校验 AD100 Pro 1.3/1 娱乐超频，返回 (is_od13, reverted_od11_bytes, extra_results)。"""
+    FLASH_BASE = 0x08003000
+    if struct.unpack_from("<I", patched, 0x0800AFC0 - FLASH_BASE)[0] != 11500:
+        return False, patched, []
+    buf = bytearray(patched)
+    c_off = 0x080055FE - FLASH_BASE
+    pos = bytes(buf[c_off:c_off + 0x180]).find(bytes.fromhex("96208001"))
+    old_tbl = bytes([34, 1, 39, 11, 42, 3, 48, 10])
+    tpos = bytes(buf).find(old_tbl)
+    ok = (pos >= 0 and tpos >= 0)
+    if ok:
+        buf[c_off + pos:c_off + pos + 4] = bytes.fromhex("e1204001")
+        struct.pack_into("<I", buf, 0x0800AFC0 - FLASH_BASE, 8500)
+        buf[tpos:tpos + len(old_tbl)] = bytes([34, 1, 39, 11, 42, 1, 48, 10])
+    return True, bytes(buf), [(ok, "1.3/1 娱乐超频校验：满放脉宽 9600us / 钳位 11500us / OLED 1.3/1")]
+
+
+def check_and_revert_ad200_od13(patched: bytes) -> tuple[bool, bytes, list[tuple[bool, str]]]:
+    """检测并校验 AD200 Pro 1.3/1 娱乐超频，返回 (is_od13, reverted_od11_bytes, extra_results)。"""
+    FLASH_BASE = 0x08003000
+    if struct.unpack_from("<I", patched, 0x0800B16C - FLASH_BASE)[0] != 12500:
+        return False, patched, []
+    buf = bytearray(patched)
+    CAVE_OFF = 0x0800D18C - FLASH_BASE
+    region = bytes(buf[CAVE_OFF:CAVE_OFF + 660])
+    pos = region.find(struct.pack("<4H", 11000, 10600, 11500, 11500))
+    dpos = region.find(bytes.fromhex("03201021"))
+    ok = (pos >= 0 and dpos >= 0)
+    if ok:
+        buf[CAVE_OFF + pos:CAVE_OFF + pos + 8] = struct.pack("<4H", 8500, 8200, 8700, 8700)
+        struct.pack_into("<I", buf, 0x0800B16C - FLASH_BASE, 9000)
+        buf[CAVE_OFF + dpos:CAVE_OFF + dpos + 4] = bytes.fromhex("01201021")
+    return True, bytes(buf), [(ok, "1.3/1 娱乐超频校验：4灯头 11000/10600/11500/11500us / 钳位 12500us / LCD 1.3")]
+
+
+def check_and_revert_ad200a_od13(patched: bytes) -> tuple[bool, bytes, list[tuple[bool, str]]]:
+    """检测并校验 AD200 Pro VerA 1.3/1 娱乐超频，返回 (is_od13, reverted_od11_bytes, extra_results)。"""
+    FLASH_BASE = 0x08003000
+    CAVE_OFF = 0x0800D280 - FLASH_BASE
+    region = bytes(patched[CAVE_OFF:CAVE_OFF + 448])
+    p1 = region.find(bytes.fromhex("11214843"))
+    if p1 < 0:
+        return False, patched, []
+    buf = bytearray(patched)
+    p2 = region.find(bytes.fromhex("11204543"))
+    p3 = region.find(struct.pack("<I", 13000))
+    p4 = region.find(bytes.fromhex("10210320"))
+    ok = (p3 >= 0 and p4 >= 0)
+    if ok:
+        buf[CAVE_OFF + p1:CAVE_OFF + p1 + 2] = bytes.fromhex("0d21")
+        if p2 >= 0:
+            buf[CAVE_OFF + p2:CAVE_OFF + p2 + 2] = bytes.fromhex("0d20")
+        struct.pack_into("<I", buf, CAVE_OFF + p3, 9500)
+        buf[CAVE_OFF + p4:CAVE_OFF + p4 + 4] = bytes.fromhex("10210120")
+    return True, bytes(buf), [(ok, "1.3/1 娱乐超频校验：脉宽倍率 17/8(2.125x) / 钳位 13000us / LCD 1.3")]
+
+
+def check_and_revert_ad200_v1_od13(patched: bytes) -> tuple[bool, bytes, list[tuple[bool, str]]]:
+    """检测并校验 AD200 v1 (DFU) 1.3/1 娱乐超频，返回 (is_od13, reverted_od11_dfu, extra_results)。"""
+    import dfuse
+    BASE = 0x08003000
+    info = dfuse.unpack_dfu(patched)
+    pay = bytearray(info["targets"][0]["elements"][0]["data"])
+    if struct.unpack_from("<I", pay, 0x0800A73C - BASE)[0] != 12500:
+        return False, patched, []
+    found_add = False
+    for va, sz in ((0x08007D78, 60), (0x0800C680, 144)):
+        off = va - BASE
+        pos = bytes(pay[off:off + sz]).find(struct.pack("<I", 6000))
+        if pos >= 0:
+            struct.pack_into("<I", pay, off + pos, 3000)
+            found_add = True
+    disp_off = 0x0800A780 - BASE
+    dpos = bytes(pay[disp_off:disp_off + 122]).find(bytes.fromhex("1324"))
+    ok = bool(info["crc_ok"] and found_add and dpos >= 0)
+    if ok:
+        struct.pack_into("<I", pay, 0x0800A73C - BASE, 9000)
+        pay[disp_off + dpos:disp_off + dpos + 2] = bytes.fromhex("1124")
+    reverted = dfuse.repack_dfu(patched, bytes(pay))
+    return True, reverted, [(ok, "1.3/1 娱乐超频校验：DFU CRC OK / 满放 +6000us(11000/11600us) / 钳位 12500us / LCD 1.3")]

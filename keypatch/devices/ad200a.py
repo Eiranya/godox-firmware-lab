@@ -104,6 +104,7 @@ DEVICE = {
             "default": True,
             "filename_tag": {True: "UI", False: "noUI"},
         },
+        dict(ext_8192.OVERDRIVE_LEVEL_OPTION),
         dict(ext_8192.UNLOCK_8192_OPTION),
     ],
 }
@@ -1603,8 +1604,15 @@ def apply(data: bytes, key: int, options: dict | None = None) -> tuple[bytes, li
         patched, log = cm0_flash.apply(SPEC, data, key, options=base_opts)
         patched, log8 = ext_8192.apply_ad200a_8192(patched)
         log.extend(log8)
-        return patched, log
-    return cm0_flash.apply(SPEC, data, key, options=options)
+    else:
+        patched, log = cm0_flash.apply(SPEC, data, key, options=options)
+    if (norm.get("overdrive_11") or norm.get("unlock_8192")) and norm.get("overdrive_level") == "1.3":
+        buf_od = bytearray(patched)
+        for desc in ext_8192.apply_ad200a_od13(buf_od):
+            log.append({"addr": 0x0800D280, "offset": 0x0800D280 - SPEC.base,
+                        "before": "1.1/1", "after": "1.3/1", "desc": desc})
+        patched = bytes(buf_od)
+    return patched, log
 
 
 def verify(patched: bytes, key: int, options: dict | None = None) -> list[tuple[bool, str]]:
@@ -1617,4 +1625,9 @@ def verify(patched: bytes, key: int, options: dict | None = None) -> list[tuple[
                  "固件长度 %d 字节（应为 %d，原位补丁）" % (len(patched), SPEC.image_size))]
         res8.extend(ext_8192.verify_ad200a_8192(patched))
         return res8
+    is_od13, patched_chk, od13_res = ext_8192.check_and_revert_ad200a_od13(patched)
+    if is_od13:
+        base_opts = ({**common.normalize_options(DEVICE, options), "overdrive_level": "1.1"}
+                     if options is not None else None)
+        return cm0_flash.verify(SPEC, patched_chk, key, options=base_opts) + od13_res
     return cm0_flash.verify(SPEC, patched, key, options=options)
