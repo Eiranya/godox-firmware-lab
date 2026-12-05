@@ -2952,10 +2952,11 @@ def _emit_famb_flash_ext(
         a.emit(_avr_ldi(24, 10))
         a.emit(_avr_cp(14, 24))
         a.brne("ev_lt10")
-        # 1/1024: 4 mid digits '1','0','2','4' @ x-10, x-17, x-24, x-31 (total 38px < 51px, zero clipping!)
+        # 1/1024: 4 mid digits '1','0','2','4' @ x-10, x-17, x-24, x-31; 右移 +0.x 起点 7px 防与 '4' 重叠!
         for dx, dg in ((10, 1), (17, 0), (24, 2), (31, 4)):
             a.emit(_avr_ldi(20, dg)); a.emit(_avr_mov(22, 28)); a.emit(_avr_subi(22, dx))
             a.emit(_avr_mov(24, 17)); a.emit(_avr_call(draw_mid))
+        a.emit(_avr_subi(28, 7))
         a.rjmp("chk_fr")
 
         a.label("ev_lt10")
@@ -2985,6 +2986,27 @@ def _emit_famb_flash_ext(
         return a.link()
 
     pool.alloc_at("spd", _mk_spd, "small_pwr_disp 紧凑重写 (支持 1/256, 1/512, 1/1024, 1.1/1 并释放低 64KB 洞)")
+
+    # 1b) RX 接收模式小字功率水平居中微调（X=0x3F(63) -> 0x45(69)，避免 1/1024+0.7 偏右贴边并与组框 [A] 对齐）
+    _RX_SPD_X_SITES = {
+        "tt685c":  (0x0605A,),
+        "tt685n":  (0x05480, 0x055CE),
+        "tt685s":  (0x05950, 0x05982),
+        "tt685f":  (0x05BAC, 0x05BDE),
+        "tt685o":  (0x058C8, 0x058FA),
+        "v860iic": (0x060D6,),
+        "v860iin": (0x054FC, 0x0564A),
+        "v860iis": (0x05A02, 0x05A34),
+        "v860iif": (0x05C5E, 0x05C90),
+        "v860iio": (0x0597C, 0x059AE),
+    }
+    for rx_x_addr in _RX_SPD_X_SITES.get(spec["id"], ()):
+        patches.append((
+            rx_x_addr,
+            _avr_ldi(22, 0x3F),
+            _avr_ldi(22, 0x45),
+            f"RX 接收模式功率居中微调 @0x{rx_x_addr:05X} (x=63 -> 69)",
+        ))
 
     # 2) Master TX 拨盘 UP/DN 复用到 dial_up / dial_dn（剩余 ~1050B 已由 extra_caves 纳入洞池！）
     mdu = fe["master_dial_up"]
