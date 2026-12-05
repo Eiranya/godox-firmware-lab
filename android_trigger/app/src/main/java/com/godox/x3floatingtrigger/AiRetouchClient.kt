@@ -12,8 +12,13 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
+import java.io.File
+import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 
 /**
@@ -30,19 +35,34 @@ object AiRetouchClient {
 
     val GRS_MODELS = listOf(
         "nano-banana-2",
-        "nano-banana-2-cl",
-        "nano-banana-2-4k-cl",
-        "nano-banana-fast",
         "nano-banana-pro",
-        "nano-banana-pro-vip"
+        "nano-banana-fast",
+        "gpt-image-2",
+        "gpt-image-2-vip",
+        "gpt-image-2.5",
+        "gpt-image-2.5-flare",
+        "gpt-image-2.5-sunburst",
+        "nano-banana-2-cl",
+        "nano-banana-2-4k-cl"
     )
 
-    val RESOLUTIONS = listOf("1K", "2K", "4K")
+    val RESOLUTIONS = listOf("auto", "1K", "2K", "3K", "4K")
+    val ASPECT_RATIOS = listOf("auto", "1:1", "3:4", "4:3", "9:16", "16:9")
 
     data class Preset(
         val name: String,
         val prompt: String,
-        val category: String
+        val category: String,
+        val custom: Boolean = false
+    )
+
+    data class GenLog(
+        val time: String,
+        val provider: String,
+        val model: String,
+        val ok: Boolean,
+        val status: String,
+        val prompt: String
     )
 
     data class RetouchResult(
@@ -51,21 +71,151 @@ object AiRetouchClient {
         val message: String = ""
     )
 
+    private const val CUSTOM_PRESETS_PREF = "dream_custom_presets_json"
+    private const val LOGS_PREF = "dream_gen_logs_json"
+
     fun loadPresets(ctx: Context): List<Preset> {
-        return runCatching {
+        val list = ArrayList<Preset>()
+        // 1. 用户自定义预设优先
+        runCatching {
+            val sp = ctx.getSharedPreferences("godox_dream_native", Context.MODE_PRIVATE)
+            val arr = JSONArray(sp.getString(CUSTOM_PRESETS_PREF, "[]") ?: "[]")
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val name = o.optString("name").trim()
+                val prompt = o.optString("prompt").trim()
+                val cat = o.optString("category", "自定义").trim().ifEmpty { "自定义" }
+                if (name.isNotEmpty() && prompt.isNotEmpty()) {
+                    list.add(Preset(name, prompt, cat, custom = true))
+                }
+            }
+        }
+        // 2. 内置 yushe.json 预设
+        runCatching {
             val raw = ctx.assets.open("yushe.json").bufferedReader(Charsets.UTF_8).use { it.readText() }
             val arr = JSONArray(raw)
-            val list = ArrayList<Preset>(arr.length())
             for (i in 0 until arr.length()) {
                 val obj = arr.getJSONObject(i)
                 val name = obj.optString("name").trim()
                 val prompt = obj.optString("prompt").trim()
                 val cat = obj.optString("category", "通用").trim().ifEmpty { "通用" }
                 if (name.isNotEmpty() && prompt.isNotEmpty()) {
-                    list.add(Preset(name, prompt, cat))
+                    list.add(Preset(name, prompt, cat, custom = false))
                 }
             }
-            list
+        }
+        return list
+    }
+
+    fun saveCustomPreset(ctx: Context, name: String, prompt: String, category: String = "自定义") {
+        val cleanName = name.trim()
+        val cleanPrompt = prompt.trim()
+        if (cleanName.isEmpty() || cleanPrompt.isEmpty()) return
+        val sp = ctx.getSharedPreferences("godox_dream_native", Context.MODE_PRIVATE)
+        val arr = runCatching { JSONArray(sp.getString(CUSTOM_PRESETS_PREF, "[]") ?: "[]") }.getOrElse { JSONArray() }
+        val next = JSONArray()
+        next.put(JSONObject().put("name", cleanName).put("prompt", cleanPrompt).put("category", category))
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            if (o.optString("name") != cleanName) next.put(o)
+        }
+        sp.edit().putString(CUSTOM_PRESETS_PREF, next.toString()).apply()
+    }
+
+    fun deleteCustomPreset(ctx: Context, name: String): Boolean {
+        val sp = ctx.getSharedPreferences("godox_dream_native", Context.MODE_PRIVATE)
+        val arr = runCatching { JSONArray(sp.getString(CUSTOM_PRESETS_PREF, "[]") ?: "[]") }.getOrElse { JSONArray() }
+        val next = JSONArray()
+        var removed = false
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            if (o.optString("name") == name) removed = true else next.put(o)
+        }
+        if (removed) sp.edit().putString(CUSTOM_PRESETS_PREF, next.toString()).apply()
+        return removed
+    }
+
+    fun appendLog(ctx: Context, provider: String, model: String, ok: Boolean, status: String, prompt: String) {
+        val sp = ctx.getSharedPreferences("godox_dream_native", Context.MODE_PRIVATE)
+        val arr = runCatching { JSONArray(sp.getString(LOGS_PREF, "[]") ?: "[]") }.getOrElse { JSONArray() }
+        val next = JSONArray()
+        val now = SimpleDateFormat("MM-dd HH:mm:ss", Locale.US).format(Date())
+        next.put(JSONObject().apply {
+            put("time", now)
+            put("provider", provider)
+            put("model", model)
+            put("ok", ok)
+            put("status", status)
+            put("prompt", prompt)
+        })
+        for (i in 0 until minOf(arr.length(), 79)) {
+            arr.optJSONObject(i)?.let { next.put(it) }
+        }
+        sp.edit().putString(LOGS_PREF, next.toString()).apply()
+    }
+
+    fun loadLogs(ctx: Context): List<GenLog> {
+        val sp = ctx.getSharedPreferences("godox_dream_native", Context.MODE_PRIVATE)
+        val arr = runCatching { JSONArray(sp.getString(LOGS_PREF, "[]") ?: "[]") }.getOrElse { JSONArray() }
+        val out = ArrayList<GenLog>(arr.length())
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            out.add(
+                GenLog(
+                    time = o.optString("time"),
+                    provider = o.optString("provider"),
+                    model = o.optString("model"),
+                    ok = o.optBoolean("ok"),
+                    status = o.optString("status"),
+                    prompt = o.optString("prompt")
+                )
+            )
+        }
+        return out
+    }
+
+    fun clearLogs(ctx: Context) {
+        ctx.getSharedPreferences("godox_dream_native", Context.MODE_PRIVATE)
+            .edit().putString(LOGS_PREF, "[]").apply()
+    }
+
+    fun galleryDir(ctx: Context): File = File(ctx.filesDir, "dream_gallery").apply { if (!exists()) mkdirs() }
+
+    fun saveToLocalGallery(ctx: Context, bmp: Bitmap): File? = runCatching {
+        val file = File(galleryDir(ctx), "dream_${System.currentTimeMillis()}.jpg")
+        FileOutputStream(file).use { bmp.compress(Bitmap.CompressFormat.JPEG, 94, it) }
+        file
+    }.getOrNull()
+
+    fun listLocalGallery(ctx: Context): List<File> =
+        galleryDir(ctx).listFiles { f -> f.isFile && f.name.endsWith(".jpg", ignoreCase = true) }
+            ?.sortedByDescending { it.lastModified() }
+            ?: emptyList()
+
+    fun clearLocalGallery(ctx: Context) {
+        listLocalGallery(ctx).forEach { runCatching { it.delete() } }
+    }
+
+    fun fetchNewApiModels(baseUrl: String, apiKey: String): List<String> {
+        if (apiKey.isBlank()) return emptyList()
+        return runCatching {
+            val root = normalizeBaseUrl(baseUrl.ifBlank { Provider.NEWAPI.defaultUrl })
+            val conn = (URL("$root/v1/models").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 10_000
+                readTimeout = 10_000
+                setRequestProperty("Authorization", "Bearer $apiKey")
+            }
+            val code = conn.responseCode
+            val body = if (code in 200..299) conn.inputStream.bufferedReader().use { it.readText() } else ""
+            conn.disconnect()
+            val arr = JSONObject(body).optJSONArray("data") ?: return emptyList()
+            val out = ArrayList<String>()
+            for (i in 0 until arr.length()) {
+                val id = arr.optJSONObject(i)?.optString("id")?.trim().orEmpty()
+                if (id.isNotEmpty()) out.add(id)
+            }
+            out
         }.getOrElse { emptyList() }
     }
 
@@ -139,7 +289,9 @@ object AiRetouchClient {
         apiKey: String,
         model: String,
         imageSize: String,
+        aspectRatio: String = "auto",
         sourceBitmap: Bitmap,
+        extraRefBitmaps: List<Bitmap> = emptyList(),
         prompt: String,
         onProgress: (Int, String) -> Unit
     ): RetouchResult {
@@ -147,13 +299,15 @@ object AiRetouchClient {
         if (prompt.isBlank()) return RetouchResult(false, message = "EMPTY PROMPT")
 
         val jpeg = encodeBitmapJpeg(sourceBitmap)
+        val extraJpegs = extraRefBitmaps.take(4).map { encodeBitmapJpeg(it, maxSide = 1280, quality = 86) }
         val root = normalizeBaseUrl(baseUrl.ifBlank { provider.defaultUrl })
         val mdl = model.trim().ifBlank { provider.defaultModel }
-        val res = imageSize.ifBlank { "1K" }
+        val res = imageSize.ifBlank { "auto" }
+        val ar = aspectRatio.ifBlank { "auto" }
 
         return runCatching {
             when (provider) {
-                Provider.GRS -> callGrsGenerate(root, apiKey, mdl, res, jpeg, prompt, onProgress)
+                Provider.GRS -> callGrsGenerate(root, apiKey, mdl, res, ar, jpeg, extraJpegs, prompt, onProgress)
                 Provider.NEWAPI -> callNewApiEdits(root, apiKey, mdl, jpeg, prompt, onProgress)
             }
         }.getOrElse { e ->
@@ -166,19 +320,24 @@ object AiRetouchClient {
         apiKey: String,
         model: String,
         imageSize: String,
+        aspectRatio: String,
         jpeg: ByteArray,
+        extraJpegs: List<ByteArray>,
         prompt: String,
         onProgress: (Int, String) -> Unit
     ): RetouchResult {
         onProgress(10, "UPLOAD")
-        val dataUrl = "data:image/jpeg;base64," + Base64.encodeToString(jpeg, Base64.NO_WRAP)
+        val imagesArr = JSONArray().put("data:image/jpeg;base64," + Base64.encodeToString(jpeg, Base64.NO_WRAP))
+        extraJpegs.forEach { ref ->
+            imagesArr.put("data:image/jpeg;base64," + Base64.encodeToString(ref, Base64.NO_WRAP))
+        }
         val payload = JSONObject().apply {
             put("model", model)
             put("prompt", prompt)
-            put("aspectRatio", "auto")
-            put("imageSize", imageSize)
+            put("aspectRatio", aspectRatio)
+            if (imageSize != "auto") put("imageSize", imageSize)
             put("replyType", "json")
-            put("images", JSONArray().put(dataUrl))
+            put("images", imagesArr)
         }
         val conn = (URL("$root/v1/api/generate").openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
