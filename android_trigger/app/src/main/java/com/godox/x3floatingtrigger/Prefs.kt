@@ -130,8 +130,8 @@ object Prefs {
 
     fun getLastCalibSummary(ctx: Context): String =
         ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
-            .getString(KEY_LAST_CALIB, "尚未自动校准（启动悬浮窗点 ✨测延迟 自动宽域扫描 0~720ms）")
-            ?: ""
+            .getString(KEY_LAST_CALIB, "UNCALIBRATED")
+            ?: "UNCALIBRATED"
 
     fun setLastCalibSummary(ctx: Context, text: String) {
         ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
@@ -140,9 +140,9 @@ object Prefs {
 
     fun getAiProvider(ctx: Context): AiRetouchClient.Provider {
         val raw = ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
-            .getString(KEY_AI_PROVIDER, AiRetouchClient.Provider.OPENAI_COMPAT.name)
+            .getString(KEY_AI_PROVIDER, AiRetouchClient.Provider.GRS.name)
         return runCatching { AiRetouchClient.Provider.valueOf(raw ?: "") }
-            .getOrDefault(AiRetouchClient.Provider.OPENAI_COMPAT)
+            .getOrDefault(AiRetouchClient.Provider.GRS)
     }
 
     fun setAiProvider(ctx: Context, p: AiRetouchClient.Provider) {
