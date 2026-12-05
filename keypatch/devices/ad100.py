@@ -130,6 +130,7 @@ DEVICE = {
             "default": True,
             "filename_tag": {True: "ui", False: "noui"},
         },
+        dict(ext_8192.OVERDRIVE_LEVEL_OPTION),
         dict(ext_8192.UNLOCK_8192_OPTION),
     ],
 }
@@ -2510,6 +2511,12 @@ def apply(data: bytes, key: int, options: dict | None = None) -> tuple[bytes, li
     if unlock_8192:
         patched, log8 = ext_8192.apply_ad100_8192(patched)
         log.extend(log8)
+    if (opts.get("overdrive_11") or unlock_8192) and opts.get("overdrive_level") == "1.3":
+        buf_od = bytearray(patched)
+        for desc in ext_8192.apply_ad100_od13(buf_od):
+            log.append({"addr": 0x0800AFC0, "offset": _off(0x0800AFC0),
+                        "before": "1.1/1", "after": "1.3/1", "desc": desc})
+        patched = bytes(buf_od)
     assert len(patched) == len(data)
     return patched, log
 
@@ -2768,7 +2775,7 @@ def verify(patched: bytes, key: int, options: dict | None = None) -> list[tuple[
         unlock_8192 = (b6778 == bytes.fromhex("8221"))
         u1024 = True if unlock_8192 else (b6778 == bytes.fromhex("6421"))
         u512 = True if u1024 else (b6778 == bytes.fromhex("5a21"))
-        od11 = (bytes(patched[_off(0x0800AFC0):_off(0x0800AFC0) + 4]) == struct.pack("<I", 8500))
+        od11 = struct.unpack_from("<I", patched, _off(0x0800AFC0))[0] in (8500, 11500)
         ui = (bytes(patched[_off(0x0800F297):_off(0x0800F297) + 1]) == b"\xff")
         ar = (patched[_off(CFN_MAX_KEY_ADDR)] == KEY_FLAG_AR_VALUE)
         opts = common.normalize_options(DEVICE, {
@@ -2784,6 +2791,10 @@ def verify(patched: bytes, key: int, options: dict | None = None) -> list[tuple[
                  "输出长度 %d 与原厂 %d 一致" % (len(patched), IMAGE_SIZE))]
         res8.extend(ext_8192.verify_ad100_8192(patched))
         return res8
+    is_od13, patched_chk, od13_res = ext_8192.check_and_revert_ad100_od13(patched)
+    if is_od13:
+        base_opts = {**opts, "overdrive_level": "1.1"}
+        return verify(patched_chk, key, options=base_opts) + od13_res
     anti_replay = bool(opts["anti_replay"])
     unlock_512 = bool(opts["unlock_512"])
     unlock_1024 = bool(opts["unlock_1024"])

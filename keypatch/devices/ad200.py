@@ -118,6 +118,7 @@ DEVICE = {
             "filename_tag": {True: "ui", False: "noui"},
         },
         antireplay.ANTI_REPLAY_OPTION,
+        dict(ext_8192.OVERDRIVE_LEVEL_OPTION),
         dict(ext_8192.UNLOCK_8192_OPTION),
     ],
 }
@@ -1934,6 +1935,13 @@ def apply(data: bytes, key: int, full: bool = True,
     if unlock_8192:
         patched, log8 = ext_8192.apply_ad200_8192(patched, key)
         log.extend(log8)
+    norm_od = common.normalize_options(DEVICE, options) if full else {}
+    if full and (overdrive_11 or unlock_8192) and norm_od.get("overdrive_level") == "1.3":
+        buf_od = bytearray(patched)
+        for desc in ext_8192.apply_ad200_od13(buf_od):
+            log.append({"addr": 0x0800B16C, "offset": _off(0x0800B16C),
+                        "before": "1.1/1", "after": "1.3/1", "desc": desc})
+        patched = bytes(buf_od)
     return patched, log
 
 
@@ -2306,7 +2314,7 @@ def verify(patched: bytes, key: int, full: bool = True,
             unlock_1024 = True if unlock_8192 else (b_ae6 == bytes.fromhex("6421"))
             unlock_512 = True if unlock_1024 else (b_ae6 == bytes.fromhex("5a21"))
             ui_redesign = (bytes(patched[_off(0x08009480):_off(0x08009480) + 4]) != bytes.fromhex("03f014fc"))
-            overdrive_11 = (bytes(patched[_off(0x0800B16C):_off(0x0800B16C) + 4]) == struct.pack("<I", 9000))
+            overdrive_11 = struct.unpack_from("<I", patched, _off(0x0800B16C))[0] in (9000, 12500)
             anti_replay = (patched[_off(CFN_MAX_TABLE_ADDR + FLAG_IDX)] == KEY_FLAG_AR_VALUE)
         else:
             unlock_512, unlock_1024, ui_redesign, overdrive_11, anti_replay, unlock_8192 = False, False, False, False, False, False
@@ -2315,6 +2323,18 @@ def verify(patched: bytes, key: int, full: bool = True,
                  "固件长度 %d 字节（应为 %d，原位补丁）" % (len(patched), ORIGINAL_SIZE))]
         res8.extend(ext_8192.verify_ad200_8192(patched))
         return res8
+    if eff_full:
+        is_od13, patched_chk, od13_res = ext_8192.check_and_revert_ad200_od13(patched)
+        if is_od13:
+            base_opts = {
+                "unlock_512": unlock_512,
+                "unlock_1024": unlock_1024,
+                "ui_redesign": ui_redesign,
+                "overdrive_11": True,
+                "anti_replay": anti_replay,
+                "overdrive_level": "1.1",
+            }
+            return verify(patched_chk, key, full=True, options=base_opts) + od13_res
     use_1024 = unlock_1024
     use_512 = use_1024 or unlock_512
     use_od11 = overdrive_11

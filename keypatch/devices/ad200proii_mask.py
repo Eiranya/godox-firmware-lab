@@ -38,6 +38,7 @@ if _KEYPATCH_DIR not in sys.path:
 
 import antireplay  # noqa: E402
 import common  # noqa: E402
+import ext_8192  # noqa: E402
 
 BASE = 0x0800C000
 ORIGINAL_SIZE = 387248
@@ -438,6 +439,7 @@ DEVICE = {
             "filename_tag": {False: "no11"},
             "desc": "途径 A 在 1/1 之上新增 1.1/1（不改高压目标电压，IGBT 脉宽约 1.6x，严格保留 1/2+0.9 <-> 1/1 <-> 1.1/1，接受 RF 0xFE）",
         },
+        dict(ext_8192.OVERDRIVE_LEVEL_OPTION),
         {
             "id": "ui_redesign",
             "label": "彩屏独立 KEY/AR/ATK 状态徽标",
@@ -1000,6 +1002,7 @@ def _build_all_patches(key: int, opts: dict) -> tuple[list[tuple[int, bytes, str
     anti_replay = bool(opts["anti_replay"])
     unlock_1024 = bool(opts["unlock_1024"])
     overdrive_11 = bool(opts["overdrive_11"])
+    is_od13 = overdrive_11 and (opts.get("overdrive_level") == "1.3")
     ui_redesign = bool(opts["ui_redesign"])
     led_flash_mode = bool(opts["led_flash_mode"])
 
@@ -1057,7 +1060,7 @@ def _build_all_patches(key: int, opts: dict) -> tuple[list[tuple[int, bytes, str
                 ua.cstr("s_atk_badge", "ATK")
                 ua.align(4)
         if overdrive_11:
-            ua.cstr("s_one_dot_one", "1.1")
+            ua.cstr("s_one_dot_one", "1.3" if is_od13 else "1.1")
             ua.align(4)
         if led_flash_mode:
             ua.cstr("s_flash_en", "Flash")
@@ -1558,7 +1561,7 @@ def _build_all_patches(key: int, opts: dict) -> tuple[list[tuple[int, bytes, str
         aa.movw(2, 0x157C)
         aa.cmp_i(0, 0)
         aa.bcc16("eq", "scale_cmp")
-        aa.movw(2, 0x2328)
+        aa.movw(2, 0x2EE0 if is_od13 else 0x2328)
         aa.label("scale_cmp")
         aa.mov_r(0, 2)
         aa.cmp_r(1, 0)
@@ -1978,7 +1981,7 @@ def _build_all_patches(key: int, opts: dict) -> tuple[list[tuple[int, bytes, str
             ma.mov_r(0, 4)
             ma.bcc16("eq", "mp_ret")
             ma.lsls_i(0, 0, 3)
-            ma.movs(1, 5)
+            ma.movs(1, 4 if is_od13 else 5)
             ma.udiv(0, 0, 1)
             ma.uxth(0, 0)
             ma.label("mp_ret")
@@ -2017,7 +2020,7 @@ def _build_all_patches(key: int, opts: dict) -> tuple[list[tuple[int, bytes, str
             ma.bl("t01_call_orig0")
             ma.cmp_i(0, 0)
             ma.bcc16("eq", "t01_od11_ret")
-            ma.movs(1, 5)
+            ma.movs(1, 4 if is_od13 else 5)
             ma.muls(0, 1)
             ma.movs(1, 8)
             ma.udiv(0, 0, 1)
@@ -2163,7 +2166,7 @@ def _build_all_patches(key: int, opts: dict) -> tuple[list[tuple[int, bytes, str
             ma.bl(clabels["fmt_set_denom_60"])
             ma.ldr_lit(1, STR_FMT_DEC)
             ma.movs(2, 10)
-            ma.movs(3, 1)
+            ma.movs(3, 3 if is_od13 else 1)
             ma.bl(FN_LV_LABEL_FMT)
             ma.b(0x08014A26)
 
@@ -2228,7 +2231,7 @@ def _build_all_patches(key: int, opts: dict) -> tuple[list[tuple[int, bytes, str
         ma.mov_r(0, 4)
         ma.bcc16("eq", "mp_lite_ret")
         ma.lsls_i(0, 0, 3)
-        ma.movs(1, 5)
+        ma.movs(1, 4 if is_od13 else 5)
         ma.udiv(0, 0, 1)
         ma.uxth(0, 0)
         ma.label("mp_lite_ret")
@@ -2253,7 +2256,7 @@ def _build_all_patches(key: int, opts: dict) -> tuple[list[tuple[int, bytes, str
         ma.bl("t01_call_orig0")
         ma.cmp_i(0, 0)
         ma.bcc16("eq", "t01_lite_ret")
-        ma.movs(1, 5)
+        ma.movs(1, 4 if is_od13 else 5)
         ma.muls(0, 1)
         ma.movs(1, 8)
         ma.udiv(0, 0, 1)
@@ -2299,7 +2302,7 @@ def _build_all_patches(key: int, opts: dict) -> tuple[list[tuple[int, bytes, str
         ma.label("fp_od11_dec")
         ma.ldr_lit(1, STR_FMT_DEC)
         ma.movs(2, 10)
-        ma.movs(3, 1)
+        ma.movs(3, 3 if is_od13 else 1)
         ma.bl(FN_LV_LABEL_FMT)
         ma.b(0x08014A26)
         ma.label("fp_orig")
@@ -3429,6 +3432,7 @@ def verify(patched: bytes, key: int, full: bool = True, options: dict | None = N
     anti_replay = bool(opts["anti_replay"])
     unlock_1024 = bool(opts["unlock_1024"])
     overdrive_11 = bool(opts["overdrive_11"])
+    is_od13 = overdrive_11 and (opts.get("overdrive_level") == "1.3")
     ui_redesign = bool(opts["ui_redesign"])
     led_flash_mode = bool(opts["led_flash_mode"])
 
@@ -3700,19 +3704,26 @@ def verify(patched: bytes, key: int, full: bool = True, options: dict | None = N
               "原厂标准 1/1 完整保留: H1=%dus/%dus t0.1=1/%d, H2=%dus"
               % (p11_0, s11_0, t11_0, p_std_h2))
         ratio = p11_1 / p11_0
-        check(1.5 <= ratio <= 1.7 and p11_1 == 8480 and p_od_h2 == 8000 and s_od_vdrop > 5500,
-              "1.1/1 脉宽安全放大 %.2fx: H1=%dus, vdrop缩放=%dus (>5500), H2=%dus, t0.1=1/%d"
-              % (ratio, p11_1, s_od_vdrop, p_od_h2, t11_1))
+        if is_od13:
+            check(1.9 <= ratio <= 2.1 and p11_1 == 10600 and p_od_h2 == 10000 and s_od_vdrop > 5500,
+                  "1.3/1 脉宽娱乐超频 %.2fx: H1=%dus, vdrop缩放=%dus (>5500), H2=%dus, t0.1=1/%d"
+                  % (ratio, p11_1, s_od_vdrop, p_od_h2, t11_1))
+        else:
+            check(1.5 <= ratio <= 1.7 and p11_1 == 8480 and p_od_h2 == 8000 and s_od_vdrop > 5500,
+                  "1.1/1 脉宽安全放大 %.2fx: H1=%dus, vdrop缩放=%dus (>5500), H2=%dus, t0.1=1/%d"
+                  % (ratio, p11_1, s_od_vdrop, p_od_h2, t11_1))
 
         fmt_std = _query_fmt_power(patched, 0, 0, decimal=0)
         fmt_od_f = _query_fmt_power(patched, 0, 1, decimal=0)
         fmt_od_d = _query_fmt_power(patched, 0, 1, decimal=1)
+        want_od_num = "1.3" if is_od13 else "1.1"
+        want_od_dec = "10.3" if is_od13 else "10.1"
         check(fmt_std["num"] == "1" and fmt_std["slash"] == "/" and fmt_std["denom"] == "1",
               "原厂 1/1 显示保留: %r" % (fmt_std,))
-        check(fmt_od_f["num"] == "1.1" and fmt_od_f["slash"] == "/" and fmt_od_f["denom"] == "1",
-              "1.1/1 分数显示: %r" % (fmt_od_f,))
-        check(fmt_od_d["denom"] == "10.1" and fmt_od_d["num"] == "",
-              "1.1/1 小数显示: %r" % (fmt_od_d,))
+        check(fmt_od_f["num"] == want_od_num and fmt_od_f["slash"] == "/" and fmt_od_f["denom"] == "1",
+              "%s/1 分数显示: %r" % (want_od_num, fmt_od_f))
+        check(fmt_od_d["denom"] == want_od_dec and fmt_od_d["num"] == "",
+              "%s/1 小数显示: %r" % (want_od_num, fmt_od_d))
 
     # 4. ui_redesign Unicorn 顶部独立 KEY/AR/ATK 徽标验证（绝不占用 Mask 图标）
     if ui_redesign:
