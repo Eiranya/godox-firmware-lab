@@ -184,6 +184,7 @@ SPEC = {
         "draw_char2_fn": 0x1E4E,
         "small_digit_fn": 0x20BA,
         "sel_box_fn": 0x2F3C,
+        "draw_mid_fn": 0x2146,
         "draw_gr_let_fn": 0x23C0,
         "draw_gr_fn": 0x27EE,
         "ver_addr": 0x2FEE,
