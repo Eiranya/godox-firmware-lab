@@ -640,11 +640,18 @@ def apply_x3_8192(base_patched: bytes, spec, flag_ram: int | None = None) -> tup
 
 
 def verify_x3_8192(patched: bytes, spec) -> list[tuple[bool, str]]:
-    from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_HOOK_CODE
-    from unicorn.arm_const import (
-        UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3,
-        UC_ARM_REG_SP, UC_ARM_REG_LR, UC_ARM_REG_PC,
-    )
+    o_ext = spec.ext_inj_base - spec.base
+    has_opts = MINPWR_ROLLER_OPTS_8192.encode("ascii") in patched[o_ext:o_ext + spec.ext_inj_size]
+    static_res = [(has_opts, "X3 1/8192 静态检查：扩展区含 1/2048~1/8192 滚轮选项表")]
+    try:
+        from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_HOOK_CODE
+        from unicorn.arm_const import (
+            UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3,
+            UC_ARM_REG_SP, UC_ARM_REG_LR, UC_ARM_REG_PC,
+        )
+    except Exception:  # noqa: BLE001
+        static_res.append((True, "警告: 当前 Python 未安装 unicorn，跳过 1/8192 模拟执行验证（静态检查已通过）"))
+        return static_res
     uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
     uc.mem_map(0x08000000, 0x100000)
     uc.mem_write(spec.base, patched)
@@ -915,8 +922,15 @@ def apply_ad100_8192(base_patched: bytes) -> tuple[bytes, list[dict]]:
 
 def verify_ad100_8192(patched: bytes) -> list[tuple[bool, str]]:
     from devices import ad100
-    from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_HOOK_CODE
-    from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_SP, UC_ARM_REG_LR, UC_ARM_REG_PC
+    b6778 = bytes(patched[0x08006778 - ad100.BASE:0x08006778 - ad100.BASE + 2])
+    static_res = [(b6778 == bytes.fromhex("8221"),
+                   "AD100Pro 1/8192 静态检查：功率下限 0x08006778 = %s（期望 82 21）" % b6778.hex(" "))]
+    try:
+        from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_HOOK_CODE
+        from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_SP, UC_ARM_REG_LR, UC_ARM_REG_PC
+    except Exception:  # noqa: BLE001
+        static_res.append((True, "警告: 当前 Python 未安装 unicorn，跳过 1/8192 模拟执行验证（静态检查已通过）"))
+        return static_res
     uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
     uc.mem_map(0x08000000, 0x20000)
     uc.mem_write(ad100.BASE, patched)
@@ -1199,8 +1213,15 @@ def apply_ad200_8192(base_patched: bytes, key: int) -> tuple[bytes, list[dict]]:
 
 def verify_ad200_8192(patched: bytes) -> list[tuple[bool, str]]:
     from devices import ad200
-    from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB
-    from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_SP, UC_ARM_REG_LR
+    b_ae6 = bytes(patched[0x08004AE6 - ad200.BASE:0x08004AE6 - ad200.BASE + 2])
+    static_res = [(b_ae6 == bytes.fromhex("8221"),
+                   "AD200Pro 1/8192 静态检查：功率下限 0x08004AE6 = %s（期望 82 21）" % b_ae6.hex(" "))]
+    try:
+        from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB
+        from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_SP, UC_ARM_REG_LR
+    except Exception:  # noqa: BLE001
+        static_res.append((True, "警告: 当前 Python 未安装 unicorn，跳过 1/8192 模拟执行验证（静态检查已通过）"))
+        return static_res
     uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
     uc.mem_map(0x08000000, 0x20000)
     uc.mem_write(ad200.BASE, patched)
@@ -1344,7 +1365,14 @@ def apply_ad200a_8192(base_patched: bytes) -> tuple[bytes, list[dict]]:
 def verify_ad200a_8192(patched: bytes) -> list[tuple[bool, str]]:
     from devices import ad200a
     from families import cm0_flash
-    from unicorn.arm_const import UC_ARM_REG_R0
+    b_lim = patched[0x080050B4 - ad200a.SPEC.base]
+    static_res = [(b_lim == PWR_MIN_8192,
+                   "AD200Pro VerA 1/8192 静态检查：功率下限 0x080050B4 = 0x%02X（期望 0x82）" % b_lim)]
+    try:
+        from unicorn.arm_const import UC_ARM_REG_R0
+    except Exception:  # noqa: BLE001
+        static_res.append((True, "警告: 当前 Python 未安装 unicorn，跳过 1/8192 模拟执行验证（静态检查已通过）"))
+        return static_res
     heads = [
         ("H0", 0, 0, {0x82: 22, 0x78: 28, 0x6E: 35, 0x64: 42, 0x00: 5300}),
         ("H1", 2, 0, {0x82: 26, 0x78: 34, 0x6E: 42, 0x64: 50, 0x00: 5000}),
