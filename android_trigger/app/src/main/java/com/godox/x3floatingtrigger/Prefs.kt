@@ -10,6 +10,8 @@ object Prefs {
     private const val KEY_BLE_CODE = "ble_radio_code"
     private const val KEY_GROUP_A_PWR = "group_a_pwr"
     private const val KEY_MODE = "device_mode"
+    private const val KEY_AUTO_MONITOR = "auto_monitor_sync"
+    private const val KEY_LAST_CALIB = "last_calib_summary"
 
     fun getDelayMs(ctx: Context): Int =
         ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE).getInt(KEY_DELAY_MS, 65)
@@ -56,5 +58,23 @@ object Prefs {
     fun setMode(ctx: Context, mode: DeviceMode) {
         ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
             .edit().putString(KEY_MODE, mode.name).apply()
+    }
+
+    fun isAutoMonitorEnabled(ctx: Context): Boolean =
+        ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE).getBoolean(KEY_AUTO_MONITOR, true)
+
+    fun setAutoMonitorEnabled(ctx: Context, enabled: Boolean) {
+        ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_AUTO_MONITOR, enabled).apply()
+    }
+
+    fun getLastCalibSummary(ctx: Context): String =
+        ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
+            .getString(KEY_LAST_CALIB, "尚未自动校准（启动悬浮窗点 ✨ 测延迟 即可自动寻找最佳 Δt）")
+            ?: ""
+
+    fun setLastCalibSummary(ctx: Context, text: String) {
+        ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
+            .edit().putString(KEY_LAST_CALIB, text).apply()
     }
 }
