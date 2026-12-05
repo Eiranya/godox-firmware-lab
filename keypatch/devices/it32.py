@@ -23,6 +23,8 @@ _KEYPATCH_DIR = os.path.dirname(_HERE)
 if _KEYPATCH_DIR not in sys.path:
     sys.path.insert(0, _KEYPATCH_DIR)
 
+import common  # noqa: E402
+from devices import it32_pr3_delta  # noqa: E402
 from families.cm4_proii import (  # noqa: E402
     BASE,
     IT_OPTIONS,
@@ -36,6 +38,12 @@ from families.cm4_proii import (  # noqa: E402
     verify_spec,
 )
 
+# 保留抗重放、机位 TX_ID 与独立 KEY/OPT UI 选项（1/1024、五卡口群拍、八槽预设与 16 组由 PR #3 正式版基线原生提供）
+_IT32_PR3_OPTIONS = [
+    opt for opt in IT_OPTIONS
+    if opt.get("id") not in ("unlock_1024", "overdrive_11")
+]
+
 DEVICE = {
     "id": 'it32',
     "name": 'Godox iT32',
@@ -48,21 +56,22 @@ DEVICE = {
     "out_name": 'iT32_V9.1.2_key{key:04X}.bin',
     "container_builtin": True,
     "notes": (
-        "Settings 轮播新增独立 KEY 磁贴（关 / 开 / 抗重放）与 隐藏光控 开关（完全保留原厂 Trigger Dist 引闪距离，零占用）："
-        "关(0) -> 原厂 50024/(ID+1)；开(1) -> SYNC=KEY^(ID&0x7F)；抗重放(2) -> 12B SPECK-64/128 滚动码 + 白化 + 24位频偏 + ATK 告警。"
-        "版本号显示 V9.1.2；全路径(本地 M / 主控 TX / 接收 RX / RF 0xA9)支持 1/1024 动态 FONT_33 防越界显示与 1.1/1 安全满放(RF 0xFE)；"
-        "RX 解锁全 16 分组(0..9, A..F)；原厂 G3 V2.0 容器等长重算 MD5 封回；磁吸热靴 pogo-pin 同步 bit7 及全部 7 份 X5 子固件同步字。"
+        "基于社区贡献者 ggssghatsys-beep 的 iT32 V1.18 1/1024 正式版（PR #3：五卡口群拍、八槽预设、全 16 组、1/1024 与佳能单灯手动功率回写修复）"
+        "叠加本工坊私有密钥 + 三层抗重放 + 7 份 X5 子固件同步字："
+        "Settings 轮播新增独立 KEY 磁贴（关 / 开 / 抗重放）与 隐藏光控 开关（100% 保留原厂 Trigger Dist 引闪距离，零占用）；"
+        "关(0) -> 原厂 50024/(ID+1)；开(1) -> SYNC=KEY^(ID&0x7F)；抗重放(2) -> 12B SPECK-64/128 滚动码 + 白化 + 24 位频偏 + 禁 0x1A 盲闪 + ATK 告警；"
+        "原厂 G3 V2.0 容器等长重算 MD5 封回；磁吸热靴 pogo-pin 同步 bit7 及全部 7 份 X5 子固件同步字。"
     ),
-    "options": IT_OPTIONS,
+    "options": _IT32_PR3_OPTIONS,
     "usage": {
         "on": "Settings 轮播滑至独立 KEY 磁贴居中点击循环 关 -> 开 -> 抗重放；或直接点击主屏状态栏 STD/KEY/AR 胶囊",
-        "tip": "完全保留原厂 Trigger Dist 引闪距离，不占 CH/ID；Settings 另有独立 OPT 磁贴一键隐藏并关闭光控 S1/S2",
+        "tip": "内置 PR #3 正式版五卡口群拍、八槽预设、1/1024 与全 16 组；完全保留原厂 Trigger Dist 引闪距离，Settings 另有独立 OPT 磁贴一键隐藏并关闭光控 S1/S2",
         "toggle": "独立 KEY 磁贴或主屏状态栏胶囊循环 关 / 开 / 抗重放（毫秒级即时重配 CC2500，同时清除 ATK 告警）",
         "on_state": "开: SYNC=KEY^(ID&0x7F)；抗重放: TX/RX 全链路 12B SPECK-64/128 滚动码 + 白化 + 私钥频偏 + 禁 0x1A 盲闪",
-        "off_state": "恢复原厂 50024/(ID+1) 同步字与标准 4B 帧",
-        "indicator": "主屏状态栏零豆腐块 金色 KEY / 青色 AR / 红色 ATK 告警徽标；版本显示 V9.1.2；1/1024 动态缩字不越界",
+        "off_state": "恢复原厂 50024/(ID+1) 同步字与标准 4B 帧（保留 PR #3 全部群拍/预设/1/1024/16 组功能）",
+        "indicator": "主屏状态栏零豆腐块 金色 KEY / 青色 AR / 红色 ATK 告警徽标；版本显示 V9.1.2",
         "side_effect": "无（原厂 Trigger Dist 引闪距离与 PA 功率控制 100% 原厂保留）",
-        "persistence": "是（独立持久化至 Flash EEPROM 0x4F 槽，恢复出厂复位为 关/显示光控）",
+        "persistence": "是（KEY/OPT 独立持久化至 Flash EEPROM 0x4F 槽，与 PR #3 八槽预设存储零冲突）",
     },
 }
 
@@ -72,8 +81,8 @@ SPEC = IT30ProSpec(
     version='V1.18',
     file_size=921640,
     payload_size=921600,
-    file_sha256='34667d1b2b9dabad7b368cd8c711ad56520b327eddf34e76273cef9985705dc2',
-    payload_sha256='6a24fda17e280686f0432c511eaec638860a3142c7c65b5a35bcdf4c0fe7ea09',
+    file_sha256=it32_pr3_delta.PR3_FILE_SHA256,
+    payload_sha256=it32_pr3_delta.PR3_PAYLOAD_SHA256,
     embedded_name='iT32_V1.18.bin',
     s1=SyncSite10(
         fn=0x08022E3C,
@@ -105,8 +114,8 @@ SPEC = IT30ProSpec(
     poll_cache_off=0x0B,
     poll_mode_off=0x17,
     rf_state_addr=0x20000828,
-    cave_addr=0x0809C300,
-    power_note='原厂 Manual 下限脉宽 23，TTL 101 项脉宽表底端 12 项锁平在硬件下限 19（差值 <0.25 档），无 1/512 有效硬件余量。',
+    cave_addr=0x080A3000,
+    power_note='已由 PR #3 (ggssghatsys-beep) 正式版基线内置五卡口群拍、八槽预设、全 16 组与 1/1024 补丁。',
     pogo_id_va=0x080286CA,
     pogo_id_orig=bytes.fromhex('ae480078'),
     id_ram_addr=0x2000082B,
@@ -121,8 +130,8 @@ SPEC = IT30ProSpec(
     ),
     ext=ITExtSpec(
         reset_main_lit_va=0x0800C2AC,
-        ext_cave_va=0x0809C3C0,
-        ext_cave_size=64576,
+        ext_cave_va=0x080A30C0,
+        ext_cave_size=36672,
         step_m_va=0x0802E504,
         step_m_orig4=bytes.fromhex('40b1ff29'),
         mpwr_ram=0x20000B05,
@@ -234,7 +243,7 @@ SPEC = IT30ProSpec(
         rx_grp_ram=0x20000B3B,
         rx_grp_base=-1,
         brand_off_ram=0x200000C9,
-        grp_upd_chk_va=0x0802CC48,
+        grp_upd_chk_va=0,  # 由 PR #3 基线提供完整 16 组与五卡口群拍，不覆盖其 4 处 RX 组标点
         grp_crt_chk_va=0x08055E68,
         grp_font_lit_va=0x08055FD4,
         grp_font_orig_va=0x0807867C,
@@ -268,9 +277,33 @@ SPEC = IT30ProSpec(
 )
 
 
+_APPLY_DEVICE = {**DEVICE, "options": IT_OPTIONS}
+
+
+def _effective_opts(options: dict | None) -> dict:
+    norm = common.normalize_options(DEVICE, options)
+    # 1/1024 与 16 组已由 PR #3 正式版基线原生实现，关闭 cm4_proii 旧版功率覆写避免冲突
+    norm["unlock_1024"] = False
+    norm["overdrive_11"] = False
+    return norm
+
+
 def apply(data: bytes, key: int, options: dict | None = None) -> tuple[bytes, list[dict]]:
-    return apply_spec(SPEC, DEVICE, data, key, options=options)
+    pr3_img = it32_pr3_delta.apply_pr3_baseline(data)
+    patched, log = apply_spec(SPEC, _APPLY_DEVICE, pr3_img, key, options=_effective_opts(options))
+    pr3_entry = [{
+        "addr": BASE,
+        "offset": 0,
+        "before": "stock iT32 V1.18",
+        "after": "PR #3 baseline (%d chunks, %d B)" % (it32_pr3_delta.PR3_CHUNK_COUNT, it32_pr3_delta.PR3_DIFF_BYTES),
+        "desc": "应用 PR #3 (ggssghatsys-beep) iT32 V1.18 1/1024 正式版基线（五卡口群拍 + 八槽预设 + 16 组 + 佳能回写修复）",
+    }]
+    return patched, pr3_entry + log
 
 
 def verify(patched: bytes, key: int, options: dict | None = None) -> list[tuple[bool, str]]:
-    return verify_spec(SPEC, DEVICE, patched, key, options=options)
+    from families import cm4_proii
+    eff = _effective_opts(options) if options is not None else _effective_opts({})
+    stock_file = cm4_proii._resolve_original(DEVICE)
+    pr3_base = it32_pr3_delta.apply_pr3_baseline(stock_file) if stock_file is not None else None
+    return verify_spec(SPEC, _APPLY_DEVICE, patched, key, options=eff, orig_image=pr3_base)
