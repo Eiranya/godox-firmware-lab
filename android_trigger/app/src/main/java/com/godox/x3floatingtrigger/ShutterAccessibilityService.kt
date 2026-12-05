@@ -42,8 +42,8 @@ class ShutterAccessibilityService : AccessibilityService() {
         onCancelled: (() -> Unit)? = null
     ): Boolean {
         val path = Path().apply { moveTo(x, y) }
-        // 45ms 轻触确保各品牌原厂相机稳定识别为有效快门点击
-        val stroke = GestureDescription.StrokeDescription(path, 0L, 45L)
+        // 25ms 干脆点击：兼顾原厂相机识别率与超低起始延迟
+        val stroke = GestureDescription.StrokeDescription(path, 0L, 25L)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
         return dispatchGesture(gesture, object : GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription?) {

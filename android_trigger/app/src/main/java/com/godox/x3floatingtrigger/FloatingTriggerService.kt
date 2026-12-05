@@ -48,6 +48,8 @@ class FloatingTriggerService : Service() {
     private val scheduler = Executors.newSingleThreadScheduledExecutor()
     private val worker = Executors.newSingleThreadExecutor()
     private val sweeping = AtomicBoolean(false)
+    @Volatile
+    private var cachedBaseline: SyncAnalyzer.ZoneMetrics? = null
 
     private var delayMs: Int = 65
     private var groupAPwr: Int = 50
@@ -393,7 +395,7 @@ class FloatingTriggerService : Service() {
     }
 
     /**
-     * 单次协同拍摄 + 可选自动测光纠偏
+     * 单次协同拍摄（以按下瞬间 t=0 起算，真正覆盖 0..1000ms）+ 拍后自动差分测光纠偏
      */
     private fun triggerSyncedShot() {
         if (sweeping.get()) {
@@ -413,48 +415,55 @@ class FloatingTriggerService : Service() {
         val dispatched = acc.tapShutter(
             sx,
             sy,
-            onCompleted = {
-                scheduler.schedule({
-                    val ok = TriggerHub.fire(1)
-                    if (!ok) {
-                        setDiag("⚠️ 快门已点，但引闪器未连接", "#FBBF24")
-                        return@schedule
-                    }
-                    if (!autoMonitorOn) {
-                        setDiag("✅ 拍摄+引闪完成 (Δt=${curDelay}ms)", "#4ADE80")
-                        return@schedule
-                    }
-                    setDiag("🔍 监测刚拍照片同步质量...", "#93C5FD")
-                    worker.execute {
-                        val analysis = photoMonitor.waitForNewPhotoAndAnalyze(prevPhotoId, timeoutMs = 2400L)
-                        if (analysis == null) {
-                            setDiag("✅ 引闪完成 (未读到新照片，请授相册权限)", "#94A3B8")
-                        } else {
-                            if (analysis.suggestedDeltaMs != 0) {
-                                val nextDelay = (delayMs + analysis.suggestedDeltaMs).coerceIn(0, 1000)
-                                setDelayAbsolute(nextDelay)
-                            }
-                            val color = when (analysis.verdict) {
-                                SyncAnalyzer.SyncVerdict.PERFECT -> "#4ADE80"
-                                SyncAnalyzer.SyncVerdict.NO_FLASH -> "#F87171"
-                                else -> "#FBBF24"
-                            }
-                            setDiag(analysis.summary, color)
-                        }
-                    }
-                }, curDelay, TimeUnit.MILLISECONDS)
-            },
             onCancelled = {
                 setDiag("⚠️ 快门手势被取消，请重新标定", "#F87171")
             }
         )
-        if (!dispatched) setDiag("❌ 无障碍手势派发失败", "#F87171")
+        if (!dispatched) {
+            setDiag("❌ 无障碍手势派发失败", "#F87171")
+            return
+        }
+        // 以按下瞬间 t=0 起算，覆盖零延迟抓拍与慢速响应全区间
+        scheduler.schedule({
+            val ok = TriggerHub.fire(1)
+            if (!ok) {
+                setDiag("⚠️ 快门已点，但引闪器未连接", "#FBBF24")
+                return@schedule
+            }
+            if (!autoMonitorOn) {
+                setDiag("✅ 拍摄+引闪完成 (Δt=${curDelay}ms)", "#4ADE80")
+                return@schedule
+            }
+            setDiag("🔍 差分测光监测中...", "#93C5FD")
+            worker.execute {
+                val analysis = photoMonitor.waitForNewPhotoAndAnalyze(
+                    previousId = prevPhotoId,
+                    baseline = cachedBaseline,
+                    timeoutMs = 2600L
+                )
+                if (analysis == null) {
+                    setDiag("✅ 引闪完成 (未读到新照，请授相册权限)", "#94A3B8")
+                } else {
+                    if (analysis.suggestedDeltaMs != 0) {
+                        val nextDelay = (delayMs + analysis.suggestedDeltaMs).coerceIn(0, 1000)
+                        setDelayAbsolute(nextDelay)
+                    }
+                    val color = when (analysis.verdict) {
+                        SyncAnalyzer.SyncVerdict.PERFECT -> "#4ADE80"
+                        SyncAnalyzer.SyncVerdict.NO_FLASH -> "#F87171"
+                        else -> "#FBBF24"
+                    }
+                    setDiag(analysis.summary, color)
+                }
+            }
+        }, curDelay, TimeUnit.MILLISECONDS)
     }
 
     /**
-     * 一键全自动扫描校准（Auto-Sweep）：
-     * 依次测试 20 / 55 / 90 / 130 / 175 / 225 / 285 ms，自动读取每张照片三区亮度，
-     * 遇到全亮均匀帧提前命中，结束后自动应用并保存最优 Δt。
+     * 两阶段差分自动校准（Auto-Sweep v2）：
+     * - 阶段 0：不引闪拍 1 张纯环境光基准照（彻底消除室内亮环境误判！）
+     * - 阶段 1：12 档宽域粗扫 (0..440ms，以按下 t=0 起算)
+     * - 阶段 2：粗扫峰值附近 ±15ms 精扫 + 能量加权质心锁定曝光窗口正中心！
      */
     private fun toggleAutoSweep() {
         if (sweeping.get()) {
@@ -476,54 +485,88 @@ class FloatingTriggerService : Service() {
         rootView?.post { btnSweep.text = "■停止" }
         val (sx, sy) = Prefs.getShutterPos(this)
 
+        fun shootAndMeasure(candMs: Int?, baseline: SyncAnalyzer.ZoneMetrics?): SyncAnalyzer.ZoneMetrics? {
+            val prevId = photoMonitor.queryLatestPhoto()?.id ?: -1L
+            val latch = CountDownLatch(1)
+            var dispatched = false
+            rootView?.post {
+                dispatched = acc.tapShutter(sx, sy)
+                if (dispatched && candMs != null) {
+                    scheduler.schedule({
+                        TriggerHub.fire(1)
+                        latch.countDown()
+                    }, candMs.toLong(), TimeUnit.MILLISECONDS)
+                } else {
+                    latch.countDown()
+                }
+            }
+            latch.await(1500, TimeUnit.MILLISECONDS)
+            if (!dispatched) return null
+            return photoMonitor.waitForNewPhotoZones(prevId, timeoutMs = 2800L)
+        }
+
         worker.execute {
             try {
+                // 阶段 0：拍 1 张无闪光环境基准照
+                setDiag("✨ [0/2] 采集环境光基准照(不闪)...", "#7DD3FC")
+                val baseZones = shootAndMeasure(candMs = null, baseline = null)
+                if (baseZones == null) {
+                    setDiag("❌ 未读到相机照片！请确认快门已标定且已授相册权限", "#F87171")
+                    return@execute
+                }
+                cachedBaseline = baseZones
+                Thread.sleep(400)
+
+                // 阶段 1：宽域 12 档粗扫 (0..440ms)
                 val samples = mutableListOf<SyncAnalyzer.SweepSample>()
-                val candidates = SyncAnalyzer.DEFAULT_SWEEP_DELAYS_MS
-                for ((idx, candMs) in candidates.withIndex()) {
+                val coarse = SyncAnalyzer.COARSE_SWEEP_DELAYS_MS
+                var consecutiveHits = 0
+                for ((idx, candMs) in coarse.withIndex()) {
                     if (!sweeping.get()) break
-                    setDiag("✨ 扫描 ${idx + 1}/${candidates.size} (Δt=${candMs}ms)...", "#7DD3FC")
-                    val prevId = photoMonitor.queryLatestPhoto()?.id ?: -1L
-
-                    val latch = CountDownLatch(1)
-                    var tapOk = false
-                    rootView?.post {
-                        val sent = acc.tapShutter(
-                            sx, sy,
-                            onCompleted = {
-                                tapOk = true
-                                scheduler.schedule({
-                                    TriggerHub.fire(1)
-                                    latch.countDown()
-                                }, candMs.toLong(), TimeUnit.MILLISECONDS)
-                            },
-                            onCancelled = { latch.countDown() }
-                        )
-                        if (!sent) latch.countDown()
-                    }
-                    latch.await(1500, TimeUnit.MILLISECONDS)
-                    if (!tapOk) continue
-
-                    val analysis = photoMonitor.waitForNewPhotoAndAnalyze(prevId, timeoutMs = 2400L)
-                    if (analysis != null) {
+                    setDiag("✨ [1/2] 粗扫 ${idx + 1}/${coarse.size} (Δt=${candMs}ms)...", "#7DD3FC")
+                    val zones = shootAndMeasure(candMs, baseZones)
+                    if (zones != null) {
+                        val analysis = SyncAnalyzer.analyzeWithBaseline(zones, baseZones)
                         samples.add(SyncAnalyzer.SweepSample(candMs, analysis))
-                        // 命中极佳全亮同步，直接提前锁定，省快门省闪光灯电量！
-                        if (analysis.verdict == SyncAnalyzer.SyncVerdict.PERFECT && analysis.uniformity >= 0.82 && analysis.avgLuma >= 65.0) {
+                        if (analysis.verdict == SyncAnalyzer.SyncVerdict.PERFECT) {
+                            consecutiveHits++
+                            // 连续测到 2 档完美命中即可提前进入精扫，省快门
+                            if (consecutiveHits >= 2) break
+                        } else if (consecutiveHits > 0 && analysis.verdict == SyncAnalyzer.SyncVerdict.NO_FLASH) {
+                            // 已经离开曝光窗口，无需继续往后扫
                             break
                         }
                     }
                     Thread.sleep(450)
                 }
 
-                val best = SyncAnalyzer.pickBestFromSweep(samples)
-                if (best != null) {
-                    setDelayAbsolute(best.bestDelayMs)
-                    val a = best.bestSample.analysis
-                    val msg = "✨ 最佳 Δt=${best.bestDelayMs}ms (亮${a.avgLuma.toInt()} 匀${(a.uniformity * 100).toInt()}%)"
-                    Prefs.setLastCalibSummary(this, "$msg · 共测 ${samples.size} 档")
+                // 阶段 2：若粗扫命中闪光，在峰值附近做 ±15ms 精扫
+                val coarseBest = SyncAnalyzer.pickBestFromSweep(samples)
+                if (sweeping.get() && coarseBest != null && coarseBest.hitFlash) {
+                    val tested = samples.map { it.delayMs }.toSet()
+                    val fineList = SyncAnalyzer.buildFineSweepDelays(coarseBest.bestDelayMs).filter { it !in tested }
+                    for ((i, fineMs) in fineList.withIndex()) {
+                        if (!sweeping.get()) break
+                        setDiag("✨ [2/2] 精扫 ${i + 1}/${fineList.size} (Δt=${fineMs}ms)...", "#38BDF8")
+                        val zones = shootAndMeasure(fineMs, baseZones)
+                        if (zones != null) {
+                            samples.add(SyncAnalyzer.SweepSample(fineMs, SyncAnalyzer.analyzeWithBaseline(zones, baseZones)))
+                        }
+                        Thread.sleep(450)
+                    }
+                }
+
+                val finalBest = SyncAnalyzer.pickBestFromSweep(samples)
+                if (finalBest != null && finalBest.hitFlash) {
+                    setDelayAbsolute(finalBest.bestDelayMs)
+                    val a = finalBest.bestSample.analysis
+                    val msg = "✨ 锁定 Δt=${finalBest.bestDelayMs}ms (Δ亮+${a.deltaLuma.toInt()} 匀${(a.uniformity * 100).toInt()}%)"
+                    Prefs.setLastCalibSummary(this, "$msg · 基准${baseZones.avg.toInt()} · 测${samples.size}档")
                     setDiag(msg, "#4ADE80")
                 } else {
-                    setDiag("❌ 未读取到新照片，请确认已授相册权限", "#F87171")
+                    val msg = "❌ 全程未检测到闪光增量！请把快门调慢至1/15s并确认灯闪"
+                    Prefs.setLastCalibSummary(this, msg)
+                    setDiag(msg, "#F87171")
                 }
             } finally {
                 sweeping.set(false)
