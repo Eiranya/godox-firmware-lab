@@ -236,6 +236,8 @@ V9.1.2 AR 安全 12B 帧 (640~768 us > 403.2 us ESP32-S3 IQ 缓冲硬上限):
 > [!IMPORTANT]
 > 灯与引闪器必须刷入**同一把密钥**的固件；若开启 **`AR`（抗重放）**，参与联动的引闪器与闪光灯需同时切换至 `AR` 档。
 > 详细刷机步骤与救砖方法见 [`keypatch/README.md`](keypatch/README.md)。
+>
+> **📱 Android 手机悬浮引闪器 & 幻梦 AI 修图 App**：预编译安装包位于 [`android_trigger/out/GodoxX3FloatingTrigger-debug.apk`](android_trigger/out/GodoxX3FloatingTrigger-debug.apk)，使用与编译说明见 [`android_trigger/README.md`](android_trigger/README.md)。
 
 ---
 
@@ -280,6 +282,7 @@ godox-firmware-lab/
 │   ├── x3pro_led_prog.py     #   X3 Pro 全 5 版常亮灯编程 + 闪光同步四合一引擎
 │   └── selftest.py           #   122 款机型 + 多选项变体严格回归自检
 ├── ble_bridge/               # X3 Pro 三品牌 BLE 常亮灯协议网关与 ESP32 协处理器代码
+├── android_trigger/          # ★ Android 悬浮引闪器 & 幻梦 AI 修图 App（Kotlin 原生，含预编译 APK）
 ├── devices/                  # 各机型逆向档案、协议文档与独立模拟器资料
 ├── docs/                     # 总览、122 款设备清单（设备清单.md）、新增设备指南、截图
 ├── tools/                    # 便携运行时安装脚本（大体积二进制已 gitignore）
