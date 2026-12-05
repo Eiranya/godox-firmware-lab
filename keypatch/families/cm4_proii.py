@@ -79,6 +79,16 @@ EXT_RAM_AR_CAND_CTR = EXT_RAM_BASE + 0x30   # 16 B: uint32_t cand_ctr[4]（KeeLo
 EXT_RAM_AR_RXBUF = EXT_RAM_BASE + 0x40      # 12 B: 12 字节安全帧 RX/TX 缓冲区
 EXT_RAM_AR_TX_CTR = EXT_RAM_BASE + 0x4C     # 4 B: TX 单调递增 24 位计数器（iT30Pro/iT32）
 
+# iT30 Pro 主控全 16 组 (A..F, 0..9) 独立翻页状态区（位于 EXT_RAM_BASE 下方 160 B，开机随 Reset 清零）
+TX16_RAM_BASE = 0x2001FEA0                  # 0x2001FEA0..0x2001FF3F (160 B)
+TX16_RAM_BANK = TX16_RAM_BASE + 0x00        # 1 B: 当前分组页 (C: 0..3; S/N/F/O/L: 0..5)
+TX16_RAM_INIT = TX16_RAM_BASE + 0x01        # 1 B: 16 组表是否已初始化 (0/1)
+TX16_RAM_LBL = TX16_RAM_BASE + 0x04         # 4 B: 顶栏分组页可点击胶囊 lv_obj_t*
+TX16_RAM_MODE = TX16_RAM_BASE + 0x10        # 16 B: grp16_mode[0..15] (A..F, 0..9)
+TX16_RAM_MPWR = TX16_RAM_BASE + 0x20        # 16 B: grp16_mpwr[0..15]
+TX16_RAM_MULTI = TX16_RAM_BASE + 0x30       # 16 B: grp16_multi[0..15]
+TX16_RAM_TTL = TX16_RAM_BASE + 0x40         # 16 B: grp16_ttl[0..15]
+
 ORIG_S1_10 = bytes.fromhex("4cf26830611cb0fbf1f4")   # movw r0,#0xC368; adds r1,r4,#1; udiv r4,r0,r1
 ORIG_S2_10 = bytes.fromhex("4cf26831401cb1fbf0f4")   # movw r1,#0xC368; adds r0,r0,#1; udiv r4,r1,r0
 ORIG_PA_CBZ = bytes.fromhex("adb1")                  # cbz r5, +0x2E (0-30m vs 1-100m/1-80m)
@@ -1597,17 +1607,120 @@ def _fn_sem_equal(orig_data: bytes, va1: int, va2: int, span: int) -> bool:
     return True
 
 
-def _emit_boot_zero_init(asm: _ThumbAsm, label_name: str = "boot_init") -> None:
-    """清零 EXT_RAM_BASE..EXT_RAM_BASE+0x5F (96 B) 后跳回原厂 __main (0x0800C188)。"""
+def _emit_boot_zero_init(
+    asm: _ThumbAsm, label_name: str = "boot_init", clear_tx16: bool = False
+) -> None:
+    """清零 EXT_RAM_BASE..EXT_RAM_BASE+0x5F (96 B)（iT30Pro 同时清 TX16_RAM_BASE 共 256 B）后跳回原厂 __main。"""
     asm.label(label_name)
-    asm.ldr_lit(0, EXT_RAM_BASE)
-    asm.movs(1, 0)
-    asm.movs(2, EXT_RAM_SIZE)
+    if clear_tx16:
+        asm.ldr_lit(0, TX16_RAM_BASE)
+        asm.movs(1, 0)
+        asm.movw(2, (EXT_RAM_BASE + EXT_RAM_SIZE) - TX16_RAM_BASE)
+    else:
+        asm.ldr_lit(0, EXT_RAM_BASE)
+        asm.movs(1, 0)
+        asm.movs(2, EXT_RAM_SIZE)
     asm.label(label_name + "_lp")
     asm.subs_i(2, 4)
     asm.str_idx(1, 0, 2)
     asm.bcc16("ne", label_name + "_lp")
     asm.b(0x0800C188)
+
+
+def _find_it30_touch_slider_1024_patches(
+    pay: bytes, slider_sync_46_va: int
+) -> list[tuple[int, bytes, bytes, str]]:
+    """自动定位 iT30 Pro 全 6 卡口的触屏功率滑动条 (TX/Local M/RX) 与 slider_sync 中的 0x46/0x47/0x15 上限并解锁至 1/1024 (0x64/0x65/0x1E)。"""
+    patches: list[tuple[int, bytes, bytes, str]] = []
+    rsb46: list[int] = []
+    scan_end = min(len(pay) - 4, 0x48000)
+    for off in range(0, scan_end, 2):
+        hw1, hw2 = struct.unpack_from("<HH", pay, off)
+        if (hw1 & 0xFFF0) == 0xF1C0 and (hw2 & 0xF0FF) == 0x0046:
+            rsb46.append(BASE + off)
+    if len(rsb46) != 16:
+        return patches
+    # [0]=Multi(不改), [1..3]=TX 触屏滑块, [4..6]=本地 M 触屏滑块, [7..9]=RX 触屏滑块, [10,12,15]=slider_sync M 分支
+    ranges = [
+        ("TX_slider", rsb46[1] - 0x20, rsb46[3] + 0x10),
+        ("M_slider",  rsb46[4] - 0x20, rsb46[6] + 0x10),
+        ("RX_slider", rsb46[7] - 0x20, rsb46[9] + 0x10),
+        ("sync_M0",   rsb46[10] - 0x14, rsb46[10] + 0x44),
+        ("sync_M1",   rsb46[12] - 0x14, rsb46[12] + 0x44),
+        ("sync_M2",   rsb46[15] - 0x18, rsb46[15] + 0x46),
+    ]
+    s0 = slider_sync_46_va - BASE
+    idx_sl = pay.find(bytes.fromhex("4ff0150a"), max(0, s0 - 0x40), min(len(pay), s0 + 0x40))
+    if idx_sl != -1:
+        patches.append((idx_sl, bytes.fromhex("4ff0150a"), bytes.fromhex("4ff01e0a"),
+                        "触屏滑块 0.3EV 同步上限 sl 0x15->0x1E (1/1024)"))
+    seen_offs: set[int] = set()
+    for tag, va_s, va_e in ranges:
+        off = va_s - BASE
+        end = va_e - BASE
+        while off < end:
+            hw = struct.unpack_from("<H", pay, off)[0]
+            if (hw & 0xF800) in (0xE800, 0xF000, 0xF800) and off + 4 <= end:
+                hw2 = struct.unpack_from("<H", pay, off + 2)[0]
+                if (hw & 0xFFF0) == 0xF1C0 and (hw2 & 0xF0FF) in (0x0046, 0x0047, 0x0015):
+                    imm = hw2 & 0xFF
+                    nimm = {0x46: 0x64, 0x47: 0x65, 0x15: 0x1E}[imm]
+                    if off not in seen_offs:
+                        seen_offs.add(off)
+                        patches.append((off, struct.pack("<HH", hw, hw2),
+                                        struct.pack("<HH", hw, (hw2 & 0xFF00) | nimm),
+                                        "触屏滑块 1/1024 (%s rsb #%#x->#%#x)" % (tag, imm, nimm)))
+                elif hw == 0xF04F and (hw2 & 0xF0FF) == 0x0046:
+                    if off not in seen_offs:
+                        seen_offs.add(off)
+                        patches.append((off, struct.pack("<HH", hw, hw2),
+                                        struct.pack("<HH", hw, (hw2 & 0xFF00) | 0x64),
+                                        "触屏滑块 1/1024 (%s mov.w #0x46->#0x64)" % tag))
+                elif (hw & 0xFFF0) == 0xF1B0 and hw2 in (0x0F46, 0x0F15):
+                    imm = hw2 & 0xFF
+                    nimm = 0x64 if imm == 0x46 else 0x1E
+                    if off not in seen_offs:
+                        seen_offs.add(off)
+                        patches.append((off, struct.pack("<HH", hw, hw2),
+                                        struct.pack("<HH", hw, (hw2 & 0xFF00) | nimm),
+                                        "触屏滑块 1/1024 (%s cmp.w #%#x->#%#x)" % (tag, imm, nimm)))
+                off += 4
+            else:
+                op = hw >> 11
+                imm = hw & 0xFF
+                if op in (0b00100, 0b00101) and imm in (0x46, 0x47, 0x15):
+                    nimm = {0x46: 0x64, 0x47: 0x65, 0x15: 0x1E}[imm]
+                    if off not in seen_offs:
+                        seen_offs.add(off)
+                        patches.append((off, struct.pack("<H", hw),
+                                        struct.pack("<H", (hw & 0xFF00) | nimm),
+                                        "触屏滑块 1/1024 (%s t16 #%#x->#%#x)" % (tag, imm, nimm)))
+                off += 2
+    return patches
+
+
+def _detect_it30_tx16_info(pay: bytes, ext: ITExtSpec) -> dict[str, int] | None:
+    """自动检测 iT30 Pro 主控全 16 组 (A..F, 0..9) 所需的全部原厂地址。"""
+    idx_sp = pay.find(bytes.fromhex("4ff0a90c"))
+    idx_m = pay.find(b"Multi\x00\x00\x00Gr\x00")
+    if idx_sp == -1 or idx_m == -1:
+        return None
+    ui_struct = struct.unpack_from("<I", pay, idx_m + 16)[0]
+    idx_ref = pay.rfind(bytes.fromhex("2de9f04f"), max(0, idx_m - 0x400), idx_m)
+    if idx_ref == -1:
+        return None
+    mpwr = ext.mpwr_ram
+    return {
+        "send_prop_a9_va": BASE + idx_sp,
+        "send_prop_hook_va": BASE + idx_sp + 12,
+        "send_prop_ret_va": BASE + idx_sp + 18,
+        "ui_struct_va": ui_struct,
+        "tx_refresh_va": BASE + idx_ref,
+        "grp_mode_ram": mpwr - 0x0B,
+        "grp_mpwr_ram": mpwr,
+        "grp_multi_ram": mpwr + 0x06,
+        "grp_ttl_ram": mpwr + 0x0C,
+    }
 
 
 def _plan_proii_ext(
@@ -3430,6 +3543,12 @@ def _plan_it_ext(
     ar = bool(opts.get("anti_replay", False)) and bool(ext.set_ch_va)
     tx_id = int(opts.get("tx_id", 0)) & 0x03
     is_it32 = ext.car_n_items < 0
+    is_it30pro = (not is_it32) and spec.device_id.startswith("it30pro")
+    tx16_info = (
+        _detect_it30_tx16_info(orig_payload, ext)
+        if (is_it30pro and orig_payload is not None and (ui or touch))
+        else None
+    )
 
     def orig_at(va: int, n: int) -> bytes:
         if orig_payload is None:
@@ -3440,8 +3559,8 @@ def _plan_it_ext(
     a = _ThumbAsm(ext.ext_cave_va, ext.ext_cave_va + ext.ext_cave_size)
     patches: list[tuple[int, bytes, bytes, str]] = []
 
-    # 1) 启动零初始化 EXT_RAM_BASE (96 B: 0x2001FF40..0x2001FF9F)
-    _emit_boot_zero_init(a, "boot_init")
+    # 1) 启动零初始化 EXT_RAM_BASE (iT30Pro 同时清零 TX16_RAM_BASE 共 256 B)
+    _emit_boot_zero_init(a, "boot_init", clear_tx16=is_it30pro)
 
     # 2) step_M_power / M_pulse_lookup / Vcap / fmt_MTX & fmt_RX (含 1/1024 FONT_33 动态缩字 + 1.1/1 零豆腐块)
     if u1024 or od11:
@@ -4859,7 +4978,211 @@ def _plan_it_ext(
             a.mov_r(0, 5)
             a.bl(ext.lv_obj_add_event_cb_va)
             a.bl("refresh_mode_lbl")
+        if tx16_info is not None:
+            # 顶栏 TX 分组页薄荷绿可点击胶囊 (x=+74, y=4): A-D/E-1/2-5/6-9 (C) 或 A-C/D-F/0-2/3-5/6-8/9-B (S/N/F/O/L)
+            a.mov_r(0, 4)
+            a.bl(ext.lv_label_create_va)
+            a.mov_r(5, 0)
+            a.ldr_lit(1, TX16_RAM_LBL)
+            a.str_i(5, 1, 0)
+            a.movs(2, 0)
+            a.ldr_lit(1, ext.font17_va)
+            a.bl(ext.lv_set_text_font_va)
+            a.ldr_lit(0, 0x0000FF88)
+            a.bl(ext.lv_color_hex_va)
+            a.mov_r(1, 0)
+            a.movs(2, 0)
+            a.mov_r(0, 5)
+            a.bl(ext.lv_set_text_color_va)
+            a.movs(3, 4)
+            a.movs(2, 74)
+            a.movs(1, 2)
+            a.mov_r(0, 5)
+            a.bl(ext.lv_obj_align_va)
+            a.movs(1, 2)
+            a.mov_r(0, 5)
+            a.bl(ext.lv_obj_add_flag_va)
+            a.movs(3, 0)
+            a.movs(2, 0)
+            a.mov_sym_thumb(1, "touch_txbank_cb")
+            a.mov_r(0, 5)
+            a.bl(ext.lv_obj_add_event_cb_va)
+            a.bl("refresh_tx16_labels")
         a.pop([4, 5], pc=True)
+
+    # 7b) iT30 Pro 主控全 16 分组 (A..F, 0..9) 翻页引擎 + 2.4G RF send_prop 动态组号映射
+    if tx16_info is not None:
+        tx_is_c = (ext.rx_grp_base == 0)
+        tx_n_slots = 4 if tx_is_c else 3
+        tx_slot0 = 0 if tx_is_c else 1
+        tx_n_banks = 4 if tx_is_c else 6
+
+        # (a) cave_tx16_send_prop: 替换 send_prop+12 (6B: it ne; addne r0, #9/#10; strb r0,[r3,#1])
+        #     输入: r0=slot(0..3) 或 0x50(ALL), r1=prop, r2=val, r3=tx_buf ([r3]已写 0xA9)
+        a.label("cave_tx16_send_prop")
+        a.cmp_i(0, 0x50)
+        a.bcc16("eq", "txsp_store")
+        if not tx_is_c:
+            # S/N/F/O/L: slot 0 = 机顶 M (wire 0x09)
+            a.cmp_i(0, 0)
+            a.bcc16("ne", "txsp_map")
+            a.movs(0, 9)
+            a.b16("txsp_store")
+            a.label("txsp_map")
+            a.subs_i(0, 1)                   # r0 = 0..2
+        a.push([4, 5], lr=False)
+        a.ldr_lit(4, TX16_RAM_BANK)
+        a.ldrb_i(4, 4, 0)                    # r4 = tx_bank
+        if tx_is_c:
+            a.lsls_i(4, 4, 2)                # bank * 4
+        else:
+            a.lsls_i(5, 4, 1)
+            a.adds_r(4, 4, 5)                # bank * 3
+        a.adds_r(0, 0, 4)                    # idx = bank*N + rel
+        a.adds_i(0, 10)                      # A..F -> 10..15 (0x0A..0x0F), 0..9 -> 16..25 -> 0..9
+        a.and_i(0, 0, 0x0F)
+        a.pop([4, 5], pc=False)
+        a.label("txsp_store")
+        a.strb_i(0, 3, 1)
+        a.b(tx16_info["send_prop_ret_va"])
+
+        # (b) refresh_tx16_labels: 刷新顶栏分组页胶囊 + 刷新无线卡片左侧组标文字与 FONT_GRP20
+        a.label("refresh_tx16_labels")
+        a.push([4, 5, 6, 7], lr=True)
+        a.ldr_lit(4, TX16_RAM_BASE)
+        a.ldrb_i(5, 4, 0)                    # r5 = tx_bank
+        a.ldr_i(0, 4, 4)                     # r0 = txbank_lbl_obj
+        a.cmp_i(0, 0)
+        a.bcc16("eq", "rt16_cards")
+        a.lsls_i(1, 5, 2)                    # bank * 4 ("A-D\0" 每项 4B)
+        a.adr(2, "s_tx_banks")
+        a.adds_r(1, 2, 1)
+        a.bl(ext.lv_label_set_text_va)
+        a.label("rt16_cards")
+        a.ldr_lit(6, tx16_info["ui_struct_va"])
+        a.movs(7, 0)                         # rel = 0..tx_n_slots-1
+        a.label("rt16_lp")
+        a.mov_r(0, 7)
+        if tx_slot0:
+            a.adds_i(0, tx_slot0)            # slot = rel + 1
+        a.lsls_i(0, 0, 2)                    # slot * 4
+        a.adds_r(0, 6, 0)
+        a.ldr_i(4, 0, 0x34)                  # r4 = card group label lv_obj_t*
+        a.cmp_i(4, 0)
+        a.bcc16("eq", "rt16_next")
+        # 设全十六进制字体 FONT_GRP20（0..9, A..F 零豆腐块）
+        if ext.font_grp20_va:
+            a.movs(2, 0)
+            a.ldr_lit(1, ext.font_grp20_va)
+            a.mov_r(0, 4)
+            a.bl(ext.lv_set_text_font_va)
+        # 计算组名索引 idx = (bank * tx_n_slots + rel) & 0x0F -> s_hex16[idx*2]
+        if tx_is_c:
+            a.lsls_i(1, 5, 2)
+        else:
+            a.lsls_i(1, 5, 1)
+            a.adds_r(1, 1, 5)
+        a.adds_r(1, 1, 7)
+        a.and_i(1, 1, 0x0F)
+        a.lsls_i(1, 1, 1)                    # idx * 2 ("A\0" 每项 2B)
+        a.adr(2, "s_hex16")
+        a.adds_r(1, 2, 1)
+        a.mov_r(0, 4)
+        a.bl(ext.lv_label_set_text_va)
+        a.label("rt16_next")
+        a.adds_i(7, 1)
+        a.cmp_i(7, tx_n_slots)
+        a.bcc16("lo", "rt16_lp")
+        a.pop([4, 5, 6, 7], pc=True)
+
+        # (c) touch_txbank_cb: 点击顶栏分组页胶囊 -> 保存当前页 -> 切换下一页 -> 载入新页 16 组状态 -> 刷新卡片
+        a.label("touch_txbank_cb")
+        a.push([4, 5, 6, 7], lr=True)
+        a.bl(ext.lv_event_get_code_va)
+        a.cmp_i(0, 4)                        # LV_EVENT_CLICKED == 4
+        a.bcc16("ne", "ttb_ret")
+        a.ldr_lit(4, TX16_RAM_BASE)
+        a.ldrb_i(0, 4, 1)                    # tx_inited
+        a.cmp_i(0, 0)
+        a.bcc16("ne", "ttb_save")
+        # 首次切换：初始化 16 组默认态 mode=2(OFF), mpwr=0x46, multi=0x46, ttl=0x18
+        a.movs(0, 1)
+        a.strb_i(0, 4, 1)
+        a.movs(1, 0)
+        a.label("ttb_init_lp")
+        a.mov_r(2, 4); a.adds_i(2, 0x10); a.movs(3, 2);    a.strb_idx(3, 2, 1)  # mode=OFF
+        a.mov_r(2, 4); a.adds_i(2, 0x20); a.movs(3, 0x46); a.strb_idx(3, 2, 1)  # mpwr=1/128
+        a.mov_r(2, 4); a.adds_i(2, 0x30); a.movs(3, 0x46); a.strb_idx(3, 2, 1)  # multi=1/128
+        a.mov_r(2, 4); a.adds_i(2, 0x40); a.movs(3, 0x18); a.strb_idx(3, 2, 1)  # ttl=0.0
+        a.adds_i(1, 1)
+        a.cmp_i(1, 16)
+        a.bcc16("lo", "ttb_init_lp")
+
+        # 1) Save 当前页无线槽位到 TX16_RAM_*
+        a.label("ttb_save")
+        a.ldrb_i(5, 4, 0)                    # r5 = old bank
+        a.movs(7, 0)                         # rel = 0..tx_n_slots-1
+        a.label("ttb_sv_lp")
+        if tx_is_c:
+            a.lsls_i(6, 5, 2)
+        else:
+            a.lsls_i(6, 5, 1); a.adds_r(6, 6, 5)
+        a.adds_r(6, 6, 7); a.and_i(6, 6, 0x0F)  # r6 = idx (0..15)
+        a.mov_r(1, 7)
+        if tx_slot0:
+            a.adds_i(1, tx_slot0)            # r1 = slot
+        for ram_addr, tbl_off in (
+            (tx16_info["grp_mode_ram"], 0x10),
+            (tx16_info["grp_mpwr_ram"], 0x20),
+            (tx16_info["grp_multi_ram"], 0x30),
+            (tx16_info["grp_ttl_ram"], 0x40),
+        ):
+            a.ldr_lit(2, ram_addr)
+            a.ldrb_idx(0, 2, 1)
+            a.mov_r(3, 4); a.adds_i(3, tbl_off)
+            a.strb_idx(0, 3, 6)
+        a.adds_i(7, 1)
+        a.cmp_i(7, tx_n_slots)
+        a.bcc16("lo", "ttb_sv_lp")
+
+        # 2) bank = (bank + 1) % tx_n_banks
+        a.adds_i(5, 1)
+        a.cmp_i(5, tx_n_banks)
+        a.bcc16("lo", "ttb_bst")
+        a.movs(5, 0)
+        a.label("ttb_bst")
+        a.strb_i(5, 4, 0)
+
+        # 3) Load 新页无线槽位回原厂 RAM
+        a.movs(7, 0)
+        a.label("ttb_ld_lp")
+        if tx_is_c:
+            a.lsls_i(6, 5, 2)
+        else:
+            a.lsls_i(6, 5, 1); a.adds_r(6, 6, 5)
+        a.adds_r(6, 6, 7); a.and_i(6, 6, 0x0F)
+        a.mov_r(1, 7)
+        if tx_slot0:
+            a.adds_i(1, tx_slot0)
+        for ram_addr, tbl_off in (
+            (tx16_info["grp_mode_ram"], 0x10),
+            (tx16_info["grp_mpwr_ram"], 0x20),
+            (tx16_info["grp_multi_ram"], 0x30),
+            (tx16_info["grp_ttl_ram"], 0x40),
+        ):
+            a.mov_r(3, 4); a.adds_i(3, tbl_off)
+            a.ldrb_idx(0, 3, 6)
+            a.ldr_lit(2, ram_addr)
+            a.strb_idx(0, 2, 1)
+        a.adds_i(7, 1)
+        a.cmp_i(7, tx_n_slots)
+        a.bcc16("lo", "ttb_ld_lp")
+
+        # 4) 刷新顶栏与卡片组标 + 刷新主屏卡片显示
+        a.bl("refresh_tx16_labels")
+        a.bl(tx16_info["tx_refresh_va"])
+        a.label("ttb_ret")
+        a.pop([4, 5, 6, 7], pc=True)
 
     # 8) 数据表与字符串（零豆腐块、全字库验证）
     if u1024 or od11:
@@ -4895,6 +5218,18 @@ def _plan_it_ext(
         a.cstr("ts_ttl", "TTL")
         a.cstr("ts_m", "M")
         a.cstr("ts_mul", "MULTI")
+    if tx16_info is not None:
+        a.label("s_tx_banks")
+        bank_strs = (
+            (b"A-D\x00", b"E-1\x00", b"2-5\x00", b"6-9\x00")
+            if ext.rx_grp_base == 0
+            else (b"A-C\x00", b"D-F\x00", b"0-2\x00", b"3-5\x00", b"6-8\x00", b"9-B\x00")
+        )
+        for bs in bank_strs:
+            a.raw(bs)
+        a.label("s_hex16")
+        for ch in "ABCDEF0123456789":
+            a.raw(ch.encode("ascii") + b"\x00")
 
     ext_blob, syms = a.build()
 
@@ -4991,6 +5326,12 @@ def _plan_it_ext(
                 _off(ext.slider_sync_46_va), bytes.fromhex("4ff04608"), bytes.fromhex("4ff06408"),
                 "滑块同步上限 0x46 -> 0x64 @ 0x%08X" % ext.slider_sync_46_va,
             ))
+            if is_it30pro and orig_payload is not None:
+                for t_off, t_orig, t_new, t_desc in _find_it30_touch_slider_1024_patches(
+                    orig_payload, ext.slider_sync_46_va
+                ):
+                    if t_off != _off(ext.slider_sync_46_va):
+                        patches.append((t_off, t_orig, t_new, t_desc))
             if ext.mtx_cl46_va:
                 patches.append((
                     _off(ext.mtx_cl46_va), bytes.fromhex("462804d9ff281cbf4620"),
@@ -5288,8 +5629,17 @@ def _plan_it_ext(
                 t32_bl(scva, ext.sbar_va),
                 t32_bl(scva, syms["cave_sbar_wrap"]),
                 "主屏 Status_bar 调用点 0x%08X 挂钩独立 KEY/AR/ATK 徽标%s"
-                % (scva, "与触屏快捷切换" if touch else ""),
+                % (scva, "与触屏快捷切换/TX16分组翻页" if touch else ""),
             ))
+
+    if tx16_info is not None and "cave_tx16_send_prop" in syms:
+        sp_va = tx16_info["send_prop_hook_va"]
+        sp_orig6 = orig_at(sp_va, 6)
+        sp_new6 = t32_bw(sp_va, syms["cave_tx16_send_prop"]) + b"\x00\xbf"
+        patches.append((
+            _off(sp_va), sp_orig6, sp_new6,
+            "主控 RF send_prop 0xA9 挂钩全 16 组动态映射 (A..F=0x0A..0x0F, 0..9=0x00..0x09)",
+        ))
 
     return patches, syms
 
