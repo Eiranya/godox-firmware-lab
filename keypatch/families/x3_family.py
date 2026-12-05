@@ -2561,11 +2561,14 @@ def build_ext_ui_injection(spec: X3Spec, flag_ram: int | None = None) -> tuple[b
     ram = spec.key_on_flag_ram if flag_ram is None else flag_ram
     a = _Asm(spec.ext_inj_base)
 
-    # ---- 1) 主屏顶部状态栏 KEY 徽章：home_topbar_create 尾部创建 + topbar_update 动态显隐 ----
+    # ---- 1) 主屏顶部状态栏 KEY 徽章：挂在 home_topbar_create 末尾 pop.w {r0..r12,lr} 之前 ----
+    # 注意：原厂在函数入口执行 push.w {r0..r12,lr}; mov r11, r0，末尾 pop.w {r0..r12,lr}; b.w topbar_update。
+    # 钩子必须挂在 pop.w 处（topbar_hook_bw - 4），从 r11(fp) 读取父容器而非 r0（避免被弹栈残值污染导致
+    # lv_obj_is_valid 恒为 0），创建完徽章后执行原厂 pop.w {r0..r12,lr} 再尾调 topbar_update。
     a.label("hook_topbar_create")
-    a.emit(struct.pack("<HH", 0xE92D, 0x4038))   # push.w {r3, r4, r5, lr} (16B)
-    a.sub_sp(16)                                  # total 32B (8B aligned)
-    a.mov(4, 0)                                   # r4 = topbar container
+    a.sub_sp(16)                                  # 局部变量/栈参空间（保持 8B 对齐；r0..r12,lr 均在原帧栈上保存）
+    a.mov(4, 11)                                  # r4 = r11(fp) = topbar container
+    a.mov(0, 4)
     a.bl(spec.lv_obj_is_valid)
     a.cmp_imm(0, 0)
     a.beq_far("htc_done")
@@ -2574,7 +2577,7 @@ def build_ext_ui_injection(spec: X3Spec, flag_ram: int | None = None) -> tuple[b
     a.movs(0, 22); a.str_sp(0, 4)                 # h = 22
     a.mov(0, 4)
     a.movs(1, 7)                                  # LV_ALIGN_LEFT_MID
-    a.movs(2, 102)                                # 位于 "CH 30"(43..100) 与右图标(172) 正中空隙
+    a.movs(2, 112)                                # 右移至 x=112，避免与顶栏 "CH 30" 末位数字重叠
     a.movs(3, 0)
     a.bl(spec.obj_rect_fn)
     a.mov(5, 0)                                   # r5 = pill
@@ -2605,7 +2608,7 @@ def build_ext_ui_injection(spec: X3Spec, flag_ram: int | None = None) -> tuple[b
 
     a.label("htc_done")
     a.add_sp(16)
-    a.emit(struct.pack("<HH", 0xE8BD, 0x4038))   # pop.w {r3, r4, r5, lr}
+    a.emit(bytes.fromhex("bde8ff5f"))             # 原厂 pop.w {r0..r12, lr}
     a.b_w(spec.topbar_update)
 
     a.label("hook_topbar_update")
@@ -3133,8 +3136,8 @@ def _ext_ui_patched_regions(spec: X3Spec, flag_ram: int | None = None) -> list[t
     asm_bcs.emit(b"\x00\xbf")
 
     regions = [
-        (spec.topbar_hook_bw, spec.topbar_hook_bw_orig, mk_bw(spec.topbar_hook_bw, lo["hook_topbar_create"]),
-         "topbar_create_tail(0x%08X): B.W -> 创建主屏 KEY 状态徽章并刷新" % spec.topbar_hook_bw),
+        (spec.topbar_hook_bw - 4, bytes.fromhex("bde8ff5f"), mk_bw(spec.topbar_hook_bw - 4, lo["hook_topbar_create"]),
+         "topbar_create_pop(0x%08X): B.W -> 从 r11(fp) 创建主屏 KEY 徽章后弹栈尾调 topbar_update" % (spec.topbar_hook_bw - 4)),
         (spec.topbar_update_pop, spec.topbar_update_pop_orig, mk_bw(spec.topbar_update_pop, lo["hook_topbar_update"]),
          "topbar_update_pop(0x%08X): B.W -> 根据 KEY 状态动态显隐主屏 KEY 徽章" % spec.topbar_update_pop),
         (spec.power_step, spec.power_step_orig, mk_bw(spec.power_step, lo["hook_power_step"]),
@@ -4414,7 +4417,7 @@ def verify_ext_ui_suite(spec: X3Spec, orig: bytes, patched: bytes, key: int,
 
     # 1) 静态入口与注入区校验
     st_ok = (
-        _decode_bw(spec, patched, spec.topbar_hook_bw) == lo["hook_topbar_create"]
+        _decode_bw(spec, patched, spec.topbar_hook_bw - 4) == lo["hook_topbar_create"]
         and _decode_bw(spec, patched, spec.topbar_update_pop) == lo["hook_topbar_update"]
         and _decode_bw(spec, patched, spec.power_step) == lo["hook_power_step"]
         and _decode_bw(spec, patched, spec.format_power) == lo["hook_format_power"]
@@ -4489,7 +4492,8 @@ def verify_ext_ui_suite(spec: X3Spec, orig: bytes, patched: bytes, key: int,
                 return
             sp = _uc.reg_read(UC_ARM_REG_SP)
             if address == spec.lv_obj_is_valid:
-                _uc.reg_write(UC_ARM_REG_R0, st["valid"])
+                r0_v = _uc.reg_read(UC_ARM_REG_R0)
+                _uc.reg_write(UC_ARM_REG_R0, st["valid"] if (0x20000000 <= r0_v < 0x20100000) else 0)
             elif address == spec.obj_rect_fn:
                 w, h = struct.unpack("<II", bytes(_uc.mem_read(sp, 8)))
                 obj = st["next_obj"]; st["next_obj"] += 0x40
@@ -4548,17 +4552,26 @@ def verify_ext_ui_suite(spec: X3Spec, orig: bytes, patched: bytes, key: int,
         return uc.reg_read(UC_ARM_REG_R0)
 
     # 3) 主屏顶部 KEY 徽章创建 + 动态显隐 + 句柄失效防呆
+    # 回归要点：给 r0 灌无效残值 0xDEADBEEF、仅通过 r11(fp) 传入父容器，并在栈上放置原厂 pop.w {r0..r12,lr} 帧
     uc, st = mk_uc()
     uc.mem_write(ram, b"\x01")
     topbar_obj = 0x20055000
     st["stop_at"] = {spec.topbar_update}
-    run_fn(uc, spec.topbar_hook_bw, topbar_obj)
+    sp_crt = UC_STACK - 0x40
+    uc.mem_write(sp_crt, struct.pack("<14I", 0x11111111, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x22222222, 0, UC_SENTINEL | 1))
+    uc.reg_write(UC_ARM_REG_SP, sp_crt)
+    uc.reg_write(UC_ARM_REG_R0, 0xDEADBEEF)
+    uc.reg_write(UC_ARM_REG_R11, topbar_obj)
+    uc.reg_write(UC_ARM_REG_CPSR, 0x01000000)
+    uc.emu_start((spec.topbar_hook_bw - 4) | 1, 0, count=20000)
     pill_ptr = struct.unpack("<I", bytes(uc.mem_read(spec.key_badge_ram, 4)))[0]
     gold_565 = ((0xFD >> 3) << 11) | ((0x9F >> 2) << 5) | (0x0A >> 3)
     tb_create_ok = (
         st["hit_stop"] == spec.topbar_update
+        and uc.reg_read(UC_ARM_REG_R0) == 0x11111111
+        and uc.reg_read(UC_ARM_REG_R11) == 0x22222222
         and len(st["rects"]) == 1
-        and st["rects"][0] == (pill_ptr, topbar_obj, 7, 102, 0, 38, 22)
+        and st["rects"][0] == (pill_ptr, topbar_obj, 7, 112, 0, 38, 22)
         and st["bg_colors"].get(pill_ptr) == gold_565
         and len(st["labels"]) == 1
         and st["labels"][0][1:] == (pill_ptr, spec.font_16_addr, 0, "KEY")
@@ -4590,7 +4603,7 @@ def verify_ext_ui_suite(spec: X3Spec, orig: bytes, patched: bytes, key: int,
         and op_show == [("show", pill_ptr, 1)]
         and op_hide == [("hide", pill_ptr, 1)]
         and cleared_ptr == 0 and st["hidden_ops"] == [],
-        "Unicorn 主屏状态栏 KEY 徽章：x=102/38x22 金色胶囊创建(9.5px余量防截断)、KEY=1显/KEY=0隐、失效句柄安全清零",
+        "Unicorn 主屏状态栏 KEY 徽章：r11(fp)建标(r0残值防回归)/x=112/38x22 金色胶囊、KEY=1显/KEY=0隐、失效句柄安全清零",
     ))
 
     # 4) power_step 0.1 EV 与 0.3 EV 全行程扫测（绝不跳过 1/1 = 0x00）

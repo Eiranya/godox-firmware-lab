@@ -1269,11 +1269,8 @@ def _build_dial_handler(is_down: bool, ps: dict, base_pc: int, tbl_addr: int,
             a.breq("dn_step")
             a.emit(_avr_sts(od11_flag, 1))
             a.emit(_avr_st_x(1))
-            a.emit(_avr_movw(30, 24))
-            a.emit(_avr_subi(30, d_lo))
-            a.emit(_avr_sbci(31, d_hi))
-            a.emit(_avr_st_z(1))
-            a.emit(_avr_jmp(exit_pc))
+            a.emit(_avr_ldi(18, 0))
+            a.rjmp("store_disp")
         a.label("dn_step")
         if overdrive_11:
             a.emit(_avr_sts(od11_flag, 1))
@@ -1314,17 +1311,37 @@ def _build_dial_handler(is_down: bool, ps: dict, base_pc: int, tbl_addr: int,
     a.emit(_avr_ldi(31, 0))
     a.emit(_avr_subi(30, t_lo))
     a.emit(_avr_sbci(31, t_hi))
-    a.emit(_avr_lpm_z(18))
-    a.emit(_avr_mov(19, 18))
-    a.emit(_avr_andi(19, 0x7F))
-    a.emit(_avr_st_x(19))
-    a.emit(_avr_sbrs(18, 7))
-    a.emit(_avr_jmp(exit_pc))
-    a.emit(_avr_movw(30, 24))
-    a.emit(_avr_subi(30, d_lo))
-    a.emit(_avr_sbci(31, d_hi))
-    a.emit(_avr_st_z(19))
-    a.emit(_avr_jmp(exit_pc))
+    if is_down:
+        # 下调跨档（如 1/512->1/1024+0.7/+0.3, 1/1->1/2+0.7）必须同步将 disp_arr[gr] 推进到向上取整整档
+        a.emit(_avr_lpm_z_inc(18))
+        a.emit(_avr_mov(19, 18))
+        a.emit(_avr_andi(19, 0x7F))
+        a.emit(_avr_st_x(19))
+        a.rjmp("chk_disp")
+        a.label("next_disp")
+        a.emit(_avr_lpm_z_inc(18))
+        a.label("chk_disp")
+        a.emit(_avr_sbrs(18, 7))
+        a.rjmp("next_disp")
+        a.emit(_avr_andi(18, 0x7F))
+        a.label("store_disp")
+        a.emit(_avr_movw(30, 24))
+        a.emit(_avr_subi(30, d_lo))
+        a.emit(_avr_sbci(31, d_hi))
+        a.emit(_avr_st_z(18))
+        a.emit(_avr_jmp(exit_pc))
+    else:
+        a.emit(_avr_lpm_z(18))
+        a.emit(_avr_mov(19, 18))
+        a.emit(_avr_andi(19, 0x7F))
+        a.emit(_avr_st_x(19))
+        a.emit(_avr_sbrs(18, 7))
+        a.emit(_avr_jmp(exit_pc))
+        a.emit(_avr_movw(30, 24))
+        a.emit(_avr_subi(30, d_lo))
+        a.emit(_avr_sbci(31, d_hi))
+        a.emit(_avr_st_z(19))
+        a.emit(_avr_jmp(exit_pc))
     return a.link()
 
 
@@ -2928,7 +2945,7 @@ def _emit_famb_flash_ext(
         for dx, dg in ((10, 1), (17, 0), (24, 2), (31, 4)):
             a.emit(_avr_ldi(20, dg)); a.emit(_avr_mov(22, 28)); a.emit(_avr_subi(22, dx))
             a.emit(_avr_mov(24, 17)); a.emit(_avr_call(draw_mid))
-        a.emit(_avr_jmp(fe["spd_done"]))
+        a.rjmp("chk_fr")
 
         a.label("ev_lt10")
         # Z = spd_tbl_addr + ev * 3 -> read 3 digits into r13, r14, r16
@@ -3338,34 +3355,66 @@ def _emit_famb_flash_ext(
     patches.append((fe["ee_reset_end"], bytes.fromhex(fe["ee_reset_orig"]), _avr_jmp(ee_r_addr),
                     f"EEPROM 复位钩子 -> 0x{ee_r_addr:05X}"))
 
-    # 8) 16 组扩展 (A..F, 0..9): GR 按键 + draw_group_box + 从灯显示 + 2.4G 0xA9 匹配
-    gb = fe["gr_btn"]
-    gb_orig = bytes.fromhex(gb["orig_hex"])
-    def _mk_gr_btn(addr: int) -> bytes:
-        a = _AvrAsm(addr)
+    # 8) 16 组扩展 (A..F, 0..9): GR 按键 (覆盖 TTL/M/Multi 全模式!) + draw_group_box + 从灯显示 + 2.4G 0xA9 匹配
+    gb_list = fe.get("gr_btns") or [fe["gr_btn"]]
+    gr_safe_lim = 3 if gr_1b else 5
+
+    def _emit_gr_inc(a: _AvrAsm, shared_opt: bool, ret_mode: bool, end_pc: int) -> None:
+        if shared_opt:
+            # Nikon TTL/M 模式与光控从灯 (w_ram==2) 共用入口：非 2.4G RX 时保持原厂 1..3 循环
+            a.emit(_avr_lds(24, w_ram))
+            a.emit(_avr_cpi(24, 4))
+            a.breq("is_rf_rx")
+            a.emit(_avr_lds(24, gr_ram))
+            a.emit(_avr_inc(24))
+            a.emit(_avr_cpi(24, 4))
+            a.brcs("opt_st")
+            a.emit(_avr_ldi(24, 1))
+            a.label("opt_st")
+            a.emit(_avr_sts(gr_ram, 24))
+            a.emit(_avr_ret())
+            a.label("is_rf_rx")
         a.emit(_avr_lds(24, ext_gr))
         a.emit(_avr_inc(24))
         a.emit(_avr_andi(24, 0x0F))
         a.emit(_avr_sts(ext_gr, 24))
-        a.emit(_avr_cpi(24, 5))
-        a.brcs("g_in5")
+        a.emit(_avr_cpi(24, gr_safe_lim))
+        a.brcs("g_in")
         a.emit(_avr_ldi(24, 0))
-        a.label("g_in5")
+        a.label("g_in")
         if gr_1b:
             a.emit(_avr_inc(24))
         a.emit(_avr_sts(gr_ram, 24))
-        if gb["ret"]:
+        if ret_mode:
             a.emit(_avr_ret())
         else:
-            a.emit(_avr_jmp(gb["end"]))
-        return a.link()
+            a.emit(_avr_jmp(end_pc))
 
-    gb_addr = pool.alloc_code(_mk_gr_btn, "无线从灯 GR 按键 16 组循环钩子 (0..15 & gr_ram 安全钳位)")
-    gb_new = _avr_jmp(gb_addr) + _avr_nop() * ((len(gb_orig) - 4) // 2)
-    patches.append((gb["addr"], gb_orig, gb_new,
-                    f"无线从灯 GR 按键 16 组扩展 -> 0x{gb_addr:05X}"))
+    # 共享 ret=True 的纯 2.4G 钩子，节省代码洞空间
+    shared_ret_cache: dict[bool, int] = {}
+    for idx_gb, gb in enumerate(gb_list):
+        gb_orig = bytes.fromhex(gb["orig_hex"])
+        sh_opt = bool(gb.get("shared_opt", False))
+        if gb["ret"]:
+            if sh_opt not in shared_ret_cache:
+                shared_ret_cache[sh_opt] = pool.alloc_code(
+                    lambda addr, _sh=sh_opt: (lambda a: (_emit_gr_inc(a, _sh, True, 0), a.link())[1])(_AvrAsm(addr)),
+                    f"无线从灯 GR 按键 16 组循环钩子 ({'2.4G/光控分流' if sh_opt else '2.4G RX 0..15'})",
+                )
+            gb_addr = shared_ret_cache[sh_opt]
+        else:
+            gb_addr = pool.alloc_code(
+                lambda addr, _sh=sh_opt, _end=gb["end"]: (
+                    lambda a: (_emit_gr_inc(a, _sh, False, _end), a.link())[1]
+                )(_AvrAsm(addr)),
+                f"无线从灯 GR 按键 16 组循环钩子 (Multi -> 0x{gb['end']:05X})",
+            )
+        gb_new = _avr_jmp(gb_addr) + _avr_nop() * ((len(gb_orig) - 4) // 2)
+        patches.append((gb["addr"], gb_orig, gb_new,
+                        f"无线从灯 GR 按键 16 组扩展 #{idx_gb+1} -> 0x{gb_addr:05X}"))
 
     # draw_group_box switch 原位替换 (56..64B 充裕空间)
+    # 注：AvrEmu 帧缓冲实测 draw_mid('0') 与 draw_bgr('A') 同 x 时中心仅差 0.5px，无需偏移 r22（原 subi r22,2 导致 0-9 偏左 2px）
     dgs_orig = bytes.fromhex(fe["draw_gr_sw_orig"])
     adg = _AvrAsm(fe["draw_gr_sw"])
     if not gr_1b:
@@ -3380,7 +3429,6 @@ def _emit_famb_flash_ext(
         adg.brcs("dg_ok")
         adg.emit(_avr_ldi(20, 0))
         adg.label("dg_ok")
-        adg.emit(_avr_subi(22, 2))
         adg.emit(_avr_call(draw_mid))
         adg.rjmp(fe["draw_gr_sw_end"])
     else:
@@ -3402,7 +3450,6 @@ def _emit_famb_flash_ext(
         adg.brcs("dg_ok")
         adg.emit(_avr_ldi(20, 0))
         adg.label("dg_ok")
-        adg.emit(_avr_subi(22, 2))
         adg.emit(_avr_call(draw_mid))
         adg.rjmp(fe["draw_gr_sw_end"])
     dgs_new = adg.link()
@@ -5906,10 +5953,10 @@ def _verify_flash_power_and_ui(
                 and (p1, d1, od1) == (0, 0, 0)
                 and (p2, d2, od2) == (0, 0, 1)
                 and (p3, d3, od3) == (0, 0, 0)
-                and (p4, d4, od4) == (0x02, 0x00, 0)
+                and (p4, d4, od4) == (0x02, sub_d, 0)
             )
-            msg_od = "拨盘状态机 1/2+0.7->1/1(OD=%d)->1.1/1(OD=%d)->1/1(OD=%d)->1/1-0.3(0x%02X)" % (
-                od1, od2, od3, p4,
+            msg_od = "拨盘状态机 1/2+0.7->1/1(OD=%d)->1.1/1(OD=%d)->1/1(OD=%d)->1/2+0.7(0x%02X/0x%02X)" % (
+                od1, od2, od3, p4, d4,
             )
         else:
             step2_p = 0x05 if ps["is_8ev"] else 0x04
@@ -5917,36 +5964,42 @@ def _verify_flash_power_and_ui(
                 ok1 and ok2 and ok3 and ok4
                 and (p1, d1, od1) == (0, 0, 0)
                 and (p2, d2, od2) == (0, 0, 0)
-                and (p3, d3, od3) == (0x02, 0x00, 0)
-                and (p4, d4, od4) == (step2_p, 0x00, 0)
+                and (p3, d3, od3) == (0x02, sub_d, 0)
+                and (p4, d4, od4) == (step2_p, sub_d, 0)
             )
-            msg_od = "拨盘状态机(no11) 1/2+0.7->1/1(OD=%d)->UP(1/1 OD=%d)->DN(0x%02X)->DN(0x%02X)" % (
-                od1, od2, p3, p4,
+            msg_od = "拨盘状态机(no11) 1/2+0.7->1/1(OD=%d)->UP(1/1 OD=%d)->DN(0x%02X/0x%02X)->DN(0x%02X/0x%02X)" % (
+                od1, od2, p3, d3, p4, d4,
             )
         results.append((ok_od_loop, msg_od))
 
-        # 从 oem_max 连续 DN 30 步再 UP 回 1/512
+        # 从 oem_max 连续 DN 15 步再 UP 回 1/512，并重点核验 1/512 -> 1/1024+0.7 -> 1/1024+0.3 -> 1/1024 整档同步
         cp, cd, cod = oem_max, oem_max, 0
         dial_ok = True
         for _ in range(15):
             cp, cd, cod, ok_step = _dial(True, cp, cd, cod, gr=1)
             dial_ok = dial_ok and ok_step
         want_512 = 0x48 if ps["is_8ev"] else 0x36
-        # 从 max_pwr 连续 UP 3 步必达 1/512（当 use_1024）
+        # 从 max_pwr 连续 UP 3 步必达 1/512（当 use_1024），再 DN 3 步必经 +0.7/+0.3 且 disp==max_pwr
         up3 = (cp, cd)
+        dn_1024_ok = True
         if use_1024:
             u_p, u_d, u_od = cp, cd, cod
             for _ in range(3):
                 u_p, u_d, u_od, ok_step = _dial(False, u_p, u_d, u_od, gr=1)
                 dial_ok = dial_ok and ok_step
             up3 = (u_p, u_d)
-        ok_bot = dial_ok and (cp, cd, cod) == (max_pwr, max_pwr, 0) and (
+            exp_dn = [(0x4A, 0x50), (0x4D, 0x50), (0x50, 0x50)] if ps["is_8ev"] else [(0x38, 0x3C), (0x3A, 0x3C), (0x3C, 0x3C)]
+            dp, dd, dod = want_512, want_512, 0
+            for ep, ed_want in exp_dn:
+                dp, dd, dod, ok_step = _dial(True, dp, dd, dod, gr=1)
+                dn_1024_ok = dn_1024_ok and ok_step and (dp, dd) == (ep, ed_want)
+        ok_bot = dial_ok and dn_1024_ok and (cp, cd, cod) == (max_pwr, max_pwr, 0) and (
             (not use_1024) or up3 == (want_512, want_512)
         )
         results.append((
             ok_bot,
-            "Slave GrB 下探极限 pwr=0x%02X disp=0x%02X（期望 0x%02X），UP×3=%s"
-            % (cp, cd, max_pwr, "0x%02X/0x%02X" % up3 if use_1024 else "OEM"),
+            "Slave GrB 下探极限 pwr=0x%02X disp=0x%02X（期望 0x%02X），1/512->+0.7/+0.3->1/1024=%s，UP×3=%s"
+            % (cp, cd, max_pwr, "OK" if dn_1024_ok else "FAIL", "0x%02X/0x%02X" % up3 if use_1024 else "OEM"),
         ))
 
         # 5) EEPROM / 2.4G 编解码闭环（unlock_1024 + RF 0xFE 1.1/1）
@@ -6603,20 +6656,31 @@ def _verify_famb_ext(
     ok_ee = ok_ee and (er1.sram[key_ram] == 0 and er1.sram[ext_gr] == 0 and ee_store[(1, 0)] == 0 and ee_store[(1, 1)] == 0)
     results.append((ok_ee, "Family B EEPROM Page1[0..2] (KEY/EXT_GR/OPT) 空白保护/保存/恢复(gr_ram钳位)/复位全闭环"))
 
-    # 7) 16 组扩展: GR 按键循环 + 16 组框真机渲染 + 从灯组框调用点 + 2.4G 0xA9 全穷举
-    gb = fe["gr_btn"]
+    # 7) 16 组扩展: GR 按键全模式(TTL/M/Multi)循环 + 16 组框真机渲染 + 从灯组框调用点 + 2.4G 0xA9 全穷举
+    gb_list = fe.get("gr_btns") or [fe["gr_btn"]]
+    gr_safe_lim = 3 if gr_1b else 5
     ok_gr = True
-    cur_eg = 0
-    for step in range(16):
-        eg = AvrEmu(payload, stubs={gb["end"]: lambda e: "stop"})
-        eg.sram[ext_gr] = cur_eg
-        if not eg.run(gb["addr"], max_insns=80):
-            ok_gr = False; break
-        cur_eg = eg.sram[ext_gr]
-        want_eg = (step + 1) & 0x0F
-        want_gr = (want_eg if want_eg < 5 else 0) + (1 if gr_1b else 0)
-        if cur_eg != want_eg or eg.sram[gr_ram] != want_gr:
-            ok_gr = False; break
+    for gb in gb_list:
+        cur_eg = 0
+        for step in range(16):
+            eg = AvrEmu(payload, stubs={gb["end"]: lambda e: "stop"})
+            eg.sram[w_ram] = 4
+            eg.sram[ext_gr] = cur_eg
+            if not eg.run(gb["addr"], max_insns=80):
+                ok_gr = False; break
+            cur_eg = eg.sram[ext_gr]
+            want_eg = (step + 1) & 0x0F
+            want_gr = (want_eg if want_eg < gr_safe_lim else 0) + (1 if gr_1b else 0)
+            if cur_eg != want_eg or eg.sram[gr_ram] != want_gr:
+                ok_gr = False; break
+        if not ok_gr:
+            break
+        if gb.get("shared_opt"):
+            # 光控从灯 (w_ram==2) 必须保持原厂 1..3 循环不触碰 ext_gr
+            eo = AvrEmu(payload, stubs={gb["end"]: lambda e: "stop"})
+            eo.sram[w_ram] = 2; eo.sram[gr_ram] = 3; eo.sram[ext_gr] = 9
+            if not eo.run(gb["addr"], max_insns=80) or eo.sram[gr_ram] != 1 or eo.sram[ext_gr] != 9:
+                ok_gr = False; break
     # 全部 16 组框互异非零渲染
     gr_fbs: list[bytes] = []
     for g_idx in range(16):

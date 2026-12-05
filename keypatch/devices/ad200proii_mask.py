@@ -381,17 +381,19 @@ ORIG_SITES = {
     # fmt_power & 独立 Home KEY 徽标（绝不改动原厂 Mask 图标 0x0803671C / 0x080371B2 / 0x08039FA4）
     0x08014904: bytes.fromhex("5a29"),
     0x0801490E: bytes.fromhex("1af03ef9"),
+    0x080365FA: bytes.fromhex("f8f791fa"),
     0x08014914: bytes.fromhex("23784ff00a0cc3f1"),
     0x0803B51C: bytes.fromhex("fc280608"),
     0x08036494: bytes.fromhex("0078814209d1"),
     0x08037332: bytes.fromhex("206dbde8f8432e22c121fbf734be"),
     0x08036754: bytes.fromhex("8e4af1791078"),
-    # 抗重放（CC2500 写寄存器 / 0x1A 盲闪门控 / RX FIFO 12B 验签 / 信道频偏 / FONT_MENU_23.fallback）
+    # 抗重放（CC2500 写寄存器 / 0x1A 盲闪门控 / RX FIFO 12B 验签 / 信道频偏 / FONT_MENU_23.fallback / 设置上限表+0x0E）
     0x08024EB4: bytes.fromhex("13b50122"),
     0x08017492: bytes.fromhex("38781a280fd0"),
     0x0801749C: bytes.fromhex("0df0acfc"),
     0x080191C4: bytes.fromhex("10b50446"),
     0x08049A04: bytes.fromhex("00000000"),
+    0x0803FE00: bytes.fromhex("01"),
     # led_flash_mode
     0x0803FDF6: bytes.fromhex("01"),
     0x08038134: bytes.fromhex("f6f7f4fc"),
@@ -1808,6 +1810,15 @@ def _build_all_patches(key: int, opts: dict) -> tuple[list[tuple[int, bytes, str
         _emit_clr_od11(wa, 1, 3)
         wa.rsb_i(0, 0, 0x64)
         wa.b(0x0800EBCE)
+    if unlock_1024:
+        # 0x080365FA: 从 1/1024(27px 字库，缺 T/L) 切回 TTL 模式时恢复原厂 60px 字库再尾调 lv_label_set_text
+        wa.label("fmt_ttl_restore_font")
+        wa.push([0, 1, 2, 3], lr=True)
+        wa.ldr_lit(1, FONT_DENOM_60)
+        wa.movs(2, 0)
+        wa.bl(FN_LV_SET_FONT)
+        wa.pop([0, 1, 2, 3], lr=True)
+        wa.b(FN_LV_LABEL_TEXT)
     area_w_bytes, wlabels = wa.build()
     if area_w_bytes:
         meta["labels_area_w"] = wlabels
@@ -2331,6 +2342,8 @@ def _build_all_patches(key: int, opts: dict) -> tuple[list[tuple[int, bytes, str
 
     if anti_replay:
         resolved.extend([
+            (0x0803FE00, bytes([2]),
+             "设置上限表 0x0803FDF2[+0x0E] 1 -> 2（开机校验放行抗重放档位=2，防止掉电回退为关）"),
             (0x08024EB4, _t_b_w(0x08024EB4, wlabels["ar_write_reg_hook"]),
              "CC2500 写寄存器拦截：抗重放模式强制 PKTLEN=12 与 PKTCTRL0|=0x40 (WHITE_DATA=1)"),
             (0x08017492, _t_b_w(0x08017492, wlabels["ar_check_1a_gate"]) + _t_nop_pad(2),
@@ -2342,10 +2355,12 @@ def _build_all_patches(key: int, opts: dict) -> tuple[list[tuple[int, bytes, str
         ])
 
     if unlock_1024:
-        resolved.append((
-            0x0801490E, _t_b_w(0x0801490E, mlabels["fmt_off_restore_font"], link=True),
-            "fmt_power OFF 分支恢复原厂 60px 字库（避免从 1/1024 切 OFF 缺字）",
-        ))
+        resolved.extend([
+            (0x0801490E, _t_b_w(0x0801490E, mlabels["fmt_off_restore_font"], link=True),
+             "fmt_power OFF 分支恢复原厂 60px 字库（避免从 1/1024 切 OFF 缺字）"),
+            (0x080365FA, _t_b_w(0x080365FA, wlabels["fmt_ttl_restore_font"], link=True),
+             "TTL 模式标签刷新恢复原厂 60px 字库（避免从 1/1024 切 TTL 缺字/字体错乱）"),
+        ])
 
     if unlock_1024 or overdrive_11:
         resolved.extend([

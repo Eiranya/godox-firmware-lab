@@ -129,6 +129,12 @@ SPEC = IT30ProSpec(
         mode_ram=0x20000AF9,
         hss_ram=0x20000A23,
         cl46_sites=(0x0801D9C8, 0x0801D9FA),
+        cl46_loop_sites=(
+            (0x0801FDBA, "4ff0460e", "4ff0640e"),
+            (0x0801FE1C, "bcf1460f", "bcf1640f"),
+            (0x0801FE30, "bcf1460f", "bcf1640f"),
+            (0x0801FE92, "bcf1460f", "bcf1640f"),
+        ),
         slider_sync_46_va=0x080594BA,
         mp_sites=(
             (0x0800DCE0, bytes.fromhex('30f81100'), 0, 0, 1),

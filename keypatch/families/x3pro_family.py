@@ -2623,13 +2623,18 @@ def _patched_regions(spec: X3ProSpec, key: int, touch_ui: bool = True,
         (spec.sync_patch_addr, spec.sync_orig_10, _bw(spec.sync_patch_addr, layout["inj_sync"], 3),
          "同步字函数 0x%08X 10B 改写：KEY_ON -> KEY^(ID&0x7F)，否则原厂 50024/(ID+1)"
          % spec.sync_patch_addr),
-        (spec.keyscan_fn, spec.keyscan_orig, _bw(spec.keyscan_fn, layout["inj_btn"]),
-         "按键扫描入口 0x%08X -> inj_btn（长按 PA6 ≈1.5s 翻转 KEY_ON 并持久化）" % spec.keyscan_fn),
-        (spec.long_cmp_addr, spec.long_cmp_orig, spec.long_cmp_after,
-         "禁用原厂 PA6 长按动作 A（0x%08X, cmp r3,#0x21 -> #0xFF）" % spec.long_cmp_addr),
-        (spec.long_cmp_addr2, spec.long_cmp_orig, spec.long_cmp_after,
-         "禁用原厂 PA6 长按动作 B（0x%08X, cmp r3,#0x21 -> #0xFF）" % spec.long_cmp_addr2),
     ]
+    if not (eff_ded_ui and ex is not None):
+        # 仅在关闭触摸屏独立 KEY Mode（touch_ui=False）时才回退劫持 PA6 长按作为物理开关；
+        # 默认独立触摸屏模式下 100% 保留原厂开关键（PA6）长按关机功能！
+        regions += [
+            (spec.keyscan_fn, spec.keyscan_orig, _bw(spec.keyscan_fn, layout["inj_btn"]),
+             "按键扫描入口 0x%08X -> inj_btn（长按 PA6 ≈1.5s 翻转 KEY_ON）" % spec.keyscan_fn),
+            (spec.long_cmp_addr, spec.long_cmp_orig, spec.long_cmp_after,
+             "禁用原厂 PA6 长按动作 A（0x%08X, cmp r3,#0x21 -> #0xFF）" % spec.long_cmp_addr),
+            (spec.long_cmp_addr2, spec.long_cmp_orig, spec.long_cmp_after,
+             "禁用原厂 PA6 长按动作 B（0x%08X, cmp r3,#0x21 -> #0xFF）" % spec.long_cmp_addr2),
+        ]
     if eff_ded_ui and ex is not None:
         # 100% 保留原厂 Trigger Dist（0-30m/1-100m & PA 功率分支）！仅挂载独立第 15 项 KEY Mode + 双模页 + 持久化
         dref_orig = bytes.fromhex("bde81040") + _bw(ex.dist_ref_tail + 4, ex.inv_fn)
@@ -4727,6 +4732,14 @@ def verify(spec: X3ProSpec, patched: bytes, key: int,
         patched_mode=False, dual_send=spec.dual_send,
     ))
 
-    # 按键长按 PA6 开关 6 组用例
-    results += _check_button(spec, patched, key, touch_ui=touch_ui)
+    # 独立触摸屏模式：断言原厂 PA6 开关键长按关机 100% 未改动；仅 touch_ui=False 时验证 PA6 长按开关
+    if touch_ui and spec.extras is not None and spec.extras.sv_ctor_tail:
+        pwr_ok = (
+            patched[spec.keyscan_fn - spec.base : spec.keyscan_fn - spec.base + len(spec.keyscan_orig)] == spec.keyscan_orig
+            and patched[spec.long_cmp_addr - spec.base : spec.long_cmp_addr - spec.base + len(spec.long_cmp_orig)] == spec.long_cmp_orig
+            and patched[spec.long_cmp_addr2 - spec.base : spec.long_cmp_addr2 - spec.base + len(spec.long_cmp_orig)] == spec.long_cmp_orig
+        )
+        results.append((pwr_ok, "原厂开关键 (PA6) 长按关机 100% 保留未改（keyscan/long_cmp A&B 原厂字节完好）"))
+    else:
+        results += _check_button(spec, patched, key, touch_ui=touch_ui)
     return results
