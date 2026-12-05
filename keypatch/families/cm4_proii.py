@@ -1630,9 +1630,9 @@ def _emit_boot_zero_init(
 
 
 def _find_it30_touch_slider_1024_patches(
-    pay: bytes, slider_sync_46_va: int
+    pay: bytes, slider_sync_46_va: int, cl46_sites: tuple[int, ...] = ()
 ) -> list[tuple[int, bytes, bytes, str]]:
-    """自动定位 iT30 Pro 全 6 卡口的触屏功率滑动条 (TX/Local M/RX) 与 slider_sync 中的 0x46/0x47/0x15 上限并解锁至 1/1024 (0x64/0x65/0x1E)。"""
+    """自动定位 iT30 Pro 全 6 卡口的触屏功率滑动条、触屏减功率步进与后台 0x46 钳位并解锁至 1/1024 (0x64/0x65/0x1E)。"""
     patches: list[tuple[int, bytes, bytes, str]] = []
     rsb46: list[int] = []
     scan_end = min(len(pay) - 4, 0x48000)
@@ -1657,6 +1657,64 @@ def _find_it30_touch_slider_1024_patches(
         patches.append((idx_sl, bytes.fromhex("4ff0150a"), bytes.fromhex("4ff01e0a"),
                         "触屏滑块 0.3EV 同步上限 sl 0x15->0x1E (1/1024)"))
     seen_offs: set[int] = set()
+    # 1) TX 组卡片视觉进度条范围 movs r2, #0x47 -> #0x65（位于 sync_M2 常量池前）
+    m2_47 = pay.find(b"\x47\x22", max(0, rsb46[15] - BASE - 0x90), rsb46[15] - BASE)
+    if m2_47 != -1 and m2_47 not in seen_offs:
+        seen_offs.add(m2_47)
+        patches.append((m2_47, b"\x47\x22", b"\x65\x22",
+                        "触屏滑块 1/1024 (sync_M2 视觉进度条上限 0x47->0x65)"))
+    # 2) 触屏/按键减功率 0.3EV/0.1EV 钳位 (0x0800C000..0x08010000: cmp r1,#0x46; blo/it hs; mov #0x46)
+    pos = 0
+    while True:
+        p = pay.find(b"\x46\x29", pos, min(len(pay), 0x4000))
+        if p < 0:
+            break
+        if pay[p + 4:p + 6] == b"\x46\x20":
+            for o, old, new, d in (
+                (p, b"\x46\x29", b"\x64\x29", "触屏减功率 1/1024 (cmp r1,#0x46->#0x64)"),
+                (p + 4, b"\x46\x20", b"\x64\x20", "触屏减功率 1/1024 (mov r0,#0x46->#0x64)"),
+            ):
+                if o not in seen_offs:
+                    seen_offs.add(o)
+                    patches.append((o, old, new, d))
+        pos = p + 2
+    # 3) cl46_sites 所在函数内补全遗漏的中间 movs r0,#0x46; strb r0,[r3] 与第二处 cmp r0,#0x46; it hi; movhi r0,#0x46
+    cl46_offs = {va - BASE for va in cl46_sites}
+    if cl46_sites:
+        c0 = cl46_sites[0] - BASE
+        p_mid = pay.find(bytes.fromhex("46201870"), c0 + 2, min(len(pay), c0 + 0x40))
+        if p_mid != -1 and p_mid not in seen_offs and p_mid not in cl46_offs and (p_mid - 4) not in cl46_offs:
+            seen_offs.add(p_mid)
+            patches.append((p_mid, b"\x46\x20", b"\x64\x20",
+                            "触屏减功率 1/1024 (补全 movs r0,#0x46->#0x64)"))
+        p_cl2 = pay.find(b"\x46\x28", c0 + 0x10, min(len(pay), c0 + 0x50))
+        if p_cl2 != -1 and pay[p_cl2 + 4:p_cl2 + 6] == b"\x46\x20" and p_cl2 not in cl46_offs:
+            for o, old, new in ((p_cl2, b"\x46\x28", b"\x64\x28"), (p_cl2 + 4, b"\x46\x20", b"\x64\x20")):
+                if o not in seen_offs:
+                    seen_offs.add(o)
+                    patches.append((o, old, new, "触屏减功率 1/1024 (补全第二处 0x46->0x64 钳位)"))
+    # 4) 后台周期校验 mpwr 钳位 (0x08018000..0x0801A500: movs r2,#0x46; ldrb; cmp r0,#0x46; it hi; strbhi)
+    pos = max(0, 0x08018000 - BASE)
+    end_b = min(len(pay), 0x0801A500 - BASE)
+    while True:
+        p = pay.find(bytes.fromhex("462888bf"), pos, end_b)
+        if p < 0:
+            break
+        m2_off = -1
+        if p >= 6 and pay[p - 6:p - 4] == b"\x46\x22":
+            m2_off = p - 6
+        elif p >= 4 and pay[p - 4:p - 2] == b"\x46\x22":
+            m2_off = p - 4
+        if m2_off >= 0:
+            for o, old, new in ((m2_off, b"\x46\x22", b"\x64\x22"), (p, b"\x46\x28", b"\x64\x28")):
+                if o not in seen_offs:
+                    seen_offs.add(o)
+                    patches.append((o, old, new, "后台功率校验 1/1024 (0x46->0x64 放行)"))
+        pos = p + 2
+    p_d = pay.find(bytes.fromhex("46251cf0100f"), 0, min(len(pay), 0x10000))
+    if p_d != -1 and p_d not in seen_offs:
+        seen_offs.add(p_d)
+        patches.append((p_d, b"\x46\x25", b"\x64\x25", "后台功率校验 1/1024 (movs r5,#0x46->#0x64)"))
     for tag, va_s, va_e in ranges:
         off = va_s - BASE
         end = va_e - BASE
@@ -1702,7 +1760,7 @@ def _find_it30_touch_slider_1024_patches(
 
 
 def _detect_it30_tx16_info(pay: bytes, ext: ITExtSpec) -> dict[str, int] | None:
-    """自动检测 iT30 Pro 主控全 16 组 (A..F, 0..9) 所需的全部原厂地址。"""
+    """自动检测 iT30 Pro 主控全 16 组 (A..F, 0..9) 所需的全部原厂地址（含快门/试闪前 0xB2 广播引闪点）。"""
     idx_sp = pay.find(bytes.fromhex("4ff0a90c"))
     idx_m = pay.find(b"Multi\x00\x00\x00Gr\x00")
     if idx_sp == -1 or idx_m == -1:
@@ -1711,11 +1769,39 @@ def _detect_it30_tx16_info(pay: bytes, ext: ITExtSpec) -> dict[str, int] | None:
     idx_ref = pay.rfind(bytes.fromhex("2de9f04f"), max(0, idx_m - 0x400), idx_m)
     if idx_ref == -1:
         return None
+    sp_fn_va = BASE + idx_sp - 12
+    # 定位快门/试闪发送 0xB2 全体广播引闪帧的 bl send_prop 点位（movs r1,#0xB2 ... movs r0,#0x50; bl send_prop）
+    fire_b2_bl_va = 0
+    pos = 0
+    while True:
+        p = pay.find(b"\xb2\x21", pos)
+        if p < 0:
+            break
+        for d in range(2, 12, 2):
+            if p + d + 6 <= len(pay) and pay[p + d:p + d + 2] == b"\x50\x20":
+                h1, h2 = struct.unpack_from("<2H", pay, p + d + 2)
+                if (h1 & 0xF800) == 0xF000 and (h2 & 0xD000) == 0xD000:
+                    s = (h1 >> 10) & 1
+                    j1 = (h2 >> 13) & 1
+                    j2 = (h2 >> 11) & 1
+                    i1 = ~(j1 ^ s) & 1
+                    i2 = ~(j2 ^ s) & 1
+                    imm = (s << 24) | (i1 << 23) | (i2 << 22) | ((h1 & 0x3FF) << 12) | ((h2 & 0x7FF) << 1)
+                    if s:
+                        imm -= (1 << 25)
+                    if BASE + p + d + 2 + 4 + imm == sp_fn_va:
+                        fire_b2_bl_va = BASE + p + d + 2
+                        break
+        if fire_b2_bl_va:
+            break
+        pos = p + 2
     mpwr = ext.mpwr_ram
     return {
+        "send_prop_fn_va": sp_fn_va,
         "send_prop_a9_va": BASE + idx_sp,
         "send_prop_hook_va": BASE + idx_sp + 12,
         "send_prop_ret_va": BASE + idx_sp + 18,
+        "fire_b2_bl_va": fire_b2_bl_va,
         "ui_struct_va": ui_struct,
         "tx_refresh_va": BASE + idx_ref,
         "grp_mode_ram": mpwr - 0x0B,
@@ -5020,10 +5106,15 @@ def _plan_it_ext(
         tx_n_banks = 4 if tx_is_c else 6
 
         # (a) cave_tx16_send_prop: 替换 send_prop+12 (6B: it ne; addne r0, #9/#10; strb r0,[r3,#1])
-        #     输入: r0=slot(0..3) 或 0x50(ALL), r1=prop, r2=val, r3=tx_buf ([r3]已写 0xA9)
+        #     输入: r0=slot(0..3) 或 0x50(ALL) 或 0x80|wire(直通原生组号0..15), r1=prop, r2=val, r3=tx_buf ([r3]已写 0xA9)
         a.label("cave_tx16_send_prop")
         a.cmp_i(0, 0x50)
         a.bcc16("eq", "txsp_store")
+        a.cmp_i(0, 0x80)
+        a.bcc16("lo", "txsp_slot")
+        a.and_i(0, 0, 0x0F)                  # 0x80|wire -> 直通原生线组号 (0..9, A..F)
+        a.b16("txsp_store")
+        a.label("txsp_slot")
         if not tx_is_c:
             # S/N/F/O/L: slot 0 = 机顶 M (wire 0x09)
             a.cmp_i(0, 0)
@@ -5047,6 +5138,63 @@ def _plan_it_ext(
         a.label("txsp_store")
         a.strb_i(0, 3, 1)
         a.b(tx16_info["send_prop_ret_va"])
+
+        # (a2) cave_tx16_fire_sync: 快门/试闪发送 0x50/0xB2 广播引闪帧前，自动补发全部非当前页已开启组(最多16组)的模式与功率
+        if tx16_info.get("fire_b2_bl_va"):
+            a.label("cave_tx16_fire_sync")
+            a.push([0, 1, 2, 4, 5, 6, 7], lr=True)
+            a.ldr_lit(4, TX16_RAM_BASE)
+            a.ldrb_i(0, 4, 1)                # tx_inited
+            a.cmp_i(0, 0)
+            a.bcc16("eq", "txfs_done")
+            a.ldrb_i(5, 4, 0)                # r5 = cur_bank
+            if tx_is_c:
+                a.lsls_i(5, 5, 2)            # r5 = cur_start = bank * 4
+            else:
+                a.lsls_i(0, 5, 1)
+                a.adds_r(5, 5, 0)            # r5 = cur_start = bank * 3
+            a.movs(6, 0)                     # r6 = idx (0..15)
+            a.label("txfs_lp")
+            # 跳过当前页已同步的 tx_n_slots 组: ((idx - cur_start) & 0x0F) < tx_n_slots
+            a.subs_r(0, 6, 5)
+            a.and_i(0, 0, 0x0F)
+            a.cmp_i(0, tx_n_slots)
+            a.bcc16("lo", "txfs_next")
+            a.mov_r(0, 4)
+            a.adds_i(0, 0x10)
+            a.ldrb_idx(7, 0, 6)              # r7 = TX16_RAM_MODE[idx] (0=TTL, 1=M, 2=OFF)
+            a.cmp_i(7, 2)
+            a.bcc16("hs", "txfs_next")
+            # wire_arg = 0x80 | ((idx + 10) & 0x0F)
+            a.mov_r(0, 6)
+            a.adds_i(0, 10)
+            a.and_i(0, 0, 0x0F)
+            a.orr_i(0, 0, 0x80)
+            a.movs(1, 0xB1)                  # prop 0xB1 = group mode
+            a.mov_r(2, 7)
+            a.bl(tx16_info["send_prop_fn_va"])
+            a.movs(0, 0xC8)                  # delay_us(200)
+            a.bl(spec.delay_us)
+            a.cmp_i(7, 1)                    # 仅 M 模式补发 0xBC 功率
+            a.bcc16("ne", "txfs_next")
+            a.mov_r(0, 6)
+            a.adds_i(0, 10)
+            a.and_i(0, 0, 0x0F)
+            a.orr_i(0, 0, 0x80)
+            a.movs(1, 0xBC)                  # prop 0xBC = M power
+            a.mov_r(2, 4)
+            a.adds_i(2, 0x20)
+            a.ldrb_idx(2, 2, 6)              # r2 = TX16_RAM_MPWR[idx]
+            a.bl(tx16_info["send_prop_fn_va"])
+            a.movs(0, 0xC8)
+            a.bl(spec.delay_us)
+            a.label("txfs_next")
+            a.adds_i(6, 1)
+            a.cmp_i(6, 16)
+            a.bcc16("lo", "txfs_lp")
+            a.label("txfs_done")
+            a.pop([0, 1, 2, 4, 5, 6, 7], lr=True)
+            a.b(tx16_info["send_prop_fn_va"])
 
         # (b) refresh_tx16_labels: 刷新顶栏分组页胶囊 + 刷新无线卡片左侧组标文字与 FONT_GRP20
         a.label("refresh_tx16_labels")
@@ -5330,7 +5478,7 @@ def _plan_it_ext(
             ))
             if is_it30pro and orig_payload is not None:
                 for t_off, t_orig, t_new, t_desc in _find_it30_touch_slider_1024_patches(
-                    orig_payload, ext.slider_sync_46_va
+                    orig_payload, ext.slider_sync_46_va, ext.cl46_sites
                 ):
                     if t_off != _off(ext.slider_sync_46_va):
                         patches.append((t_off, t_orig, t_new, t_desc))
@@ -5640,8 +5788,16 @@ def _plan_it_ext(
         sp_new6 = t32_bw(sp_va, syms["cave_tx16_send_prop"]) + b"\x00\xbf"
         patches.append((
             _off(sp_va), sp_orig6, sp_new6,
-            "主控 RF send_prop 0xA9 挂钩全 16 组动态映射 (A..F=0x0A..0x0F, 0..9=0x00..0x09)",
+            "主控 RF send_prop 0xA9 挂钩全 16 组动态映射 (A..F=0x0A..0x0F, 0..9=0x00..0x09, 0x80|wire直通)",
         ))
+        if tx16_info.get("fire_b2_bl_va") and "cave_tx16_fire_sync" in syms:
+            fb_va = tx16_info["fire_b2_bl_va"]
+            fb_orig4 = orig_at(fb_va, 4)
+            fb_new4 = t32_bl(fb_va, syms["cave_tx16_fire_sync"])
+            patches.append((
+                _off(fb_va), fb_orig4, fb_new4,
+                "主控快门/试闪前补发全 16 组非当前页已开启组模式与功率，再发 0x50/0xB2 全体引闪",
+            ))
 
     return patches, syms
 
