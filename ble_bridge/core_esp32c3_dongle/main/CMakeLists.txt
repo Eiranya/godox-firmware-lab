@@ -1,0 +1,24 @@
+idf_component_register(
+    SRCS
+        "app_main.c"
+        "ble_engine.c"
+        "web_server.c"
+        "x3pro_bridge_proto.c"
+        "brand_ble_encoders.c"
+    INCLUDE_DIRS
+        "."
+    REQUIRES
+        bt
+        driver
+        esp_driver_gpio
+        esp_driver_uart
+        esp_driver_usb_serial_jtag
+        esp_coex
+        esp_event
+        esp_http_server
+        esp_netif
+        esp_timer
+        esp_wifi
+        json
+        nvs_flash
+)

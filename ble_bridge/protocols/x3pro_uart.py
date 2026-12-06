@@ -64,7 +64,7 @@ class X3ProCmd(IntEnum):
     LEGACY_STATE = 0xE0           # 死代码桩 / 0xFEC8 心跳
     MODULE_CTRL = 0xE1            # U5->BLE: 0x05=重置绑定, 0x06=查询名称；BLE->U5: 2B ACK (F0 E1)
 
-    # --- STM32U5 实装扩展指令 0xB0..0xBA ---
+    # --- STM32U5 / X3 实装扩展指令 0xB0..0xBC ---
     GLOBAL_ENABLE_MODE = 0xB0     # Host->U5 (LEN=2..4):   全局使能与模式
     REALTIME_LIGHT_CTRL = 0xB1    # Host->U5 (LEN=6):      实时常亮灯控制
     REALTIME_HSI_FX_FLASH = 0xB2  # Host->U5 (LEN=6):      实时 HSI / FX / 单次闪光触发
@@ -75,6 +75,110 @@ class X3ProCmd(IntEnum):
     EVENT_FLASH_PULSE = 0xB8      # U5->Host (LEN=9):      快门闪光脉冲事件（phase=1 开始 / 0 回暗）
     TELEMETRY_STATUS = 0xB9       # U5->Host (LEN=12):     引擎状态遥测回复
     EVENT_TIMELINE_DRIVE = 0xBA   # U5->Host (LEN=12):     步进/实时广播帧（step_idx=0..15 或 0xFF）
+    GROUP_PROP_MIRROR = 0xBB      # U5->Host (LEN=4):      引闪器 2.4G 组属性/全局短命令实时镜像
+    GROUP_BIND_SYNC = 0xBC        # BiDir    (LEN=4..8):   引闪器组别 ↔ 蓝牙灯具双向绑定同步
+
+
+class GroupPropFlags(IntFlag):
+    """0xBB flags 位域。"""
+    PROP_A9 = 0x00   # bit0=0: 镜像 0xA9 <gid> <prop_key> <prop_val>
+    SHORT_D5 = 0x01  # bit0=1: 镜像 0xD5 <short_cmd> (0x88/0x89)
+
+
+class GodoxPropKey(IntEnum):
+    """神牛原厂 0xA9 属性键与 0xD5 短命令。"""
+    GRP_MODE_B1 = 0xB1
+    GRP_MODE_B2 = 0xB2
+    GRP_POWER = 0xBC
+    LED_CCT = 0xC3
+    MODEL_DIM = 0xD1
+    MODEL_ON = 0xD3
+    MODEL_CCT = 0xD8
+    SHORT_LIGHTS_OFF = 0x88
+    SHORT_LIGHTS_ON = 0x89
+
+
+class GroupBindOp(IntEnum):
+    """0xBC 组绑定同步操作码。"""
+    QUERY = 0
+    SET = 1
+    UNBIND = 2
+
+
+class GroupSyncPolicy(IntEnum):
+    """灯具 ↔ 引闪器组别协同策略。"""
+    FOLLOW_CONTINUOUS = 0  # 常亮跟随
+    FLASH_SYNC = 1         # 仅快门闪光
+    HYBRID_BOTH = 2        # 常亮 + 快门闪光
+
+
+# 神牛 2.4G 组号常量
+X3PRO_GID_A = 0x0A
+X3PRO_GID_B = 0x0B
+X3PRO_GID_C = 0x0C
+X3PRO_GID_D = 0x0D
+X3PRO_GID_E = 0x0E
+X3PRO_GID_F = 0x0F
+X3PRO_GID_ALL = 0x50
+X3PRO_GID_NONE = 0xFF
+
+# 与 C99 k_godox_pwr_to_dim[131] 100% 逐项一致的 0.1 EV 功率码 -> 亮度(1..100%) 映射表
+_GODOX_PWR_TO_DIM = (
+    100,  97,  93,  90,  87,  84,  81,  78,  76,  73,  71,  68,  66,  64,  62,  59,
+     57,  55,  54,  52,  50,  48,  47,  45,  44,  42,  41,  39,  38,  37,  35,  34,
+     33,  32,  31,  30,  29,  28,  27,  26,  25,  24,  23,  23,  22,  21,  20,  20,
+     19,  18,  18,  17,  16,  16,  15,  15,  14,  14,  13,  13,  12,  12,  12,  11,
+     11,  11,  10,  10,   9,   9,   9,   9,   8,   8,   8,   7,   7,   7,   7,   6,
+      6,   6,   6,   6,   5,   5,   5,   5,   5,   5,   4,   4,   4,   4,   4,   4,
+      4,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   2,   2,   2,   2,   2,
+      2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   1,   1,   1,   1,   1,   1,
+      1,   1,   1,
+)
+
+
+def godox_power_to_dim(power_raw: int) -> int:
+    """神牛 0xBC 手动功率码 (0x00=1/1..0x82=1/8192, 0xFE=1.1/1, 0xFF=OFF) -> 常亮灯亮度 (0..100%)。"""
+    p = power_raw & 0xFF
+    if p == 0xFF:
+        return 0
+    if p == 0xFE:
+        return 100
+    if p <= 0x82:
+        return _GODOX_PWR_TO_DIM[p]
+    return 1
+
+
+def dim_to_godox_power(dim: int) -> int:
+    """常亮灯亮度 (0..100%) -> 最接近的神牛 0xBC 功率码。"""
+    if dim <= 0:
+        return 0xFF
+    if dim >= 100:
+        return 0x00
+    best_idx = 0
+    best_diff = 255
+    for idx, val in enumerate(_GODOX_PWR_TO_DIM):
+        diff = abs(val - dim)
+        if diff < best_diff:
+            best_diff = diff
+            best_idx = idx
+            if diff == 0:
+                break
+    return best_idx
+
+
+def format_godox_power(power_raw: int) -> str:
+    """格式化神牛 0xBC 功率码为人类可读档位（如 '1/1', '1/4', '1/2+0.3', '1/256', 'OFF'）。"""
+    p = power_raw & 0xFF
+    if p == 0xFF:
+        return "OFF"
+    if p == 0xFE:
+        return "1.1/1"
+    if p > 0x82:
+        return "1/8192"
+    q, rem = divmod(p, 10)
+    if rem == 0:
+        return f"1/{1 << q}"
+    return f"1/{1 << (q + 1)}+0.{10 - rem}"
 
 
 class EngineEnableFlags(IntFlag):
@@ -809,6 +913,86 @@ class BAEventTimelineDrive:
         return cls(*struct.unpack("<BBBBBBHBBBB", payload))
 
 
+@dataclass(frozen=True)
+class BBGroupPropMirror:
+    """
+    0xBB (U5->Host, LEN=4): [gid:1][prop_key:1][prop_val:1][flags:1]
+    - flags & 0x01 == 0: 镜像神牛原厂 0xA9 <gid> <prop_key> <prop_val>
+      (0xB1/0xB2=组模式使能, 0xBC=功率码, 0xD3=造型灯开关, 0xD1=造型灯亮度, 0xD8/0xC3=色温)
+    - flags & 0x01 == 1: 镜像神牛原厂 0xD5 <prop_key> 全局短命令 (0x89=总开, 0x88=总关)
+    """
+    gid: int
+    prop_key: int
+    prop_val: int = 0
+    flags: int = 0
+
+    def to_payload(self) -> bytes:
+        return struct.pack(
+            "<BBBB",
+            self.gid & 0xFF,
+            self.prop_key & 0xFF,
+            self.prop_val & 0xFF,
+            self.flags & 0xFF,
+        )
+
+    def encode(self) -> bytes:
+        return encode_frame(X3ProCmd.GROUP_PROP_MIRROR, self.to_payload())
+
+    @classmethod
+    def from_payload(cls, payload: bytes) -> "BBGroupPropMirror":
+        if len(payload) != 4:
+            raise ValueError(f"0xBB payload 必须为 4 字节，实际 {len(payload)}")
+        return cls(*struct.unpack("<BBBB", payload))
+
+
+@dataclass(frozen=True)
+class BCGroupBindSync:
+    """
+    0xBC (BiDir, LEN=4..8):
+      [op:1(0=查,1=设,2=解绑)][gid:1][slot_idx:1][sync_policy:1]
+      ([brand_mask:1][mesh_dst:u16le][flags:1])
+    """
+    op: int
+    gid: int
+    slot_idx: int = 0
+    sync_policy: int = int(GroupSyncPolicy.HYBRID_BOTH)
+    brand_mask: Optional[int] = None
+    mesh_dst: Optional[int] = None
+    flags: Optional[int] = None
+
+    def to_payload(self) -> bytes:
+        if self.op not in tuple(GroupBindOp):
+            raise ValueError(f"0xBC op 越界: {self.op}")
+        if self.sync_policy not in tuple(GroupSyncPolicy):
+            raise ValueError(f"0xBC sync_policy 越界: {self.sync_policy}")
+        base = struct.pack(
+            "<BBBB",
+            self.op & 0xFF,
+            self.gid & 0xFF,
+            self.slot_idx & 0xFF,
+            self.sync_policy & 0xFF,
+        )
+        if self.brand_mask is not None or self.mesh_dst is not None or self.flags is not None:
+            bmask = 0 if self.brand_mask is None else (self.brand_mask & 0xFF)
+            mdst = 0 if self.mesh_dst is None else (self.mesh_dst & 0xFFFF)
+            fl = 0 if self.flags is None else (self.flags & 0xFF)
+            return base + struct.pack("<BHB", bmask, mdst, fl)
+        return base
+
+    def encode(self) -> bytes:
+        return encode_frame(X3ProCmd.GROUP_BIND_SYNC, self.to_payload())
+
+    @classmethod
+    def from_payload(cls, payload: bytes) -> "BCGroupBindSync":
+        if not (4 <= len(payload) <= 8):
+            raise ValueError(f"0xBC payload 长度须为 4..8，实际 {len(payload)}")
+        op, gid, slot_idx, policy = struct.unpack_from("<BBBB", payload, 0)
+        brand_mask = payload[4] if len(payload) >= 5 else None
+        mesh_dst = struct.unpack_from("<H", payload, 5)[0] if len(payload) >= 7 else None
+        flags = payload[7] if len(payload) >= 8 else None
+        return cls(op, gid, slot_idx, policy, brand_mask, mesh_dst, flags)
+
+
 ParsedExtPayload = Union[
     B0GlobalConfig,
     B1RealtimeLightCtrl,
@@ -820,6 +1004,8 @@ ParsedExtPayload = Union[
     B8EventFlashPulse,
     B9TelemetryStatus,
     BAEventTimelineDrive,
+    BBGroupPropMirror,
+    BCGroupBindSync,
 ]
 
 _EXT_DECODERS = {
@@ -833,6 +1019,8 @@ _EXT_DECODERS = {
     X3ProCmd.EVENT_FLASH_PULSE: B8EventFlashPulse.from_payload,
     X3ProCmd.TELEMETRY_STATUS: B9TelemetryStatus.from_payload,
     X3ProCmd.EVENT_TIMELINE_DRIVE: BAEventTimelineDrive.from_payload,
+    X3ProCmd.GROUP_PROP_MIRROR: BBGroupPropMirror.from_payload,
+    X3ProCmd.GROUP_BIND_SYNC: BCGroupBindSync.from_payload,
 }
 
 
@@ -1004,6 +1192,23 @@ __all__ = [
     "B8EventFlashPulse",
     "B9TelemetryStatus",
     "BAEventTimelineDrive",
+    "BBGroupPropMirror",
+    "BCGroupBindSync",
+    "GroupPropFlags",
+    "GodoxPropKey",
+    "GroupBindOp",
+    "GroupSyncPolicy",
+    "X3PRO_GID_A",
+    "X3PRO_GID_B",
+    "X3PRO_GID_C",
+    "X3PRO_GID_D",
+    "X3PRO_GID_E",
+    "X3PRO_GID_F",
+    "X3PRO_GID_ALL",
+    "X3PRO_GID_NONE",
+    "godox_power_to_dim",
+    "dim_to_godox_power",
+    "format_godox_power",
     "decode_ext_payload",
     "HOST_ACK_CMDS",
     "X3ProUartParser",

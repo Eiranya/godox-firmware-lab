@@ -1,69 +1,40 @@
-# 神牛 X3 / X3 Pro 悬浮引闪器 & 幻梦 AI 修图（Android · v2.1.0）
+# 神牛 X3 / X3 Pro 悬浮引闪 & Aurora 三品牌常亮灯协同（Android · v3.0.0）
 
-配合手机**原厂相机专业模式（Pro Mode）**使用的原生 Kotlin 悬浮窗引闪 + 端侧 AI 修图 App，无任何 WebView / H5 依赖，直接安装即可使用：
+纯原生 Kotlin Android 应用（无 WebView / H5 依赖），直接融合 **引闪器控制 + 三品牌 BLE 常亮灯协同 + 16 步灯光编程 + 相机悬浮窗 + 幻梦 AI 修图**：
 
-- **Godox X3 全系（C/S/N/F/O/L）**：通过 **Type-C USB OTG** 有线直连（需刷入本仓库 `keypatch/x3_usb_trigger.py` 生成的固件补丁，亚毫秒级触发，100% 保留 G3 升级且可与私有密钥补丁 0 冲突叠加）。
-- **Godox X3 Pro 全系（C/S/N/F/O）**：通过 **BLE 蓝牙**无线直连（原厂固件直接支持，利用 `0xFFF1` 触发 `PA1` 硬件中断极速引闪，`0xFEC7` 下发 `0xF0 A0/A1` 分组功率与造型灯参数）。
-- **幻梦 AI 修图（100% 原生 Kotlin UI）**：内置原生修图工作流，支持 **GRS 云端（国内直连 / 海外站）** 与 **New API** 双渠道、4 槽参考图输入、预设模板、历史记录与本地画廊；API Key 仅保存在本机 `SharedPreferences`，不上传任何第三方服务器。
+- **Godox X3 全系（C/S/N/F/O/L）**：Type-C USB OTG 双向 HID 直连（配合 `keypatch/x3_usb_trigger.py` v2.0 或 `studio` 生成的 X3 全系固件）：
+  - **手机 → X3**：亚毫秒级触发引闪、调 A–F 组功率/色温、开关造型灯、切 CH/ID；
+  - **X3 → 手机（反向协同）**：X3 物理机身屏幕/拨轮调参及相机热靴快门经 EP1 IN 毫秒级反推手机，实时联动对应组别的蓝牙常亮灯同步调参或爆闪；默认静默 100% 保留官方 G3 升级。
+- **Godox X3 Pro 全系（C/S/N/F/O）**：原生 BLE 双向直连（`0xFFF1` 触发硬件 `PA1` 极速引闪、`0xFEC7` 下发 `0xF0 A0/A1` 参数、`0xFEC8` 订阅 `0xF0 0xBB / 0xB8 / 0xA1` 机身状态回传）。
+- **三品牌原生 BLE 常亮灯中控（Aurora Studio 极简无 Emoji SVG 界面）**：
+  - **神牛 Godox BLE Mesh**：完整 SIG Mesh AES-CCM 加密 Proxy `0x1828`（支持 V3 `0xF7` 硬件单次触发闪光）；
+  - **智云 Zhiyun ZYBL**：`0xFEE9` 免配对明文直连（PL103 G60 / X100 / M20C 自动识别 Profile）；
+  - **斯丹德 Sidande**：SIS `0xA002`（5B/LCP 13B，已修复 `hue=256` 边界 Bug）与旧协议 Nor_Photo `6E400001`；
+  - 支持将多盏灯**固定绑定至引闪器 Group A–F**，独立切换 **常亮 / 闪光 / 协同** 策略，内置 **16 步灯光编程时间轴**（含 4 套影棚预设与快门步进触发）。
 
 > [!TIP]
-> **直接下载安装包**：仓库已附带最新调试版 APK：[`out/GodoxX3FloatingTrigger-debug.apk`](out/GodoxX3FloatingTrigger-debug.apk)（Android 8.0+ / API 26+，可直接传到手机安装）。
+> **从神牛密钥工坊（`studio`）一站式下载**：启动 `启动神牛密钥工坊.bat` 后，点击页面右上角 **「手机协同 App · X3 固件」** 即可一键下载最新版 APK（[`out/GodoxX3FloatingTrigger-debug.apk`](out/GodoxX3FloatingTrigger-debug.apk)）以及 X3 全系双向固件。
 
 ---
 
-## 1. 为 X3 生成并刷入 Type-C USB 引闪补丁（X3 Pro 可跳过此步）
+## 1. 为 X3 生成并刷入双向 USB HID 协同固件
 
-在仓库根目录执行：
+方式一（推荐）：在 **神牛密钥工坊（`studio`）** 勾选你的 X3 型号（`usb_trigger` 默认启用），直接生成「私有密钥 + 抗重放 + 16 组 + Type-C 双向 USB 协同」合体固件，用神牛官方 **G3** 刷入。
+
+方式二（纯原厂加双向 USB 协同）：在 `studio` 顶栏弹窗直接下载对应型号 `*_usb_trigger.bin`，或命令行执行：
 
 ```powershell
-# 生成全 6 型号（C/S/N/F/O/L）独立 USB 引闪固件
 tools\python\python.exe keypatch\x3_usb_trigger.py --model all
-
-# 若需与已有 keypatch 私有密钥固件叠加（0 字节冲突）：
-tools\python\python.exe keypatch\x3_usb_trigger.py --model x3c --input <已打keypatch的固件.bin>
-
-# 离线 Unicorn 2.1.4 全系机器码验证（55/55 PASS）
 tools\python\python.exe keypatch\verify_x3_usb_trigger.py
 ```
 
-产物位于 `keypatch/out/usb_trigger/`，使用神牛官方 **G3** 刷入即可。
-
 ---
 
-## 2. 从源码自行编译 APK
+## 2. 离线编译 APK 与跑通单元测试
 
-需要 **JDK 17 / 21** 与 **Android SDK 34**（`compileSdk = 34`）：
+需要 **JDK 21** 与 **Android SDK 34**（`compileSdk = 34`）：
 
-1. 用 **Android Studio** 打开 `android_trigger/` 目录并点击 **Run**；
-2. 或在命令行执行：
-   ```powershell
-   ./gradlew assembleDebug
-   ```
-   > Windows 若仓库位于含中文路径下，建议将 `android_trigger/` 复制到纯英文临时目录再运行 Gradle，可避免 AAPT2 路径编码报错。
-3. 产物位于 `app/build/outputs/apk/debug/app-debug.apk`。
-
----
-
-## 3. 原厂相机专业模式使用与同步校准
-
-1. **连接设备**：
-   - **X3**：用双头 Type-C（支持 OTG 数据）线连接手机与开机状态的 X3，App 自动弹窗请求 USB 权限，点允许即可。
-   - **X3 Pro**：打开 X3 Pro 蓝牙，在 App 中选择 **X3 Pro BLE**，填写 6 位蓝牙密码（出厂默认 `000000`），点「连接引闪器」。
-2. **授予权限**：在 App 中依次开启「悬浮窗权限」和「无障碍快门联动服务」，然后点「启动悬浮窗并打开原厂相机」。
-3. **原厂相机专业模式关键参数（避开电子卷帘快门黑边）**：
-   - **快门速度（S）**：设为 **`1/15s ~ 1/30s`**（确保 CMOS 存在全画幅同时曝光窗口）。
-   - **对焦（AF/MF）**：切换为 **MF（手动对焦）** 或锁定对焦（AF-L），避免每次拍照重新对焦引起延迟波动。
-   - **ISO / 白平衡**：锁定低 ISO（50~100）和固定色温（5500K），由闪光灯凝固主体。
-4. **标定快门与微调延迟 `Δt`**：
-   - 点悬浮窗右上角 `⚙` → `🎯 标定原厂相机快门位置`，把红圈拖到原厂相机快门按钮上点「锁定快门」。
-   - 按悬浮窗 **`⚡ 闪光快门`** 试拍：若画面偏暗或出现黑带，按 `-5 / +5 / -1 / +1` 微调 `Δt`（一般手机在 `40ms ~ 120ms` 之间），直到全画幅均匀吃满闪光（参数自动永久保存）。
-
----
-
-## 4. 幻梦 AI 修图配置说明
-
-1. 进入 App 底部 **「AI 修图」→「设置」**。
-2. 按你手头的 API Key 来源填写对应渠道：
-   - **GRS 云端**：填写 GRSAI 官网（`grsai.dakka.com.cn` 国内站 / `grsaiapi.com` 海外站）签发的 API Key，可点「查积分」即时校验 Key 有效性与剩余积分；
-   - **New API**：填写任意 OpenAI 兼容中转站 / 自建 New API 的 Base URL 与 API Key，可一键拉取可用模型列表。
-3. 切回「生成」页选择对应平台与模型，导入照片即可一键修图。
+```powershell
+# Windows 仓库位于中文路径下时，复制到纯英文临时目录再跑 Gradle：
+./gradlew testDebugUnitTest assembleDebug
+```

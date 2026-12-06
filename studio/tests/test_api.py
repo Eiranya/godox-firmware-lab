@@ -328,6 +328,30 @@ class StudioApiTest(unittest.TestCase):
         status, _, _ = request(self.port, "/api/builds/..%2f..%2fetc/all.zip")
         self.assertEqual(status, 404)
 
+    def test_android_trigger_and_x3_usb_endpoints(self):
+        status, info, _, _ = jrequest(self.port, "/api/android-trigger/info")
+        self.assertEqual(status, 200)
+        self.assertTrue(info["ok"])
+        self.assertEqual(info["version"], "3.0.0")
+        self.assertTrue(info["available"])
+        self.assertGreater(info["size"], 100_000)
+
+        status, apk_raw, hdrs = request(self.port, "/api/android-trigger/apk")
+        self.assertEqual(status, 200)
+        self.assertEqual(len(apk_raw), info["size"])
+        self.assertEqual(studio_server._sha256(apk_raw), info["sha256"])
+        self.assertIn("attachment", hdrs.get("Content-Disposition", ""))
+
+        status, x3u, _, _ = jrequest(self.port, "/api/x3-usb/list")
+        self.assertEqual(status, 200)
+        self.assertTrue(x3u["ok"])
+        self.assertEqual(x3u["proto_version"], 1)
+        self.assertEqual(len(x3u["items"]), 6)
+
+        status, bin_raw, _ = request(self.port, "/api/x3-usb/download/x3c")
+        self.assertEqual(status, 200)
+        self.assertEqual(len(bin_raw), 1021468)
+
     def test_unknown_api(self):
         status, parsed, _, _ = jrequest(self.port, "/api/nope")
         self.assertEqual(status, 404)

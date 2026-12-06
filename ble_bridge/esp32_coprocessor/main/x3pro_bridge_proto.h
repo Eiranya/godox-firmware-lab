@@ -2,8 +2,9 @@
  * @file x3pro_bridge_proto.h
  * @brief 神牛 X3 Pro USART2 (0xF0) 权威扩展协议与全品牌校验算法 (纯 C99 零平台依赖)
  *
- * 100% 逐字节对齐 STM32U5 原厂固件 + 全 5 版原位补丁固件 (`keypatch/x3pro_led_prog.py`)：
- * - 物理层：USART2 115200 8N1 (PA2 TX / PA3 RX) + PC3 (EN) + PA1 (EXTI1 TRIG)
+ * 100% 逐字节对齐 STM32U5 原厂固件 + 全 5 版原位补丁固件 (`keypatch/x3pro_led_prog.py`)
+ * 与神牛 X3 全 6 版 Type-C 外挂蓝牙固件 (`keypatch/x3_typec_ble_led.py`)：
+ * - 物理层：USART2/USART6 115200 8N1
  * - 常规帧：[0xF0] [CMD] [LEN] [PAYLOAD: LEN B] [CRC8_MAXIM_DOW]
  * - 2B ACK：[0xF0] [CMD]（无 LEN 与 CRC）
  * - 红雷 #4 硬限：扩展指令 0xB0..0xBF 严格保证 LEN <= 16 (总帧长 <= 20B < 22B rx_buf)
@@ -24,6 +25,8 @@
  *                                [cur_step][total_steps][fl_mode][focus_grp][fire_count][tx_seq]
  * - 0xBA (U5->Host, LEN=12):     [step_idx][brand_mask][gid][mode][dim][cct]
  *                                [hue:u16le][sat][fx_grp][fx_sub][flags]
+ * - 0xBB (U5->Host, LEN=4):      [gid][prop_key][prop_val][flags]  组属性/2.4G短命令实时镜像
+ * - 0xBC (BiDir,   LEN=4..8):    [op][gid][slot_idx][sync_policy]([brand_mask][mesh_dst:u16le][flags])
  */
 
 #ifndef X3PRO_BRIDGE_PROTO_H
@@ -60,7 +63,7 @@ extern "C" {
 #define X3P_CMD_LEGACY_STATE     0xE0U
 #define X3P_CMD_MODULE_CTRL      0xE1U
 
-/* STM32U5 实装扩展命令字 0xB0..0xBA (keypatch/x3pro_led_prog.py 权威标准) */
+/* 权威扩展命令字 0xB0..0xBC */
 #define X3P_CMD_GLOBAL_ENABLE_MODE    0xB0U /* Host->U5, LEN=2..4   */
 #define X3P_CMD_REALTIME_LIGHT_CTRL   0xB1U /* Host->U5, LEN=6      */
 #define X3P_CMD_REALTIME_HSI_FX_FLASH 0xB2U /* Host->U5, LEN=6      */
@@ -71,6 +74,8 @@ extern "C" {
 #define X3P_CMD_EVENT_FLASH_PULSE     0xB8U /* U5->Host, LEN=9      */
 #define X3P_CMD_TELEMETRY_STATUS      0xB9U /* U5->Host, LEN=12     */
 #define X3P_CMD_EVENT_TIMELINE_DRIVE  0xBAU /* U5->Host, LEN=12     */
+#define X3P_CMD_GROUP_PROP_MIRROR     0xBBU /* U5->Host, LEN=4      */
+#define X3P_CMD_GROUP_BIND_SYNC       0xBCU /* BiDir,    LEN=4..8   */
 
 /* 0xB0 enable 位域 */
 #define X3P_EN_LED_TIMELINE           0x01U
@@ -103,9 +108,42 @@ extern "C" {
 #define X3P_TL_OP_LOAD_PRESET_STOP    3U
 #define X3P_TL_OP_LOAD_PRESET_PLAY    4U
 
+/* 神牛 2.4G 组号编码（与 X3 原厂 0xA9 协议 100% 对齐） */
+#define X3P_GID_A                     0x0AU
+#define X3P_GID_B                     0x0BU
+#define X3P_GID_C                     0x0CU
+#define X3P_GID_D                     0x0DU
+#define X3P_GID_E                     0x0EU
+#define X3P_GID_F                     0x0FU
+#define X3P_GID_ALL                   0x50U
+#define X3P_GID_NONE                  0xFFU
+
+/* 0xBB 组属性镜像标志与神牛 0xA9 / 0xD5 原厂属性键 */
+#define X3P_GPM_FLAG_PROP_A9          0x00U /* bit0=0: 镜像 0xA9 <gid> <key> <val> */
+#define X3P_GPM_FLAG_SHORT_D5         0x01U /* bit0=1: 镜像 0xD5 <short_cmd>       */
+
+#define X3P_PROP_GRP_MODE_B1          0xB1U /* 组模式/使能 (0=OFF, 非0=启用) */
+#define X3P_PROP_GRP_MODE_B2          0xB2U /* 组模式/使能 (0=OFF, 非0=启用) */
+#define X3P_PROP_GRP_POWER            0xBCU /* 组手动功率码 (0.1 EV 步进: 0x00=1/1..0x82=1/8192, 0xFE=1.1/1, 0xFF=OFF) */
+#define X3P_PROP_LED_CCT              0xC3U /* 组 LED 闪光色温 (0x12..0x64 -> 1800K..10000K) */
+#define X3P_PROP_MODEL_DIM            0xD1U /* 组造型灯/常亮亮度 (0..100) */
+#define X3P_PROP_MODEL_ON             0xD3U /* 组造型灯/常亮开关 (0=关, 1=开) */
+#define X3P_PROP_MODEL_CCT            0xD8U /* 组造型灯色温 (0x12..0x64 -> 1800K..10000K) */
+#define X3P_SHORT_LIGHTS_OFF          0x88U /* 0xD5 0x88: 全局常亮/造型灯总关 */
+#define X3P_SHORT_LIGHTS_ON           0x89U /* 0xD5 0x89: 全局常亮/造型灯总开 */
+
+/* 0xBC 组绑定同步操作码与协同策略 */
+#define X3P_BIND_OP_QUERY             0U
+#define X3P_BIND_OP_SET               1U
+#define X3P_BIND_OP_UNBIND            2U
+
+#define X3P_BIND_POLICY_FOLLOW        0U /* 常亮跟随 */
+#define X3P_BIND_POLICY_FLASH         1U /* 仅快门闪光 */
+#define X3P_BIND_POLICY_HYBRID        2U /* 常亮+快门闪光 */
+
 /* 解析器角色 */
 typedef enum {
-    X3P_ROLE_COPROCESSOR = 0, /* 解析 U5 -> BLE 字节流 (2B ACK + 0xE1/B8/B9/BA) */
+    X3P_ROLE_COPROCESSOR = 0, /* 解析 U5 -> BLE 字节流 (2B ACK + 0xE1/B8/B9/BA/BB/BC) */
     X3P_ROLE_MCU         = 1  /* 解析 BLE/Host -> U5 字节流 (0xF0 0xE1 2B 复位确认 + 完整帧) */
 } x3p_parser_role_t;
 
@@ -160,6 +198,26 @@ typedef struct {
     uint8_t  fx_sub;
     uint8_t  flags;       /* bit0=fade, bit1=wait_trig */
 } x3p_evt_timeline_drive_t;
+
+/* 0xBB 组属性 / 2.4G 短命令实时镜像 (U5 -> Host, LEN=4) */
+typedef struct {
+    uint8_t gid;          /* 0x0A..0x0F (A..F), 0x00..0x09 (0..9), 0x50 (ALL) */
+    uint8_t prop_key;     /* 0xA9 属性键 (0xB1/B2/BC/C3/D1/D3/D8) 或 0xD5 短命令 (0x88/0x89) */
+    uint8_t prop_val;     /* 属性值 */
+    uint8_t flags;        /* bit0=0: 0xA9 属性帧, bit0=1: 0xD5 全局短命令 */
+} x3p_evt_group_prop_mirror_t;
+
+/* 0xBC 组绑定双向同步帧 (Host <-> U5, LEN=4..8) */
+typedef struct {
+    uint8_t  op;          /* 0=QUERY, 1=SET, 2=UNBIND */
+    uint8_t  gid;         /* 0x0A..0x0F, 0x00..0x09, 0x50, 0xFF=未绑定 */
+    uint8_t  slot_idx;    /* 绑定槽位 0..7 (或 0xFF 表示全部) */
+    uint8_t  sync_policy; /* 0=常亮跟随, 1=快门闪光, 2=常亮+闪光 */
+    uint8_t  brand_mask;  /* 可选扩展字节 4 */
+    uint16_t mesh_dst;    /* 可选扩展字节 5..6 (u16le) */
+    uint8_t  flags;       /* 可选扩展字节 7: bit0=valid, bit1=connected */
+    uint8_t  has_ext;     /* 非 0 时编码为 8 字节，否则 4 字节 */
+} x3p_cmd_group_bind_sync_t;
 
 /* 0xB0 全局使能与模式 (Host -> U5, LEN=4) */
 typedef struct {
@@ -253,12 +311,14 @@ X3P_API size_t x3p_uart_encode_c1_name(const char *name9, uint8_t *out_buf, size
 X3P_API void x3p_uart_parser_init(x3p_uart_parser_t *parser, x3p_parser_role_t role);
 X3P_API bool x3p_uart_parser_feed_byte(x3p_uart_parser_t *parser, uint8_t byte, x3p_frame_t *out_frame);
 
-/* 上行事件解码 (0xB8 / 0xB9 / 0xBA) */
+/* 上行事件解码 (0xB8 / 0xB9 / 0xBA / 0xBB / 0xBC) */
 X3P_API bool x3p_decode_b8_flash_pulse(const uint8_t *payload, uint8_t len, x3p_evt_flash_pulse_t *out_evt);
 X3P_API bool x3p_decode_b9_telemetry(const uint8_t *payload, uint8_t len, x3p_telemetry_status_t *out_st);
 X3P_API bool x3p_decode_ba_timeline_drive(const uint8_t *payload, uint8_t len, x3p_evt_timeline_drive_t *out_evt);
+X3P_API bool x3p_decode_bb_group_prop(const uint8_t *payload, uint8_t len, x3p_evt_group_prop_mirror_t *out_evt);
+X3P_API bool x3p_decode_bc_group_bind(const uint8_t *payload, uint8_t len, x3p_cmd_group_bind_sync_t *out_cmd);
 
-/* 下行命令编码 (0xB0..0xB6) */
+/* 下行/双向命令编码 (0xB0..0xB6, 0xBB, 0xBC) */
 X3P_API size_t x3p_encode_b0_global(const x3p_cmd_b0_global_t *cmd, uint8_t *out_buf, size_t out_cap);
 X3P_API size_t x3p_encode_b1_realtime(const x3p_cmd_b1_realtime_t *cmd, uint8_t *out_buf, size_t out_cap);
 X3P_API size_t x3p_encode_b2_hsi_fx(const x3p_cmd_b2_hsi_fx_t *cmd, uint8_t *out_buf, size_t out_cap);
@@ -266,6 +326,16 @@ X3P_API size_t x3p_encode_b3_step(const x3p_cmd_b3_step_t *cmd, uint8_t *out_buf
 X3P_API size_t x3p_encode_b4_ctrl(uint8_t op, uint8_t preset_id, uint8_t loop_cnt, uint8_t total_steps, uint8_t *out_buf, size_t out_cap);
 X3P_API size_t x3p_encode_b5_sync_cfg(const x3p_cmd_b5_sync_cfg_t *cmd, uint8_t *out_buf, size_t out_cap);
 X3P_API size_t x3p_encode_b6_query(uint8_t query_type, uint8_t *out_buf, size_t out_cap);
+X3P_API size_t x3p_encode_bb_group_prop(const x3p_evt_group_prop_mirror_t *evt, uint8_t *out_buf, size_t out_cap);
+X3P_API size_t x3p_encode_bc_group_bind(const x3p_cmd_group_bind_sync_t *cmd, uint8_t *out_buf, size_t out_cap);
+
+/* 神牛 2.4G 组号 & 0xBC 功率码编解码工具 (对齐 X3 原厂 0.1 EV 规范) */
+X3P_API int         x3p_gid_to_idx(uint8_t gid);
+X3P_API uint8_t     x3p_idx_to_gid(int idx);
+X3P_API const char *x3p_gid_label(uint8_t gid);
+X3P_API uint8_t     x3p_godox_power_to_dim(uint8_t power_raw);
+X3P_API uint8_t     x3p_dim_to_godox_power(uint8_t dim);
+X3P_API size_t      x3p_format_godox_power(uint8_t power_raw, char *out, size_t cap);
 
 #ifdef __cplusplus
 }

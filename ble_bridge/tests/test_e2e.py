@@ -515,6 +515,85 @@ class Test02X3ProUartProtocol(unittest.TestCase):
         assert flushed is not None
         self.assertTrue(flushed.is_ack and flushed.cmd == x3pro_uart.X3ProCmd.TIMELINE_WRITE_STEP)
 
+    def test_group_prop_mirror_bb_and_bind_sync_bc_and_power_codec(self) -> None:
+        # 1) 0xBB (GROUP_PROP_MIRROR) 与 0xBC (GROUP_BIND_SYNC) 编解码 + 流式解析
+        bb_cases = [
+            x3pro_uart.BBGroupPropMirror(gid=0x0A, prop_key=0xB1, prop_val=1, flags=0),
+            x3pro_uart.BBGroupPropMirror(gid=0x0B, prop_key=0xBC, prop_val=0x14, flags=0),
+            x3pro_uart.BBGroupPropMirror(gid=0x0C, prop_key=0xD8, prop_val=0x38, flags=0),
+            x3pro_uart.BBGroupPropMirror(gid=0x50, prop_key=0x89, prop_val=0, flags=1),
+            x3pro_uart.BBGroupPropMirror(gid=0x50, prop_key=0x88, prop_val=0, flags=1),
+        ]
+        bc_cases = [
+            x3pro_uart.BCGroupBindSync(op=x3pro_uart.GroupBindOp.QUERY, gid=0x0A, slot_idx=0, sync_policy=2),
+            x3pro_uart.BCGroupBindSync(op=x3pro_uart.GroupBindOp.SET, gid=0x0B, slot_idx=1, sync_policy=1, brand_mask=0x08, mesh_dst=0xC001, flags=0x03),
+            x3pro_uart.BCGroupBindSync(op=x3pro_uart.GroupBindOp.UNBIND, gid=0xFF, slot_idx=2, sync_policy=0),
+        ]
+        stream = b""
+        for obj in bb_cases + bc_cases:
+            raw = obj.encode()
+            self.assertLessEqual(len(raw), x3pro_uart.X3PRO_EXT_MAX_FRAME_LEN)
+            fr = x3pro_uart.decode_frame(raw)
+            self.assertEqual(x3pro_uart.decode_ext_payload(fr), obj)
+            stream += raw
+
+        for role in ("host", "mcu", "auto"):
+            parser = x3pro_uart.X3ProUartParser(role=role)
+            got = parser.feed(stream)
+            self.assertEqual(len(got), len(bb_cases) + len(bc_cases))
+            self.assertEqual(parser.crc_error_count, 0)
+
+        # 2) 神牛 0xBC 功率码精准解码验证（对齐 keypatch/ext_8192.py & x3_family.py）
+        expected_labels = {
+            0x00: ("1/1", 100),
+            0x03: ("1/2+0.7", 90),
+            0x07: ("1/2+0.3", 78),
+            0x0A: ("1/2", 71),
+            0x14: ("1/4", 50),
+            0x1E: ("1/8", 35),
+            0x28: ("1/16", 25),
+            0x32: ("1/32", 18),
+            0x3C: ("1/64", 12),
+            0x46: ("1/128", 9),
+            0x50: ("1/256", 6),
+            0x64: ("1/1024", 3),
+            0x82: ("1/8192", 1),
+            0xFE: ("1.1/1", 100),
+            0xFF: ("OFF", 0),
+        }
+        for raw_p, (lbl, dim) in expected_labels.items():
+            self.assertEqual(x3pro_uart.format_godox_power(raw_p), lbl)
+            self.assertEqual(x3pro_uart.godox_power_to_dim(raw_p), dim)
+        self.assertEqual(x3pro_uart.dim_to_godox_power(100), 0x00)
+        self.assertEqual(x3pro_uart.dim_to_godox_power(50), 0x14)
+        self.assertEqual(x3pro_uart.dim_to_godox_power(0), 0xFF)
+
+        # 3) Python 与 C99 DLL 逐字节对拍 0xBC 功率码与 0xBB/0xBC 帧编码
+        with tempfile.TemporaryDirectory() as td:
+            try:
+                lib, cleanup = _compile_and_load_c99_dll(Path(td))
+            except RuntimeError as exc:
+                if "NO_HOST_C_COMPILER" in str(exc):
+                    return
+                raise
+            try:
+                lib.x3p_godox_power_to_dim.argtypes = [ctypes.c_uint8]
+                lib.x3p_godox_power_to_dim.restype = ctypes.c_uint8
+                lib.x3p_dim_to_godox_power.argtypes = [ctypes.c_uint8]
+                lib.x3p_dim_to_godox_power.restype = ctypes.c_uint8
+                lib.x3p_format_godox_power.argtypes = [ctypes.c_uint8, ctypes.c_char_p, ctypes.c_size_t]
+                lib.x3p_format_godox_power.restype = ctypes.c_size_t
+
+                buf = ctypes.create_string_buffer(24)
+                for p in list(range(0, 0x83)) + [0xFE, 0xFF]:
+                    self.assertEqual(lib.x3p_godox_power_to_dim(p), x3pro_uart.godox_power_to_dim(p))
+                    n = lib.x3p_format_godox_power(p, buf, 24)
+                    self.assertEqual(buf.value[:n].decode("ascii"), x3pro_uart.format_godox_power(p))
+                for d in range(0, 101):
+                    self.assertEqual(lib.x3p_dim_to_godox_power(d), x3pro_uart.dim_to_godox_power(d))
+            finally:
+                cleanup()
+
 
 # =============================================================================
 # 3. 神牛 BLE Mesh 黄金向量全量复核（含 7/7 真实抓包加密 PDU + 0x0E/0F/10）

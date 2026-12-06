@@ -47,9 +47,14 @@ class TriggerManageActivity : AppCompatActivity() {
 
     private val statusListener: (String, Boolean) -> Unit = { msg, ok ->
         runOnUiThread {
-            tvStatusTag.text = if (ok) "ONLINE" else "OFFLINE"
+            tvStatusTag.text = when {
+                ok && TriggerHub.mirrorActive -> "2WAY ON"
+                ok -> "ONLINE"
+                else -> "OFFLINE"
+            }
             tvStatusTag.setTextColor(Color.parseColor(if (ok) CyberUi.GREEN else CyberUi.SUBTEXT))
-            tvDiagLine.text = msg
+            val mirrorTail = if (TriggerHub.mirrorActive) " · ${LightSynergyEngine.lastMirrorLog}" else ""
+            tvDiagLine.text = msg + mirrorTail
         }
     }
 
@@ -262,15 +267,22 @@ class TriggerManageActivity : AppCompatActivity() {
         syncBox.addView(stepRow)
         root.addView(syncBox)
 
-        // 启动悬浮窗直达
-        root.addView(CyberUi.neonButton(this, "启动悬浮窗", R.drawable.ic_cyber_camera, CyberUi.CYAN, CyberUi.VIOLET, CyberUi.BG) {
+        // 底部直达行：启动悬浮窗 + 灯光协同中控台
+        val footRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val btnFloat = CyberUi.neonButton(this, "启动悬浮窗", R.drawable.ic_cyber_camera, CyberUi.ACCENT, CyberUi.BLUE, CyberUi.BG) {
             if (!Settings.canDrawOverlays(this)) {
                 Toast.makeText(this, "请先开启悬浮窗", Toast.LENGTH_SHORT).show()
                 return@neonButton
             }
             ContextCompat.startForegroundService(this, Intent(this, FloatingTriggerService::class.java))
             runCatching { startActivity(Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)) }
-        })
+        }
+        val btnLight = CyberUi.chip(this, "灯光协同", R.drawable.ic_aurora_layers, CyberUi.SURFACE, CyberUi.ACCENT, CyberUi.CYAN, false) {
+            startActivity(Intent(this, LightStudioActivity::class.java))
+        }.apply { gravity = Gravity.CENTER }
+        footRow.addView(btnFloat, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f).apply { marginEnd = CyberUi.dp(8) })
+        footRow.addView(btnLight, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.9f))
+        root.addView(footRow)
 
         scroll.addView(root)
         setContentView(scroll)

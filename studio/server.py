@@ -224,6 +224,12 @@ def _build_feature_summary(device_id: str, kind: str, info: dict) -> dict:
             "effect": "支持造型灯/常亮灯闪光同步（空闲自动压至 0%，曝光瞬间恢复目标亮度）或四合一常亮灯编程管理。",
         })
 
+    if "usb_trigger" in opt_ids:
+        features.append({
+            "name": "Type-C 手机悬浮引闪支持 (USB HID 亚毫秒触发)",
+            "effect": "支持 Android 悬浮窗 App 通过 Type-C OTG 线亚毫秒级引闪、调功率与开关造型灯；非自定义魔术头包 100% 透传，完全保留官方 G3 固件升级。",
+        })
+
     if "ui_redesign" in opt_ids or "touch_ui" in opt_ids:
         features.append({
             "name": "界面与字库优化 (V9.1.2)",
@@ -927,9 +933,21 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/android-trigger/info":
             import hashlib as _hashlib
+            import re as _re
             apk_path = os.path.join(
                 REPO, "android_trigger", "out", "GodoxX3FloatingTrigger-debug.apk"
             )
+            gradle_path = os.path.join(REPO, "android_trigger", "app", "build.gradle.kts")
+            app_version = "3.0.0"
+            if os.path.isfile(gradle_path):
+                try:
+                    with open(gradle_path, "r", encoding="utf-8") as _gfh:
+                        gtxt = _gfh.read()
+                    m = _re.search(r'versionName\s*=\s*"([^"]+)"', gtxt)
+                    if m:
+                        app_version = m.group(1)
+                except OSError:
+                    pass
             exists = os.path.isfile(apk_path)
             size = os.path.getsize(apk_path) if exists else 0
             sha = ""
@@ -941,11 +959,17 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json({
                 "ok": True,
                 "available": exists,
+                "version": app_version,
                 "filename": "GodoxX3FloatingTrigger-debug.apk",
                 "size": size,
                 "sha256": sha,
                 "download": "/api/android-trigger/apk",
-                "supports": ["X3 (Type-C USB HID)", "X3 Pro (BLE 蓝牙)"],
+                "supports": [
+                    "X3 全系 (Type-C USB HID 亚毫秒悬浮引闪)",
+                    "X3 Pro 全系 (BLE 蓝牙直连引闪)",
+                    "神牛 BLE Mesh / 智云 ZYBL / 斯丹德 SIS & Nor_Photo",
+                    "Group A-F 绑定 + 闪光同步 + 16 步编程",
+                ],
             })
             return
         if path == "/api/android-trigger/apk":
@@ -962,6 +986,51 @@ class Handler(BaseHTTPRequestHandler):
                 200,
                 "GodoxX3FloatingTrigger-debug.apk",
             )
+            return
+        if path == "/api/x3-usb/list":
+            import x3_usb_trigger as _x3usb  # noqa: E402
+            out_dir = os.path.join(KEYPATCH_DIR, "out", "usb_trigger")
+            items = []
+            for m, spec in _x3usb.SPECS.items():
+                stem = os.path.splitext(os.path.basename(spec.fw_relpath))[0]
+                fname = f"{stem}_usb_trigger.bin"
+                fpath = os.path.join(out_dir, fname)
+                present, size, digest = _cached_file_sha256(fpath)
+                items.append({
+                    "model": m,
+                    "label": m.upper().replace("X3", "X3-"),
+                    "filename": fname,
+                    "available": present,
+                    "size": size or 0,
+                    "sha256": digest or "",
+                    "download": f"/api/x3-usb/download/{quote(m)}",
+                })
+            self._send_json({
+                "ok": True,
+                "proto_version": getattr(_x3usb, "USB_PROTO_VER", 1),
+                "items": items,
+            })
+            return
+        if path.startswith("/api/x3-usb/download/"):
+            import x3_usb_trigger as _x3usb  # noqa: E402
+            model = path[len("/api/x3-usb/download/"):].strip().lower()
+            spec = _x3usb.SPECS.get(model)
+            if spec is None:
+                raise ApiError(f"不支持的 X3 型号: {model}", status=404)
+            out_dir = os.path.join(KEYPATCH_DIR, "out", "usb_trigger")
+            stem = os.path.splitext(os.path.basename(spec.fw_relpath))[0]
+            fname = f"{stem}_usb_trigger.bin"
+            fpath = os.path.join(out_dir, fname)
+            if not os.path.isfile(fpath):
+                src_path = _resolve(spec.fw_relpath)
+                if not os.path.isfile(src_path):
+                    raise ApiError(f"缺少 {model} 原厂固件，请先在首页拉取", status=404)
+                os.makedirs(out_dir, exist_ok=True)
+                patched_bytes, _ = _x3usb.apply_patch(common.read_file(src_path), model)
+                common.write_file(fpath, patched_bytes)
+            with open(fpath, "rb") as fh:
+                data = fh.read()
+            self._send_bytes(data, "application/octet-stream", 200, fname)
             return
         if path == "/api/builds":
             self._send_json({"ok": True, "builds": api_builds(builds_dir)})

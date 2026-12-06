@@ -12,11 +12,14 @@ import android.hardware.usb.UsbEndpoint
 import android.hardware.usb.UsbInterface
 import android.hardware.usb.UsbManager
 import android.os.Build
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Godox X3 (Type-C USB HID) 驱动。
- * 配合 keypatch/x3_usb_trigger.py 固件补丁，直接通过 EP1 OUT (64B Interrupt) 亚毫秒级触发引闪。
+ * Godox X3 (Type-C USB HID 双向全双工) 驱动。
+ * - 下行 (EP1 OUT 0x01)：亚毫秒级触发引闪、调 A-F 组功率/色温、开关造型灯、切 CH/ID；
+ * - 上行 (EP1 IN  0x81)：与 v2.0 双向固件握手 (CMD 0x05) 后，毫秒级接收 X3 物理机身屏幕/拨轮调参
+ *   与相机热靴快门事件，实时联动手机直连的三品牌蓝牙常亮灯。
  */
 class X3UsbTransport(private val context: Context) : TriggerTransport {
 
@@ -30,11 +33,17 @@ class X3UsbTransport(private val context: Context) : TriggerTransport {
     private var connection: UsbDeviceConnection? = null
     private var usbInterface: UsbInterface? = null
     private var epOut: UsbEndpoint? = null
+    private var epIn: UsbEndpoint? = null
     private var statusCallback: ((String, Boolean) -> Unit)? = null
     private val seq = AtomicInteger(0)
     private var receiverRegistered = false
+    private val readerRunning = AtomicBoolean(false)
+    private var readerThread: Thread? = null
 
     override var isConnected: Boolean = false
+        private set
+
+    override var isMirrorActive: Boolean = false
         private set
 
     override var statusText: String = "X3 USB 未连接"
@@ -71,14 +80,14 @@ class X3UsbTransport(private val context: Context) : TriggerTransport {
 
         val device = findX3Device()
         if (device == null) {
-            updateStatus("未检测到 X3 (请用 Type-C OTG 线连接)", false)
+            updateStatus("未检测到 X3 (Type-C OTG)", false)
             return
         }
 
         if (usbManager.hasPermission(device)) {
             openDevice(device)
         } else {
-            updateStatus("请求 X3 USB 访问权限...", false)
+            updateStatus("请求 X3 USB 权限...", false)
             val permIntent = Intent(ACTION_USB_PERMISSION).apply {
                 setPackage(context.packageName)
             }
@@ -90,6 +99,9 @@ class X3UsbTransport(private val context: Context) : TriggerTransport {
     }
 
     override fun disconnect() {
+        if (isConnected && isMirrorActive) {
+            runCatching { sendPacket(TriggerProtocol.buildX3MirrorCtrl(false, seq.incrementAndGet())) }
+        }
         closeInternal()
         if (receiverRegistered) {
             runCatching { context.unregisterReceiver(usbReceiver) }
@@ -104,29 +116,54 @@ class X3UsbTransport(private val context: Context) : TriggerTransport {
     override fun setGroupPower(groupIndex: Int, powerDecimal: Int): Boolean =
         sendPacket(TriggerProtocol.buildX3GroupPower(groupIndex, powerDecimal, seq.incrementAndGet()))
 
+    override fun setGroupPowerRaw(groupIndex: Int, powerRaw: Int): Boolean {
+        val rfGrp = BleLightProtocols.indexToRfGroup(groupIndex)
+        return sendPacket(
+            TriggerProtocol.buildX3UsbPacket(
+                TriggerProtocol.X3_CMD_PROP,
+                rfGrp,
+                TriggerProtocol.RF_KEY_POWER,
+                powerRaw and 0xFF,
+                seq.incrementAndGet()
+            )
+        )
+    }
+
+    override fun setGroupCct(groupIndex: Int, kelvin: Int): Boolean {
+        val rfGrp = BleLightProtocols.indexToRfGroup(groupIndex)
+        val cct100k = (kelvin / 100).coerceIn(18, 100)
+        return sendPacket(
+            TriggerProtocol.buildX3UsbPacket(
+                TriggerProtocol.X3_CMD_PROP,
+                rfGrp,
+                TriggerProtocol.RF_KEY_MODEL_CCT,
+                cct100k,
+                seq.incrementAndGet()
+            )
+        )
+    }
+
     override fun setModelingLamp(on: Boolean): Boolean =
         sendPacket(TriggerProtocol.buildX3ModelingLamp(on, seq.incrementAndGet()))
 
     override fun setChannelId(channel: Int, id: Int): Boolean =
         sendPacket(TriggerProtocol.buildX3ChannelId(channel, id, seq.incrementAndGet()))
 
-    private fun findX3Device(): UsbDevice? {
-        return usbManager.deviceList.values.firstOrNull {
+    private fun findX3Device(): UsbDevice? =
+        usbManager.deviceList.values.firstOrNull {
             it.vendorId == TriggerProtocol.X3_USB_VID && it.productId == TriggerProtocol.X3_USB_PID
         }
-    }
 
     private fun openDevice(device: UsbDevice) {
         closeInternal()
         for (i in 0 until device.interfaceCount) {
             val intf = device.getInterface(i)
             var foundOut: UsbEndpoint? = null
+            var foundIn: UsbEndpoint? = null
             for (e in 0 until intf.endpointCount) {
                 val ep = intf.getEndpoint(e)
-                if (ep.direction == UsbConstants.USB_DIR_OUT) {
-                    foundOut = ep
-                    break
-                }
+                if (ep.direction == UsbConstants.USB_DIR_OUT && foundOut == null) foundOut = ep
+                if (ep.direction == UsbConstants.USB_DIR_IN && foundIn == null) foundIn = ep
             }
             if (foundOut != null) {
                 val conn = usbManager.openDevice(device)
@@ -142,31 +179,81 @@ class X3UsbTransport(private val context: Context) : TriggerTransport {
                 connection = conn
                 usbInterface = intf
                 epOut = foundOut
+                epIn = foundIn
+                isMirrorActive = false
                 updateStatus("已连接 X3 (Type-C USB HID)", true)
+                if (foundIn != null) {
+                    startInReaderLoop(conn, foundIn)
+                    // 握手启用 v2.0 双向机身事件上行镜像（旧版固件会安全忽略 0x05）
+                    sendPacket(TriggerProtocol.buildX3MirrorCtrl(true, seq.incrementAndGet()))
+                }
                 return
             }
         }
         updateStatus("未找到 X3 EP1 OUT 端点", false)
     }
 
+    private fun startInReaderLoop(conn: UsbDeviceConnection, inEp: UsbEndpoint) {
+        readerRunning.set(true)
+        val t = Thread({
+            val buf = ByteArray(TriggerProtocol.X3_USB_REPORT_SIZE)
+            var lastPongCheck = System.currentTimeMillis()
+            var retriedHandshake = false
+            while (readerRunning.get() && isConnected) {
+                val n = runCatching { conn.bulkTransfer(inEp, buf, buf.size, 180) }.getOrDefault(-1)
+                if (n >= 8) {
+                    val ev = BleLightProtocols.decodeX3UsbInEvent(buf)
+                    if (ev != null) {
+                        if (ev is BleLightProtocols.TriggerMirrorEvent.HandshakePong) {
+                            isMirrorActive = ev.mirrorEnabled
+                            if (ev.mirrorEnabled) {
+                                updateStatus("已连接 X3 (USB 双向协同 v${ev.protoVer})", true)
+                            }
+                        } else {
+                            isMirrorActive = true
+                        }
+                        TriggerHub.dispatchRemoteMirrorEvent(ev)
+                    }
+                } else if (!isMirrorActive && !retriedHandshake && System.currentTimeMillis() - lastPongCheck > 1200L) {
+                    retriedHandshake = true
+                    lastPongCheck = System.currentTimeMillis()
+                    sendPacket(TriggerProtocol.buildX3MirrorCtrl(true, seq.incrementAndGet()))
+                }
+            }
+        }, "X3UsbHidInReader")
+        t.isDaemon = true
+        readerThread = t
+        t.start()
+    }
+
+    @Synchronized
     private fun sendPacket(packet: ByteArray): Boolean {
         val conn = connection ?: return false
         val ep = epOut ?: return false
-        val written = conn.bulkTransfer(ep, packet, packet.size, 80)
+        val written = runCatching { conn.bulkTransfer(ep, packet, packet.size, 80) }.getOrDefault(-1)
         return written == packet.size
     }
 
     private fun closeInternal() {
+        readerRunning.set(false)
+        isConnected = false
+        isMirrorActive = false
+        val rt = readerThread
+        readerThread = null
+        if (rt != null && rt !== Thread.currentThread()) {
+            runCatching { rt.interrupt() }
+            runCatching { rt.join(240L) }
+        }
         val conn = connection
         val intf = usbInterface
+        connection = null
+        usbInterface = null
+        epOut = null
+        epIn = null
         if (conn != null && intf != null) {
             runCatching { conn.releaseInterface(intf) }
         }
         runCatching { conn?.close() }
-        connection = null
-        usbInterface = null
-        epOut = null
-        isConnected = false
     }
 
     private fun registerReceiverIfNeeded() {
@@ -177,7 +264,6 @@ class X3UsbTransport(private val context: Context) : TriggerTransport {
             addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            // 系统 UsbManager 跨进程回调必须使用 RECEIVER_EXPORTED
             context.registerReceiver(usbReceiver, filter, Context.RECEIVER_EXPORTED)
         } else {
             context.registerReceiver(usbReceiver, filter)
@@ -187,12 +273,12 @@ class X3UsbTransport(private val context: Context) : TriggerTransport {
 
     fun inspectUsbBus(): String {
         val list = usbManager.deviceList.values
-        if (list.isEmpty()) return "USB OTG 总线无设备（请检查数据线是否支持 OTG、X3 是否已开机）"
+        if (list.isEmpty()) return "USB OTG 总线无设备"
         return list.joinToString("\n") { d ->
             val match = if (d.vendorId == TriggerProtocol.X3_USB_VID && d.productId == TriggerProtocol.X3_USB_PID) " [X3]" else ""
             val perm = if (usbManager.hasPermission(d)) "已授权" else "未授权"
-            "VID=0x%04X PID=0x%04X (%s, ifc=%d, %s)%s".format(
-                d.vendorId, d.productId, d.productName ?: d.deviceName, d.interfaceCount, perm, match
+            "VID=0x%04X PID=0x%04X (%s, %s)%s".format(
+                d.vendorId, d.productId, d.productName ?: d.deviceName, perm, match
             )
         }
     }

@@ -5,6 +5,7 @@
 
 #include "x3pro_bridge_proto.h"
 
+#include <stdio.h>
 #include <string.h>
 
 /* 与 X3 Pro STM32U5 Flash 0x080B2074 (C_v1.22) 及 Godox Light APK 100% 一致的 CRC-8/MAXIM-DOW 表 */
@@ -25,6 +26,25 @@ static const uint8_t k_crc8_maxim_table[256] = {
     0x57, 0x09, 0xEB, 0xB5, 0x36, 0x68, 0x8A, 0xD4, 0x95, 0xCB, 0x29, 0x77, 0xF4, 0xAA, 0x48, 0x16,
     0xE9, 0xB7, 0x55, 0x0B, 0x88, 0xD6, 0x34, 0x6A, 0x2B, 0x75, 0x97, 0xC9, 0x4A, 0x14, 0xF6, 0xA8,
     0x74, 0x2A, 0xC8, 0x96, 0x15, 0x4B, 0xA9, 0xF7, 0xB6, 0xE8, 0x0A, 0x54, 0xD7, 0x89, 0x6B, 0x35
+};
+
+/*
+ * 神牛 2.4G 0xBC 手动功率码 (0x00..0x82, 0.1 EV 步进) -> 常亮灯视觉感知亮度 (1..100%)
+ * 公式: clamp(1, 100, round(100 * 2^(-raw / 20)))
+ * 典型档位: 0x00(1/1)=100%, 0x0A(1/2)=71%, 0x14(1/4)=50%, 0x1E(1/8)=35%,
+ *          0x28(1/16)=25%, 0x32(1/32)=18%, 0x3C(1/64)=12%, 0x46(1/128)=9%,
+ *          0x50(1/256)=6%, 0x5A(1/512)=4%, 0x64(1/1024)=3%, 0x82(1/8192)=1%
+ */
+static const uint8_t k_godox_pwr_to_dim[131] = {
+    100,  97,  93,  90,  87,  84,  81,  78,  76,  73,  71,  68,  66,  64,  62,  59,
+     57,  55,  54,  52,  50,  48,  47,  45,  44,  42,  41,  39,  38,  37,  35,  34,
+     33,  32,  31,  30,  29,  28,  27,  26,  25,  24,  23,  23,  22,  21,  20,  20,
+     19,  18,  18,  17,  16,  16,  15,  15,  14,  14,  13,  13,  12,  12,  12,  11,
+     11,  11,  10,  10,   9,   9,   9,   9,   8,   8,   8,   7,   7,   7,   7,   6,
+      6,   6,   6,   6,   5,   5,   5,   5,   5,   5,   4,   4,   4,   4,   4,   4,
+      4,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   2,   2,   2,   2,   2,
+      2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   1,   1,   1,   1,   1,   1,
+      1,   1,   1
 };
 
 static bool is_ext_cmd(uint8_t cmd) {
@@ -231,7 +251,7 @@ X3P_API bool x3p_uart_parser_feed_byte(x3p_uart_parser_t *parser, uint8_t byte, 
 }
 
 /* ========================================================================= */
-/* 上行事件解码 (0xB8 / 0xB9 / 0xBA)                                         */
+/* 上行事件解码 (0xB8 / 0xB9 / 0xBA / 0xBB / 0xBC)                           */
 /* ========================================================================= */
 
 X3P_API bool x3p_decode_b8_flash_pulse(const uint8_t *payload, uint8_t len, x3p_evt_flash_pulse_t *out_evt) {
@@ -292,8 +312,44 @@ X3P_API bool x3p_decode_ba_timeline_drive(const uint8_t *payload, uint8_t len, x
     return (out_evt->hue <= 360U);
 }
 
+X3P_API bool x3p_decode_bb_group_prop(const uint8_t *payload, uint8_t len, x3p_evt_group_prop_mirror_t *out_evt) {
+    if (!payload || !out_evt || len != 4U) {
+        return false;
+    }
+    out_evt->gid      = payload[0];
+    out_evt->prop_key = payload[1];
+    out_evt->prop_val = payload[2];
+    out_evt->flags    = payload[3];
+    return true;
+}
+
+X3P_API bool x3p_decode_bc_group_bind(const uint8_t *payload, uint8_t len, x3p_cmd_group_bind_sync_t *out_cmd) {
+    if (!payload || !out_cmd || len < 4U || len > 8U) {
+        return false;
+    }
+    if (payload[0] > X3P_BIND_OP_UNBIND || payload[3] > X3P_BIND_POLICY_HYBRID) {
+        return false;
+    }
+    memset(out_cmd, 0, sizeof(*out_cmd));
+    out_cmd->op          = payload[0];
+    out_cmd->gid         = payload[1];
+    out_cmd->slot_idx    = payload[2];
+    out_cmd->sync_policy = payload[3];
+    if (len >= 5U) {
+        out_cmd->brand_mask = payload[4];
+        out_cmd->has_ext = 1U;
+    }
+    if (len >= 7U) {
+        out_cmd->mesh_dst = (uint16_t)payload[5] | ((uint16_t)payload[6] << 8);
+    }
+    if (len >= 8U) {
+        out_cmd->flags = payload[7];
+    }
+    return true;
+}
+
 /* ========================================================================= */
-/* 下行命令编码 (0xB0 .. 0xB6)                                                */
+/* 下行/双向命令编码 (0xB0 .. 0xB6, 0xBB, 0xBC)                               */
 /* ========================================================================= */
 
 X3P_API size_t x3p_encode_b0_global(const x3p_cmd_b0_global_t *cmd, uint8_t *out_buf, size_t out_cap) {
@@ -384,4 +440,136 @@ X3P_API size_t x3p_encode_b5_sync_cfg(const x3p_cmd_b5_sync_cfg_t *cmd, uint8_t 
 
 X3P_API size_t x3p_encode_b6_query(uint8_t query_type, uint8_t *out_buf, size_t out_cap) {
     return x3p_uart_encode_frame(X3P_CMD_QUERY_STATUS, &query_type, 1U, out_buf, out_cap);
+}
+
+X3P_API size_t x3p_encode_bb_group_prop(const x3p_evt_group_prop_mirror_t *evt, uint8_t *out_buf, size_t out_cap) {
+    if (!evt) {
+        return 0;
+    }
+    uint8_t p[4] = {evt->gid, evt->prop_key, evt->prop_val, evt->flags};
+    return x3p_uart_encode_frame(X3P_CMD_GROUP_PROP_MIRROR, p, 4U, out_buf, out_cap);
+}
+
+X3P_API size_t x3p_encode_bc_group_bind(const x3p_cmd_group_bind_sync_t *cmd, uint8_t *out_buf, size_t out_cap) {
+    if (!cmd || cmd->op > X3P_BIND_OP_UNBIND || cmd->sync_policy > X3P_BIND_POLICY_HYBRID) {
+        return 0;
+    }
+    uint8_t p[8];
+    p[0] = cmd->op;
+    p[1] = cmd->gid;
+    p[2] = cmd->slot_idx;
+    p[3] = cmd->sync_policy;
+    if (cmd->has_ext) {
+        p[4] = cmd->brand_mask;
+        p[5] = (uint8_t)(cmd->mesh_dst & 0xFFU);
+        p[6] = (uint8_t)((cmd->mesh_dst >> 8) & 0xFFU);
+        p[7] = cmd->flags;
+        return x3p_uart_encode_frame(X3P_CMD_GROUP_BIND_SYNC, p, 8U, out_buf, out_cap);
+    }
+    return x3p_uart_encode_frame(X3P_CMD_GROUP_BIND_SYNC, p, 4U, out_buf, out_cap);
+}
+
+/* ========================================================================= */
+/* 神牛 2.4G 组号 & 0xBC 功率码编解码工具                                     */
+/* ========================================================================= */
+
+X3P_API int x3p_gid_to_idx(uint8_t gid) {
+    if (gid >= 0x0AU && gid <= 0x0FU) {
+        return (int)(gid - 0x0AU); /* 0..5 -> A..F */
+    }
+    if (gid <= 0x09U) {
+        return (int)(gid + 6U);    /* 6..15 -> 0..9 */
+    }
+    return -1;
+}
+
+X3P_API uint8_t x3p_idx_to_gid(int idx) {
+    if (idx >= 0 && idx < 6) {
+        return (uint8_t)(0x0AU + idx);
+    }
+    if (idx >= 6 && idx < 16) {
+        return (uint8_t)(idx - 6);
+    }
+    return X3P_GID_NONE;
+}
+
+X3P_API const char *x3p_gid_label(uint8_t gid) {
+    static const char *const k_af[6] = {"A", "B", "C", "D", "E", "F"};
+    static const char *const k_09[10] = {"0", "1", "2", "3", "4", "5", "6", "7", "8", "9"};
+    if (gid >= 0x0AU && gid <= 0x0FU) {
+        return k_af[gid - 0x0AU];
+    }
+    if (gid <= 0x09U) {
+        return k_09[gid];
+    }
+    if (gid == X3P_GID_ALL) {
+        return "ALL";
+    }
+    return "-";
+}
+
+X3P_API uint8_t x3p_godox_power_to_dim(uint8_t power_raw) {
+    if (power_raw == 0xFFU) {
+        return 0U;
+    }
+    if (power_raw == 0xFEU) {
+        return 100U; /* 1.1/1 超频满放 */
+    }
+    if (power_raw <= 0x82U) {
+        return k_godox_pwr_to_dim[power_raw];
+    }
+    return 1U;
+}
+
+X3P_API uint8_t x3p_dim_to_godox_power(uint8_t dim) {
+    if (dim == 0U) {
+        return 0xFFU;
+    }
+    if (dim >= 100U) {
+        return 0x00U;
+    }
+    uint8_t best_idx = 0U;
+    uint8_t best_diff = 255U;
+    for (uint8_t i = 0U; i <= 0x82U; ++i) {
+        uint8_t v = k_godox_pwr_to_dim[i];
+        uint8_t diff = (v > dim) ? (uint8_t)(v - dim) : (uint8_t)(dim - v);
+        if (diff < best_diff) {
+            best_diff = diff;
+            best_idx = i;
+            if (diff == 0U) {
+                break;
+            }
+        }
+    }
+    return best_idx;
+}
+
+X3P_API size_t x3p_format_godox_power(uint8_t power_raw, char *out, size_t cap) {
+    if (!out || cap == 0U) {
+        return 0U;
+    }
+    int n = 0;
+    if (power_raw == 0xFFU) {
+        n = snprintf(out, cap, "OFF");
+    } else if (power_raw == 0xFEU) {
+        n = snprintf(out, cap, "1.1/1");
+    } else if (power_raw > 0x82U) {
+        n = snprintf(out, cap, "1/8192");
+    } else {
+        unsigned int q = (unsigned int)(power_raw / 10U);
+        unsigned int rem = (unsigned int)(power_raw % 10U);
+        if (rem == 0U) {
+            unsigned int denom = 1U << q;
+            n = snprintf(out, cap, "1/%u", denom);
+        } else {
+            unsigned int denom = 1U << (q + 1U);
+            unsigned int plus = 10U - rem;
+            n = snprintf(out, cap, "1/%u+0.%u", denom, plus);
+        }
+    }
+    if (n < 0) {
+        out[0] = '\0';
+        return 0U;
+    }
+    return ((size_t)n < cap) ? (size_t)n : (cap - 1U);
 }

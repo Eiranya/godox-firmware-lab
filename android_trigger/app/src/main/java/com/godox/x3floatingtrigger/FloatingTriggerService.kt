@@ -58,7 +58,7 @@ class FloatingTriggerService : Service() {
     private var cachedBaseline: SyncAnalyzer.ZoneMetrics? = null
 
     private var delayMs: Int = 120
-    private var groupAPwr: Int = 50
+    private var activeGroup: Int = 0
     private var modelingOn: Boolean = false
     private var autoMonitorOn: Boolean = true
     private var doubleFlashOn: Boolean = false
@@ -85,8 +85,10 @@ class FloatingTriggerService : Service() {
     private val statusListener: (String, Boolean) -> Unit = { msg, ok ->
         panelView?.post {
             val shortMsg = when {
-                ok && msg.contains("X3 Pro", ignoreCase = true) -> "X3PRO BLE"
-                ok && msg.contains("X3", ignoreCase = true) -> "X3 USB"
+                ok && msg.contains("X3 Pro", ignoreCase = true) ->
+                    if (TriggerHub.mirrorActive) "X3P 2WAY" else "X3PRO BLE"
+                ok && msg.contains("X3", ignoreCase = true) ->
+                    if (TriggerHub.mirrorActive) "X3 2WAY" else "X3 USB"
                 else -> "OFFLINE"
             }
             tvStatus.text = shortMsg
@@ -96,14 +98,19 @@ class FloatingTriggerService : Service() {
         }
     }
 
+    private val synergyListener: () -> Unit = {
+        panelView?.post { refreshActiveGroupReadout() }
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         photoMonitor = PhotoSyncMonitor(applicationContext)
+        LightSynergyEngine.init(applicationContext)
         delayMs = Prefs.getDelayMs(this)
-        groupAPwr = Prefs.getGroupAPower(this)
+        activeGroup = Prefs.getActiveGroup(this)
         autoMonitorOn = Prefs.isAutoMonitorEnabled(this)
         doubleFlashOn = Prefs.isDoubleFlashEnabled(this)
 
@@ -117,6 +124,7 @@ class FloatingTriggerService : Service() {
         createControlPanel()
         createBigShutterButton()
         TriggerHub.addListener(statusListener)
+        LightSynergyEngine.addListener(synergyListener)
         TriggerHub.autoDetectAndConnect(this, force = true)
         scheduler.scheduleAtFixedRate({
             if (!TriggerHub.connected) {
@@ -147,6 +155,7 @@ class FloatingTriggerService : Service() {
     override fun onDestroy() {
         sweeping.set(false)
         TriggerHub.removeListener(statusListener)
+        LightSynergyEngine.removeListener(synergyListener)
         removeCrosshair()
         panelView?.let { runCatching { wm.removeView(it) } }
         bigShutterView?.let { runCatching { wm.removeView(it) } }
@@ -533,11 +542,22 @@ class FloatingTriggerService : Service() {
             setPadding(0, dp(6), 0, 0)
         }
         tvPower = TextView(this).apply {
-            text = "A ${formatPower(groupAPwr)}"
+            text = formatActiveGroupText()
             textSize = 11.5f
             typeface = Typeface.MONOSPACE
-            setTextColor(Color.parseColor(CyberUi.TEXT))
-            setPadding(dp(8), 0, dp(8), 0)
+            setTextColor(Color.parseColor(CyberUi.CYAN))
+            background = CyberUi.box(this@FloatingTriggerService, CyberUi.SURFACE_INPUT, CyberUi.BORDER, 7)
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            setOnClickListener {
+                activeGroup = (activeGroup + 1) % 6
+                Prefs.setActiveGroup(this@FloatingTriggerService, activeGroup)
+                refreshActiveGroupReadout()
+            }
+        }
+        val btnLightStudio = makeSvgMiniBtn(R.drawable.ic_aurora_layers, CyberUi.CYAN, marginEndDp = 4) {
+            startActivity(Intent(this@FloatingTriggerService, LightStudioActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            })
         }
         btnLamp = makeSvgMiniBtn(R.drawable.ic_cyber_lamp, CyberUi.SUBTEXT, marginEndDp = 0) {
             modelingOn = !modelingOn
@@ -545,10 +565,13 @@ class FloatingTriggerService : Service() {
             refreshLampBtn()
             setDiag(if (modelingOn) "LAMP ON" else "LAMP OFF", CyberUi.AMBER)
         }
-        pwrRow.addView(makeMonoBtn("A-") { adjustGroupAPower(-10) })
-        pwrRow.addView(tvPower)
-        pwrRow.addView(makeMonoBtn("A+") { adjustGroupAPower(10) })
+        pwrRow.addView(makeMonoBtn("-") { adjustActiveGroupPower(-10) })
+        pwrRow.addView(tvPower, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            marginEnd = dp(4)
+        })
+        pwrRow.addView(makeMonoBtn("+") { adjustActiveGroupPower(10) })
         pwrRow.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+        pwrRow.addView(btnLightStudio)
         pwrRow.addView(btnLamp)
         extraPanel.addView(pwrRow)
 
@@ -621,17 +644,20 @@ class FloatingTriggerService : Service() {
         panelView?.post { tvDelay.text = "Δt ${delayMs}ms" }
     }
 
-    private fun adjustGroupAPower(delta: Int) {
-        groupAPwr = (groupAPwr + delta).coerceIn(0, 100)
-        Prefs.setGroupAPower(this, groupAPwr)
-        tvPower.text = "A ${formatPower(groupAPwr)}"
-        TriggerHub.setGroupPower(0, groupAPwr)
+    private fun adjustActiveGroupPower(stepEvTenths: Int) {
+        LightSynergyEngine.adjustGroupPowerStep(activeGroup, stepEvTenths, sendToTrigger = true)
+        refreshActiveGroupReadout()
     }
 
-    private fun formatPower(dec: Int): String {
-        val stops = (100 - dec) / 10
-        val denom = 1 shl stops.coerceIn(0, 10)
-        return "1/$denom"
+    private fun refreshActiveGroupReadout() {
+        if (::tvPower.isInitialized) {
+            tvPower.text = formatActiveGroupText()
+        }
+    }
+
+    private fun formatActiveGroupText(): String {
+        val gs = LightSynergyEngine.getGroup(activeGroup)
+        return "${gs.label} ${gs.powerText}"
     }
 
     private fun setDiag(msg: String, colorHex: String = CyberUi.CYAN) {

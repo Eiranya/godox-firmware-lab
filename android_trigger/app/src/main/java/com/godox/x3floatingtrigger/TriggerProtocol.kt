@@ -23,12 +23,21 @@ object TriggerProtocol {
     const val X3_CMD_PROP = 0x02
     const val X3_CMD_SHORT = 0x03
     const val X3_CMD_CH_ID = 0x04
+    const val X3_CMD_MIRROR_CTRL = 0x05
+
+    // X3 Type-C USB HID IN 上行事件类型 (5A A5 EVT A1 A2 A3 XOR SEQ)
+    const val X3_EVT_PROP = 0x81
+    const val X3_EVT_SHORT = 0x82
+    const val X3_EVT_PONG = 0x85
 
     // Godox 2.4GHz 0xA9 属性键值
     const val RF_KEY_MODE = 0xB1      // 0=TTL, 1=M, 2=Multi
+    const val RF_KEY_FEC = 0xB2       // TTL 曝光补偿
     const val RF_KEY_POWER = 0xBC     // M 档功率 (0x00=1/1, 0x32=1/32, 0x64=1/1024, 0xFF=OFF)
-    const val RF_KEY_MODEL_SW = 0xD3  // 分组造型灯开关 (1=ON, 0=OFF)
+    const val RF_KEY_LED_CCT = 0xC3   // 常亮灯色温/扩展
     const val RF_KEY_MODEL_DIM = 0xD1 // 分组造型灯亮度 (10..100)
+    const val RF_KEY_MODEL_SW = 0xD3  // 分组造型灯开关 (1=ON, 0=OFF)
+    const val RF_KEY_MODEL_CCT = 0xD8 // 造型灯/常亮灯色温 (100K 单位)
 
     // Godox 2.4GHz 0xD5 短命令
     const val RF_SHORT_FIRE = 0x09
@@ -80,6 +89,10 @@ object TriggerProtocol {
             0,
             seq
         )
+
+    /** 开启/关闭 X3 机身事件 USB HID IN 上行镜像推送（v2.0 双向补丁），固件立即回复 0x85 PONG */
+    fun buildX3MirrorCtrl(enable: Boolean, seq: Int = 0): ByteArray =
+        buildX3UsbPacket(X3_CMD_MIRROR_CTRL, if (enable) 1 else 0, 0, 0, seq)
 
     // =========================================================================
     // 2. Godox X3 Pro BLE GATT 协议 (0xFFF0 认证/引闪 + 0xFEC0 0xF0 控参)
