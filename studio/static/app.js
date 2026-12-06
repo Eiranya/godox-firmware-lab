@@ -122,7 +122,20 @@
     historyExpanded: false,
     mockBuilds: [],
     wizardStep: 1,
-    activeView: 'studio'
+    activeView: 'studio',
+    synergy: {
+      loaded: false,
+      loading: false,
+      scanning: false,
+      bound: false,
+      apk: null,
+      x3usb: null,
+      ble: null,
+      activeGroup: 'ALL',
+      scanDevices: [],
+      lastPulse: null,
+      brandCounter: 0
+    }
   };
 
   var els = {};
@@ -154,6 +167,8 @@
       body: JSON.stringify(body || {})
     });
   }
+
+  function apiDelete(path) { return apiFetch(path, { method: 'DELETE' }); }
 
   /* -------------------------------------------------------------- 键盘 */
   function isTypingTarget(el) {
@@ -351,7 +366,7 @@
     var isFetchingOne = !!state.fetchingDeviceIds[dev.id] || (state.fetchingFirmware && isFetchable);
     var kindClass = dev.kind === 'trigger' ? 'kind-trigger' : 'kind-flash';
     var icoClass = dev.kind === 'trigger' ? 'ico-trigger' : 'ico-flash';
-    var ico = dev.kind === 'trigger' ? ICON.trigger : ICON.flash;
+    var kindIcon = dev.kind === 'trigger' ? ICON.trigger : ICON.flash;
     var devOpts = normalizeDeviceOptions(dev);
     var pVer = patchedFwVersion(dev);
     var spLit = isSpeedliteDev(dev);
@@ -365,7 +380,7 @@
           '<span class="check" aria-hidden="true">' + svg(ICON.check) + '</span>' +
         '</label>' +
         '<div class="device-head">' +
-          '<span class="device-kind-ico ' + icoClass + '" aria-hidden="true">' + svg(ico) + '</span>' +
+          '<span class="device-kind-ico ' + icoClass + '" aria-hidden="true">' + svg(kindIcon) + '</span>' +
           '<div class="device-id">' +
             '<h3 class="device-model">' + esc(dev.model || dev.name) + '</h3>' +
             '<div class="device-sub">' +
@@ -385,7 +400,7 @@
           (spLit ? '<span class="device-cap-tag">TX/RX·屏蔽光控</span>' : '') +
         '</div>' +
         (dev.danger_warning
-          ? '<div class="device-danger-banner" role="alert"><strong>⚠️ 红色警告：</strong>' + esc(dev.danger_warning) + '</div>'
+          ? '<div class="device-danger-banner" role="alert"><strong>' + ico('alert', 13) + ' 警示：</strong>' + esc(dev.danger_warning) + '</div>'
           : '') +
         '<p class="device-notes" title="' + esc(dev.notes || dev.name) + '">' + esc(dev.notes || dev.name) + '</p>' +
         '<div class="device-foot">' +
@@ -569,14 +584,14 @@
           else manualMissingCnt += 1;
         }
       });
-      if (!n) els.generateHint.textContent = '请先勾选需要定制的设备。';
-      else if (!state.key.valid) els.generateHint.textContent = '请输入合法的 16 位密钥（4 位十六进制）。';
-      else if (autoFetchCnt > 0) els.generateHint.textContent = '将生成 ' + n + ' 个固件文件（含 ' + autoFetchCnt + ' 台自动从官网拉取原厂固件）。';
-      else if (manualMissingCnt > 0) els.generateHint.textContent = '将生成 ' + n + ' 个固件文件（提示：有 ' + manualMissingCnt + ' 台缺失固件需手动上传）。';
-      else els.generateHint.textContent = '将生成 ' + n + ' 个固件文件，可直接下载或打包。';
+      if (!n) els.generateHint.textContent = '先选设备';
+      else if (!state.key.valid) els.generateHint.textContent = '输入 4 位 HEX 密钥';
+      else if (autoFetchCnt > 0) els.generateHint.textContent = n + ' 台（自动拉取 ' + autoFetchCnt + ' 台原厂固件）';
+      else if (manualMissingCnt > 0) els.generateHint.textContent = n + ' 台（' + manualMissingCnt + ' 台需上传原厂固件）';
+      else els.generateHint.textContent = n + ' 台就绪';
     }
     if (els.keyTarget) {
-      els.keyTarget.textContent = n ? ('将写入 ' + n + ' 台设备') : '尚未选择设备';
+      els.keyTarget.textContent = n ? (n + ' 台') : '0 台';
       els.keyTarget.classList.toggle('is-ready', n > 0);
     }
     updateGroupPicks();
@@ -722,7 +737,7 @@
             '</label>';
         }).join('');
         var od13Warn = hasOd13
-          ? '<div class="dev-opt-danger-note">⚠️ 已选 1.3/1 娱乐超频：仅作娱乐测试，拉长 IGBT 导通压榨余电，严禁高频连闪，机子烧了概不负责！</div>'
+          ? '<div class="dev-opt-danger-note">' + ico('alert', 13) + ' 1.3/1 娱乐超频：拉长 IGBT 导通压榨余电，严禁高频连闪，烧机自负。</div>'
           : '';
         return '' +
           '<div class="dev-options-card">' +
@@ -913,11 +928,11 @@
     state.key.text = text;
     pulseKeyField();
     showSuggest('');
-    if (!text) { clearKey(); setKeyStatus(null, '输入 4 位十六进制密钥（0-9、A-F）'); return; }
+    if (!text) { clearKey(); setKeyStatus(null, '4 位 HEX'); return; }
     if (text.length < 4) {
       state.key.valid = false;
       setKeyStats('', null, '', '');
-      setKeyStatus(null, '还需 ' + (4 - text.length) + ' 位十六进制字符', 'is-checking');
+      setKeyStatus(null, '还需 ' + (4 - text.length) + ' 位', 'is-checking');
       updateSelectionUI();
       return;
     }
@@ -981,7 +996,7 @@
       state.key.sync1 = data.key.sync1;
       state.key.sync0 = data.key.sync0;
       setKeyStats(data.key.hex, data.key.decimal, data.key.sync1, data.key.sync0);
-      setKeyStatus('ok', '密钥合法 · 灯与引闪器必须刷入同一把', 'is-valid');
+      setKeyStatus('ok', '密钥有效', 'is-valid');
       showSuggest('');
       updateSelectionUI();
     }).catch(function (err) {
@@ -1016,14 +1031,14 @@
 
   function openDeriveModal() {
     openModal(
-      '<div class="modal-head"><h3>用密码生成密钥</h3><p>同一句话每次都会生成同一把密钥，换台电脑也能复现出来。</p></div>' +
+      '<div class="modal-head"><h3>口令派生密钥</h3></div>' +
       '<div class="modal-body">' +
-        '<label class="modal-label" for="derive-input">一句话密码</label>' +
-        '<input class="modal-input" id="derive-input" type="text" placeholder="例如：我的引闪器 2026" autocomplete="off">' +
+        '<label class="modal-label" for="derive-input">口令</label>' +
+        '<input class="modal-input" id="derive-input" type="text" placeholder="输入自定义口令…" autocomplete="off">' +
         '<p class="modal-error hidden" id="derive-error"></p>' +
       '</div>' +
       '<div class="modal-actions"><button type="button" class="btn btn-ghost" data-close-modal>取消</button>' +
-        '<button type="button" class="btn btn-primary" id="derive-submit">生成密钥</button></div>'
+        '<button type="button" class="btn btn-primary" id="derive-submit">派生</button></div>'
     );
     var root = els.modalRoot;
     root.querySelector('[data-close-modal]').addEventListener('click', closeModal);
@@ -1858,6 +1873,21 @@
     document.addEventListener('click', function (ev) {
       var t = ev.target;
       if (!t || !t.closest) return;
+      var jump = t.closest('[data-wiz-jump]');
+      if (jump) {
+        ev.preventDefault();
+        var targetStep = Number(jump.getAttribute('data-wiz-jump')) || 1;
+        if (targetStep === 1) {
+          gotoStep(1);
+        } else if (targetStep === 2) {
+          if (!state.selected.size) { toast('warning', '请先选择设备', ''); return; }
+          gotoStep(2, { focusKey: true });
+        } else if (targetStep === 3) {
+          if (!state.build) { toast('info', '尚未生成固件', ''); return; }
+          gotoStep(3);
+        }
+        return;
+      }
       var next = t.closest('[data-wiz-next]');
       if (next) {
         ev.preventDefault();
@@ -1884,8 +1914,9 @@
     if (els.btnRefresh) els.btnRefresh.addEventListener('click', function () {
       els.btnRefresh.classList.add('spinning');
       bootData();
+      if (state.activeView === 'synergy') loadSynergy(true);
       setTimeout(function () { els.btnRefresh.classList.remove('spinning'); }, 800);
-      toast('info', '已刷新', '重新检测服务连接与设备状态。');
+      toast('info', '已刷新', '');
     });
     if (els.btnSelectAll) els.btnSelectAll.addEventListener('click', function () {
       var list = state.devices.filter(matchesDeviceFilter);
@@ -2081,7 +2112,7 @@
             '<button type="button" class="btn btn-soft btn-xs cat-pick-btn" data-pick-id="' + esc(d.id) + '">去定制此设备</button>' +
           '</header>' +
           (d.danger_warning
-            ? '<div class="device-danger-banner cat-danger-banner" role="alert"><strong>⚠️ 红色变砖警告：</strong>' + esc(d.danger_warning) + '</div>'
+            ? '<div class="device-danger-banner cat-danger-banner" role="alert"><strong>' + ico('alert', 13) + ' 变砖警示：</strong>' + esc(d.danger_warning) + '</div>'
             : '') +
           '<div class="cat-card-grid">' +
             '<div class="cat-col">' +
@@ -2115,9 +2146,13 @@
   }
 
   function setView(viewName) {
-    var next = (viewName === 'catalog') ? 'catalog' : 'studio';
+    var next = (viewName === 'catalog' || viewName === 'synergy') ? viewName : 'studio';
     state.activeView = next;
-    var views = { studio: $('view-studio'), catalog: $('view-catalog') };
+    var views = {
+      studio: $('view-studio'),
+      synergy: $('view-synergy'),
+      catalog: $('view-catalog')
+    };
     Object.keys(views).forEach(function (k) {
       if (views[k]) views[k].hidden = (k !== next);
     });
@@ -2130,6 +2165,8 @@
     }
     if (next === 'catalog') {
       renderCatalog();
+    } else if (next === 'synergy') {
+      loadSynergy(false);
     }
     try { window.scrollTo({ top: 0, behavior: 'smooth' }); } catch (e) { window.scrollTo(0, 0); }
   }
@@ -2503,6 +2540,95 @@
               if (m.id === devId) { m.firmware.present = true; m.firmware.matches = true; }
             });
             resolve({ ok: true, device: devId, matches: true, sha256: 'mock', size: 0 });
+          } else if (p === '/api/android-trigger/info') {
+            resolve({
+              ok: true, available: true, version: '3.0.0', filename: 'GodoxX3FloatingTrigger-debug.apk',
+              size: 5684120, sha256: fakeSha('apk-3.0.0'), download: '/api/android-trigger/apk',
+              supports: [
+                'X3 全系 (Type-C USB HID 亚毫秒悬浮引闪)',
+                'X3 Pro 全系 (BLE 蓝牙直连引闪)',
+                '神牛 BLE Mesh / 智云 ZYBL / 斯丹德 SIS & Nor_Photo',
+                'Group A-F 绑定 + 闪光同步 + 16 步编程'
+              ]
+            });
+          } else if (p === '/api/x3-usb/list') {
+            var x3ms = ['x3c', 'x3s', 'x3n', 'x3f', 'x3o', 'x3l'];
+            resolve({
+              ok: true, proto_version: 1,
+              items: x3ms.map(function (m) {
+                return {
+                  model: m, label: m.toUpperCase().replace('X3', 'X3-'),
+                  filename: m.toUpperCase() + '_usb_trigger.bin',
+                  available: true, size: 1021468, sha256: fakeSha('x3usb-' + m),
+                  download: '/api/x3-usb/download/' + m
+                };
+              })
+            });
+          } else if (p === '/api/ble/status') {
+            resolve({
+              ok: true, bleak_available: false, pyserial_available: false,
+              group_colors: { A: '#EF4444', B: '#22C55E', C: '#3B82F6', D: '#EAB308', E: '#A855F7', F: '#06B6D4', ALL: '#94A3B8' },
+              lights: state.mockLights || []
+            });
+          } else if (p === '/api/ble/scan') {
+            resolve({
+              ok: true, mode: 'simulated', bleak_available: false,
+              devices: [
+                { name: 'Godox UL60Bi (Mesh)', address: 'FA:11:22:33:44:01', brand: 'godox_mesh', rssi: -46, recommended_group: 'A' },
+                { name: 'Zhiyun MOLUS G60', address: 'FA:11:22:33:44:02', brand: 'zhiyun_zybl', rssi: -51, recommended_group: 'B' },
+                { name: 'Sidande RGB-Pro (SIS)', address: 'FA:11:22:33:44:03', brand: 'sidande_sis', rssi: -56, recommended_group: 'C' }
+              ]
+            });
+          } else if (p === '/api/ble/lights') {
+            state.mockLights = state.mockLights || [];
+            var brandNames = { godox_mesh: 'Godox UL60Bi (Mesh)', zhiyun_zybl: 'Zhiyun MOLUS G60', sidande_sis: 'Sidande RGB-Pro (SIS)', sidande_nor: 'Nor_Photo RGB' };
+            var lid = (body.brand || 'godox_mesh') + '-' + (state.mockLights.length + 1);
+            var item = {
+              id: lid, name: body.name || brandNames[body.brand] || 'BLE Light',
+              address: body.address || 'FA:11:22:33:44:0' + (state.mockLights.length + 1),
+              brand: body.brand || 'godox_mesh', brand_label: body.brand || 'godox_mesh',
+              group: body.group || 'A', on: body.on !== false, dim: body.flash_mode ? 0 : (body.dim || 80),
+              saved_dim: body.saved_dim || body.dim || 80, cct: body.cct || 5600,
+              flash_mode: !!body.flash_mode, pulse_ms: 180, connected: true,
+              pulse_count: 0, last_frame_hex: '55 AA 03 01 00 04 50 15 E0 00'
+            };
+            state.mockLights.push(item);
+            resolve({ ok: true, light: item, encoded_frames: [] });
+          } else if (p.indexOf('/api/ble/lights/') === 0) {
+            state.mockLights = state.mockLights || [];
+            var segs = p.split('/');
+            var tid = segs[4];
+            if ((init && init.method === 'DELETE') || segs[5] === 'delete') {
+              state.mockLights = state.mockLights.filter(function (x) { return x.id !== tid; });
+              resolve({ ok: true, deleted: tid });
+            } else {
+              var found = null;
+              state.mockLights.forEach(function (x) {
+                if (x.id !== tid) return;
+                if (body.group) x.group = body.group;
+                if (typeof body.on === 'boolean') x.on = body.on;
+                if (typeof body.flash_mode === 'boolean') x.flash_mode = body.flash_mode;
+                if (typeof body.dim === 'number') { x.dim = body.dim; if (body.dim > 0) x.saved_dim = body.dim; }
+                if (typeof body.saved_dim === 'number') x.saved_dim = body.saved_dim;
+                if (typeof body.cct === 'number') x.cct = body.cct;
+                found = x;
+              });
+              resolve({ ok: true, light: found, encoded_frames: [] });
+            }
+          } else if (p === '/api/ble/flash_pulse') {
+            var grp = body.group || 'ALL';
+            var pulses = [];
+            (state.mockLights || []).forEach(function (x) {
+              if (x.flash_mode && (grp === 'ALL' || x.group === grp)) {
+                x.pulse_count = (x.pulse_count || 0) + 1;
+                pulses.push({ light_id: x.id, name: x.name, group: x.group, peak_dim: x.saved_dim || 80 });
+              }
+            });
+            resolve({
+              ok: true, group: grp, triggered_count: pulses.length, pulses: pulses,
+              lights: state.mockLights || [],
+              x3pro_b8_frames: { rising_hex: 'F0 B8 19 01 0F 50 50 38 12 01 A4', falling_hex: 'F0 B8 19 00 0F 50 00 38 12 00 39' }
+            });
           } else {
             resolve({ ok: true });
           }
@@ -2510,6 +2636,487 @@
           reject(err);
         }
       }, delay);
+    });
+  }
+
+  /* -------------------------------------------------- 工作区 2：协同中控 */
+  var SYN_GROUPS = ['A', 'B', 'C', 'D', 'E', 'F'];
+  var SYN_GROUP_COLORS = {
+    A: '#EF4444', B: '#22C55E', C: '#3B82F6',
+    D: '#EAB308', E: '#A855F7', F: '#06B6D4'
+  };
+  var SYN_BRAND_SHORT = {
+    godox_mesh: 'Godox Mesh',
+    godox_24g: 'Godox 2.4G',
+    zhiyun_zybl: 'Zhiyun ZYBL',
+    sidande_sis: 'Sidande SIS',
+    sidande_nor: 'Sidande Nor'
+  };
+  var synSliderTimers = {};
+
+  function bindSynergyEvents() {
+    if (state.synergy.bound) return;
+    state.synergy.bound = true;
+
+    var btnX3 = $('btn-syn-custom-x3');
+    if (btnX3) {
+      btnX3.addEventListener('click', function () {
+        setView('studio');
+        gotoStep(1);
+        state.deviceQuery = '';
+        if (els.deviceSearch) els.deviceSearch.value = '';
+        if (els.deviceSearchClear) els.deviceSearchClear.classList.add('hidden');
+        var x3Btn = document.querySelector('#device-filter-chips [data-filter="x3"]');
+        if (x3Btn) x3Btn.click();
+      });
+    }
+    var btnX3Pro = $('btn-syn-custom-x3pro');
+    if (btnX3Pro) {
+      btnX3Pro.addEventListener('click', function () {
+        setView('studio');
+        gotoStep(1);
+        var x3Btn = document.querySelector('#device-filter-chips [data-filter="x3"]');
+        if (x3Btn) x3Btn.click();
+        state.deviceQuery = 'Pro';
+        if (els.deviceSearch) els.deviceSearch.value = 'Pro';
+        if (els.deviceSearchClear) els.deviceSearchClear.classList.remove('hidden');
+        renderDevices();
+      });
+    }
+    var btnScan = $('btn-syn-scan');
+    if (btnScan) btnScan.addEventListener('click', synergyScan);
+
+    var btnPulse = $('btn-syn-pulse');
+    if (btnPulse) btnPulse.addEventListener('click', synergyFlashPulse);
+
+    var bleCard = $('synergy-ble-card');
+    if (bleCard) {
+      bleCard.addEventListener('click', function (ev) {
+        var addBtn = ev.target && ev.target.closest ? ev.target.closest('[data-add-brand]') : null;
+        if (addBtn) {
+          synergyAddLight({ brand: addBtn.getAttribute('data-add-brand') });
+          return;
+        }
+        var tile = ev.target && ev.target.closest ? ev.target.closest('[data-syn-grp-tile]') : null;
+        if (tile) {
+          var g = tile.getAttribute('data-syn-grp-tile');
+          state.synergy.activeGroup = (state.synergy.activeGroup === g) ? 'ALL' : g;
+          renderSynergyBle();
+          return;
+        }
+        var scanPick = ev.target && ev.target.closest ? ev.target.closest('[data-syn-scan-idx]') : null;
+        if (scanPick) {
+          var idx = Number(scanPick.getAttribute('data-syn-scan-idx'));
+          var dev = state.synergy.scanDevices[idx];
+          if (dev) {
+            synergyAddLight({
+              brand: dev.brand,
+              name: dev.name,
+              address: dev.address,
+              group: state.synergy.activeGroup !== 'ALL' ? state.synergy.activeGroup : (dev.recommended_group || 'A')
+            });
+          }
+          return;
+        }
+        var grpBtn = ev.target && ev.target.closest ? ev.target.closest('[data-syn-group]') : null;
+        if (grpBtn) {
+          var card1 = grpBtn.closest('[data-light-id]');
+          if (card1) synergyUpdateLight(card1.getAttribute('data-light-id'), { group: grpBtn.getAttribute('data-syn-group') }, true);
+          return;
+        }
+        var actBtn = ev.target && ev.target.closest ? ev.target.closest('[data-syn-act]') : null;
+        if (actBtn) {
+          var card2 = actBtn.closest('[data-light-id]');
+          if (!card2) return;
+          var lid = card2.getAttribute('data-light-id');
+          var act = actBtn.getAttribute('data-syn-act');
+          var light = synergyFindLight(lid);
+          if (!light) return;
+          if (act === 'toggle-flash') {
+            synergyUpdateLight(lid, { flash_mode: !light.flash_mode }, true);
+          } else if (act === 'toggle-power') {
+            synergyUpdateLight(lid, { on: !light.on }, true);
+          } else if (act === 'delete') {
+            synergyDeleteLight(lid);
+          }
+        }
+      });
+
+      bleCard.addEventListener('input', function (ev) {
+        var inp = ev.target;
+        if (!inp || !inp.getAttribute) return;
+        var kind = inp.getAttribute('data-syn-slider');
+        if (!kind) return;
+        var card = inp.closest('[data-light-id]');
+        if (!card) return;
+        var lid = card.getAttribute('data-light-id');
+        var val = Number(inp.value);
+        var out = card.querySelector('[data-syn-out="' + kind + '"]');
+        if (out) out.textContent = kind === 'cct' ? (val + 'K') : (val + '%');
+        var light = synergyFindLight(lid);
+        var payload = {};
+        if (kind === 'cct') {
+          payload.cct = val;
+        } else if (light && light.flash_mode) {
+          payload.saved_dim = Math.max(1, val);
+        } else {
+          payload.dim = val;
+        }
+        var tkey = lid + ':' + kind;
+        if (synSliderTimers[tkey]) clearTimeout(synSliderTimers[tkey]);
+        synSliderTimers[tkey] = setTimeout(function () {
+          delete synSliderTimers[tkey];
+          synergyUpdateLight(lid, payload, false);
+        }, 90);
+      });
+    }
+  }
+
+  function synergyFindLight(id) {
+    var lights = (state.synergy.ble && state.synergy.ble.lights) || [];
+    for (var i = 0; i < lights.length; i++) {
+      if (lights[i].id === id) return lights[i];
+    }
+    return null;
+  }
+
+  function loadSynergy(force) {
+    bindSynergyEvents();
+    if (state.synergy.loading) return Promise.resolve();
+    if (state.synergy.loaded && !force) {
+      renderSynergyApk();
+      renderSynergyX3();
+      renderSynergyBle();
+      return Promise.resolve();
+    }
+    state.synergy.loading = true;
+    return Promise.all([
+      apiGet('/api/android-trigger/info').catch(function () { return { ok: false }; }),
+      apiGet('/api/x3-usb/list').catch(function () { return { ok: false, items: [] }; }),
+      apiGet('/api/ble/status').catch(function () { return { ok: false, lights: [] }; })
+    ]).then(function (res) {
+      state.synergy.apk = res[0] || {};
+      state.synergy.x3usb = res[1] || { items: [] };
+      state.synergy.ble = res[2] || { lights: [] };
+      state.synergy.loaded = true;
+      state.synergy.loading = false;
+      renderSynergyApk();
+      renderSynergyX3();
+      renderSynergyBle();
+    }).catch(function () {
+      state.synergy.loading = false;
+    });
+  }
+
+  function renderSynergyApk() {
+    var apk = state.synergy.apk || {};
+    var ver = apk.version || '3.0.0';
+    var verEl = $('syn-apk-ver');
+    var dlEl = $('syn-apk-dl');
+    var sizeEl = $('syn-apk-size');
+    var shaEl = $('syn-apk-sha');
+    var capsEl = $('syn-apk-caps');
+    if (verEl) verEl.textContent = 'v' + ver;
+    if (dlEl) {
+      dlEl.href = apk.download || '/api/android-trigger/apk';
+      dlEl.setAttribute('download', 'GodoxX3FloatingTrigger-v' + ver + '.apk');
+      dlEl.classList.toggle('hidden', apk.available === false);
+      if (state.mock && !dlEl.dataset.mockBound) {
+        dlEl.dataset.mockBound = '1';
+        dlEl.addEventListener('click', function (ev) {
+          ev.preventDefault();
+          toast('info', '演示模式', '启动本地服务后可下载真实 APK');
+        });
+      }
+    }
+    if (sizeEl) sizeEl.textContent = apk.available ? fmtSize(apk.size) : '未编译';
+    if (shaEl) shaEl.textContent = apk.available ? ('SHA256 ' + shortSha(apk.sha256, 10, 8)) : '—';
+    if (capsEl) {
+      var list = apk.supports || [];
+      capsEl.innerHTML = list.map(function (c) {
+        return '<span class="hub-badge">' + ico('checkCircle', 12) + '<span>' + esc(c) + '</span></span>';
+      }).join('');
+    }
+  }
+
+  function renderSynergyX3() {
+    var x3u = state.synergy.x3usb || {};
+    var verEl = $('syn-x3-ver');
+    var gridEl = $('syn-x3-grid');
+    if (verEl) verEl.textContent = 'v' + (x3u.proto_version || 1);
+    if (!gridEl) return;
+    var items = x3u.items || [];
+    if (!items.length) {
+      gridEl.innerHTML = '<div class="syn-empty">暂无 X3 固件列表</div>';
+      return;
+    }
+    gridEl.innerHTML = items.map(function (it) {
+      return '<a class="x3-dl-item" href="' + esc(it.download) + '" download="' + esc(it.filename) + '">' +
+        '<strong>' + esc(it.label) + '</strong>' +
+        '<span>' + esc(it.available ? shortSha(it.sha256, 6, 4) : '即时生成') + ico('download', 13) + '</span>' +
+      '</a>';
+    }).join('');
+    if (state.mock) {
+      Array.prototype.forEach.call(gridEl.querySelectorAll('a'), function (a) {
+        a.addEventListener('click', function (ev) {
+          ev.preventDefault();
+          toast('info', '演示模式', '启动本地服务后可下载真实固件');
+        });
+      });
+    }
+  }
+
+  function renderSynergyGroups() {
+    var bar = $('syn-groups-bar');
+    if (!bar) return;
+    var lights = (state.synergy.ble && state.synergy.ble.lights) || [];
+    var colors = (state.synergy.ble && state.synergy.ble.group_colors) || SYN_GROUP_COLORS;
+    bar.innerHTML = SYN_GROUPS.map(function (g) {
+      var inG = lights.filter(function (l) { return l.group === g; });
+      var active = state.synergy.activeGroup === g;
+      var meta = '空闲';
+      if (inG.length) {
+        var first = inG[0];
+        var flashCnt = inG.filter(function (l) { return l.flash_mode; }).length;
+        meta = flashCnt > 0
+          ? ('闪光待命 · ' + (first.saved_dim || first.dim || 80) + '%')
+          : ((first.on ? (first.dim + '%') : 'OFF') + ' · ' + first.cct + 'K');
+      }
+      return '<button type="button" class="syn-grp-tile' + (active ? ' is-active' : '') + '" data-syn-grp-tile="' + g + '">' +
+        '<div class="g-top">' +
+          '<span class="g-id"><i class="syn-grp-dot" style="background:' + esc(colors[g] || '#6fa8a5') + '"></i>' + g + '</span>' +
+          '<span class="g-cnt">' + inG.length + ' 灯</span>' +
+        '</div>' +
+        '<div class="g-meta">' + esc(meta) + '</div>' +
+      '</button>';
+    }).join('');
+  }
+
+  function renderSynergyScan() {
+    var box = $('syn-scan-bar');
+    if (!box) return;
+    var devs = state.synergy.scanDevices || [];
+    if (!devs.length) {
+      box.classList.add('hidden');
+      box.innerHTML = '';
+      return;
+    }
+    box.classList.remove('hidden');
+    box.innerHTML = '<span class="syn-scan-label">发现 ' + devs.length + ' 台 · 点击接入</span>' +
+      devs.map(function (d, i) {
+        return '<button type="button" class="syn-scan-item" data-syn-scan-idx="' + i + '">' +
+          ico('plus', 12) + '<span>' + esc(d.name) + '</span><small>' + esc(d.rssi) + 'dBm</small>' +
+        '</button>';
+      }).join('');
+  }
+
+  function renderSynergyPulseBanner() {
+    var el = $('syn-pulse-banner');
+    if (!el) return;
+    var p = state.synergy.lastPulse;
+    if (!p) {
+      el.classList.add('hidden');
+      el.innerHTML = '';
+      return;
+    }
+    var b8 = p.x3pro_b8_frames || {};
+    el.classList.remove('hidden');
+    el.innerHTML =
+      '<span><b>脉冲完成</b> · 组 ' + esc(p.group) + ' · 触发 ' + esc(p.triggered_count) + ' 盏灯</span>' +
+      (b8.rising_hex ? '<span>B8 ↑ <b>' + esc(b8.rising_hex) + '</b></span>' : '');
+  }
+
+  function renderSynergyLights() {
+    var grid = $('syn-lights-grid');
+    if (!grid) return;
+    var lights = (state.synergy.ble && state.synergy.ble.lights) || [];
+    var grp = state.synergy.activeGroup || 'ALL';
+    var shown = grp === 'ALL' ? lights : lights.filter(function (l) { return l.group === grp; });
+    if (!shown.length) {
+      grid.innerHTML =
+        '<div class="syn-empty">' +
+          '<strong>' + (grp === 'ALL' ? '尚未接入常亮灯' : ('组 ' + grp + ' 暂无绑定灯具')) + '</strong>' +
+          '<span>点击上方「扫描」或品牌按钮添加灯具并绑定至 Group A–F</span>' +
+        '</div>';
+      return;
+    }
+    grid.innerHTML = shown.map(function (l) {
+      var dimVal = l.flash_mode ? (l.saved_dim || 80) : (l.dim || 0);
+      var dimLabel = l.flash_mode ? '峰值' : '亮度';
+      var bShort = SYN_BRAND_SHORT[l.brand] || l.brand;
+      var grpBtns = SYN_GROUPS.map(function (g) {
+        return '<button type="button" class="syn-gbtn' + (l.group === g ? ' is-active' : '') + '" data-syn-group="' + g + '">' + g + '</button>';
+      }).join('');
+      return '' +
+        '<article class="syn-light-card' + (!l.on ? ' is-off' : '') + '" data-light-id="' + esc(l.id) + '">' +
+          '<div class="syn-light-head">' +
+            '<div class="syn-light-ident">' +
+              '<b>' + esc(l.name) + '</b>' +
+              '<span class="syn-light-sub">' + esc(bShort) + ' · ' + esc(l.address) + '</span>' +
+            '</div>' +
+            '<div class="syn-light-ctrls">' +
+              '<button type="button" class="syn-chip-btn' + (l.flash_mode ? ' is-on' : '') + '" data-syn-act="toggle-flash" title="闪光同步模式">' +
+                ico('bolt', 11) + '<span>' + (l.flash_mode ? '闪光同步' : '常亮') + '</span>' +
+              '</button>' +
+              '<button type="button" class="syn-chip-btn' + (l.on ? ' is-power-on' : '') + '" data-syn-act="toggle-power">' +
+                (l.on ? 'ON' : 'OFF') +
+              '</button>' +
+              '<button type="button" class="syn-chip-btn is-del" data-syn-act="delete" aria-label="移除">' +
+                ico('trash', 12) +
+              '</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="syn-light-grps" role="group" aria-label="绑定分组">' + grpBtns + '</div>' +
+          '<label class="syn-slider-row">' +
+            '<span>' + dimLabel + '</span>' +
+            '<input type="range" min="' + (l.flash_mode ? 1 : 0) + '" max="100" step="1" value="' + esc(dimVal) + '" data-syn-slider="dim">' +
+            '<output data-syn-out="dim">' + esc(dimVal) + '%</output>' +
+          '</label>' +
+          '<label class="syn-slider-row">' +
+            '<span>色温</span>' +
+            '<input type="range" min="2500" max="10000" step="100" value="' + esc(l.cct || 5600) + '" data-syn-slider="cct">' +
+            '<output data-syn-out="cct">' + esc(l.cct || 5600) + 'K</output>' +
+          '</label>' +
+          '<div class="syn-hex-line">' +
+            '<span class="syn-hex-code" title="' + esc(l.last_frame_hex || '') + '">' + esc(l.last_frame_hex || '—') + '</span>' +
+            '<span class="syn-pulse-cnt">×' + esc(l.pulse_count || 0) + '</span>' +
+          '</div>' +
+        '</article>';
+    }).join('');
+  }
+
+  function renderSynergyBle() {
+    var ble = state.synergy.ble || {};
+    var lights = ble.lights || [];
+    var modeEl = $('syn-ble-mode');
+    if (modeEl) {
+      modeEl.textContent = (ble.bleak_available ? 'BLE 实时' : '协议仿真') + ' · ' + lights.length + ' 灯';
+    }
+    var pulseBtn = $('btn-syn-pulse');
+    if (pulseBtn) {
+      var lbl = state.synergy.activeGroup === 'ALL' ? '联合爆闪' : ('联合爆闪 · 组 ' + state.synergy.activeGroup);
+      pulseBtn.innerHTML = ico('bolt', 14) + '<span>' + esc(lbl) + '</span>';
+    }
+    renderSynergyGroups();
+    renderSynergyScan();
+    renderSynergyPulseBanner();
+    renderSynergyLights();
+  }
+
+  function synergyScan() {
+    if (state.synergy.scanning) return;
+    state.synergy.scanning = true;
+    var btn = $('btn-syn-scan');
+    if (btn) btn.disabled = true;
+    apiPost('/api/ble/scan', { timeout: 3.0, brand: 'all' }).then(function (res) {
+      state.synergy.scanDevices = res.devices || [];
+      renderSynergyScan();
+      toast('success', '扫描完成', '发现 ' + state.synergy.scanDevices.length + ' 台设备');
+    }).catch(function (err) {
+      toast('error', '扫描失败', err.message || '');
+    }).then(function () {
+      state.synergy.scanning = false;
+      if (btn) btn.disabled = false;
+    });
+  }
+
+  function synergyAddLight(spec) {
+    var grp = spec.group;
+    if (!grp) {
+      if (state.synergy.activeGroup && state.synergy.activeGroup !== 'ALL') {
+        grp = state.synergy.activeGroup;
+      } else {
+        grp = SYN_GROUPS[state.synergy.brandCounter % SYN_GROUPS.length];
+        state.synergy.brandCounter += 1;
+      }
+    }
+    var payload = Object.assign({
+      brand: 'godox_mesh',
+      group: grp,
+      on: true,
+      dim: 80,
+      saved_dim: 80,
+      cct: 5600,
+      flash_mode: true
+    }, spec, { group: grp });
+    apiPost('/api/ble/lights', payload).then(function (res) {
+      if (!state.synergy.ble) state.synergy.ble = { lights: [] };
+      var lights = state.synergy.ble.lights || [];
+      var nl = res.light;
+      if (nl) {
+        var idx = -1;
+        for (var i = 0; i < lights.length; i++) if (lights[i].id === nl.id) idx = i;
+        if (idx >= 0) lights[idx] = nl; else lights.push(nl);
+        state.synergy.ble.lights = lights;
+      }
+      renderSynergyBle();
+    }).catch(function (err) {
+      toast('error', '添加失败', err.message || '');
+    });
+  }
+
+  function synergyUpdateLight(lightId, patch, fullRender) {
+    apiPost('/api/ble/lights/' + encodeURIComponent(lightId) + '/config', patch).then(function (res) {
+      var nl = res.light;
+      if (nl && state.synergy.ble && Array.isArray(state.synergy.ble.lights)) {
+        for (var i = 0; i < state.synergy.ble.lights.length; i++) {
+          if (state.synergy.ble.lights[i].id === nl.id) {
+            state.synergy.ble.lights[i] = nl;
+            break;
+          }
+        }
+      }
+      if (fullRender) {
+        renderSynergyBle();
+      } else if (nl) {
+        renderSynergyGroups();
+        var card = document.querySelector('.syn-light-card[data-light-id="' + lightId + '"]');
+        if (card) {
+          var hexEl = card.querySelector('.syn-hex-code');
+          if (hexEl) {
+            hexEl.textContent = nl.last_frame_hex || '—';
+            hexEl.title = nl.last_frame_hex || '';
+          }
+        }
+      }
+    }).catch(function (err) {
+      toast('error', '调参失败', err.message || '');
+    });
+  }
+
+  function synergyDeleteLight(lightId) {
+    apiDelete('/api/ble/lights/' + encodeURIComponent(lightId)).then(function () {
+      if (state.synergy.ble && Array.isArray(state.synergy.ble.lights)) {
+        state.synergy.ble.lights = state.synergy.ble.lights.filter(function (l) { return l.id !== lightId; });
+      }
+      renderSynergyBle();
+    }).catch(function (err) {
+      toast('error', '移除失败', err.message || '');
+    });
+  }
+
+  function synergyFlashPulse() {
+    var grp = state.synergy.activeGroup || 'ALL';
+    apiPost('/api/ble/flash_pulse', { group: grp, fire_cmd: 'shutter_fire' }).then(function (res) {
+      state.synergy.lastPulse = res;
+      if (Array.isArray(res.lights) && state.synergy.ble) {
+        state.synergy.ble.lights = res.lights;
+      }
+      renderSynergyBle();
+      var pulses = res.pulses || [];
+      if (!pulses.length) {
+        toast('info', '未命中闪光待命灯具', '请先添加灯具并开启「闪光同步」');
+        return;
+      }
+      pulses.forEach(function (p) {
+        var card = document.querySelector('.syn-light-card[data-light-id="' + p.light_id + '"]');
+        if (card) {
+          card.classList.add('is-flashing');
+          setTimeout(function () { card.classList.remove('is-flashing'); }, 460);
+        }
+      });
+    }).catch(function (err) {
+      toast('error', '爆闪失败', err.message || '');
     });
   }
 
@@ -2545,6 +3152,7 @@
 
     bindEvents();
     bindWizard();
+    bindSynergyEvents();
     if (window.StudioIcons && typeof window.StudioIcons.hydrate === 'function') {
       window.StudioIcons.hydrate(document);
     }
@@ -2555,9 +3163,9 @@
     if (state.mock) {
       if (els.mockBadge) els.mockBadge.classList.remove('hidden');
       if (els.mockBanner) els.mockBanner.classList.remove('hidden');
-      setStatus('online', '演示模式 · 内置数据');
+      setStatus('online', '演示模式');
     } else {
-      setStatus('loading', '连接服务…');
+      setStatus('loading', '连接中');
     }
 
     bootData();
@@ -2569,6 +3177,7 @@
     apiFetch: apiFetch,
     apiGet: apiGet,
     apiPost: apiPost,
+    apiDelete: apiDelete,
     esc: esc,
     ico: ico,
     fmtSize: fmtSize,
@@ -2579,6 +3188,7 @@
     openModal: openModal,
     closeModal: closeModal,
     setView: setView,
+    loadSynergy: loadSynergy,
     deviceById: deviceById,
     getDeviceUsage: getDeviceUsage,
     renderCatalog: renderCatalog,

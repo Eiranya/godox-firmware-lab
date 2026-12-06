@@ -4,117 +4,101 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark">
-<meta name="theme-color" content="#0a0a0c">
+<meta name="theme-color" content="#0b0d12">
 <meta name="robots" content="noindex, nofollow">
-<title>神牛密钥工坊 · Godox Key Studio</title>
-<meta name="description" content="神牛（Godox）2.4 GHz 私有同步字固件工坊：设备选型、密钥校验、原位补丁与硬件联调。">
+<title>神牛密钥工坊 · Aurora Godox Studio</title>
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
 <style>
-  html, body { margin:0; background:#0a0a0c; color:#f3f0ea; }
+  html, body { margin:0; background:#0b0d12; color:#f3f4f6; }
   .boot {
     position:fixed; inset:0; z-index:200; display:grid; place-items:center; padding:24px;
     background:
-      radial-gradient(900px 480px at 72% -12%, rgba(255,171,51,.09), transparent 60%),
-      radial-gradient(700px 420px at 0% 8%, rgba(143,179,255,.04), transparent 62%),
-      #0a0a0c;
+      radial-gradient(circle at 20% 15%, rgba(111,168,165,.14), transparent 42%),
+      radial-gradient(circle at 80% 85%, rgba(226,186,200,.10), transparent 45%),
+      #0b0d12;
   }
   .boot-card {
-    display:flex; flex-direction:column; align-items:center; gap:16px; text-align:center;
-    padding:36px 46px; border-radius:18px; border:1px solid rgba(255,255,255,.08);
-    background:#111114; box-shadow:0 40px 90px -50px #000;
+    display:flex; flex-direction:column; align-items:center; gap:14px; text-align:center;
+    padding:34px 44px; border-radius:24px; border:1px solid rgba(255,255,255,.08);
+    background:rgba(20,24,33,.82); backdrop-filter:blur(20px);
+    box-shadow:0 25px 50px -12px rgba(0,0,0,.35);
   }
-  .boot-mark {
-    display:grid; place-items:center; width:46px; height:46px; border-radius:12px;
-    background:linear-gradient(160deg,#ffc76b,#ffa02b);
-    box-shadow:0 0 0 1px rgba(255,182,74,.35), inset 0 1px 0 rgba(255,255,255,.4);
+  .boot-pill {
+    display:inline-flex; align-items:center; gap:8px; padding:4px 12px; border-radius:9999px;
+    background:rgba(255,255,255,.05); border:1px solid rgba(255,255,255,.10);
+    font:600 11px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif; letter-spacing:.2em; color:#7dd3cf;
   }
-  .boot-mark svg { width:28px; height:28px; }
+  .boot-pill i { width:6px; height:6px; border-radius:9999px; background:#34d399; display:block; }
   .boot strong {
-    font:600 15px/1.3 "Segoe UI","Microsoft YaHei UI","Microsoft YaHei",sans-serif;
-    letter-spacing:.08em;
+    font:700 16px/1.3 system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    letter-spacing:.04em; color:#fff;
   }
   .boot-bar { width:152px; height:2px; border-radius:2px; background:rgba(255,255,255,.09); overflow:hidden; }
   .boot-bar i {
-    display:block; width:42%; height:100%; border-radius:2px; background:#ffb64a;
+    display:block; width:42%; height:100%; border-radius:2px; background:#6fa8a5;
     animation:bootload 1.1s ease-in-out infinite;
   }
   @keyframes bootload { 0% { transform:translateX(-100%); } 100% { transform:translateX(350%); } }
-  .boot p {
-    margin:0; font:400 12px/1.6 "Segoe UI","Microsoft YaHei UI","Microsoft YaHei",sans-serif;
-    color:#8b8780; max-width:340px;
-  }
+  .boot p { margin:0; font:400 12px/1.5 system-ui,sans-serif; color:#9ca3af; }
   .boot.boot-error .boot-bar { display:none; }
-  .boot.boot-error p { color:#ff8592; }
+  .boot.boot-error p { color:#f87171; }
   html.booting body { overflow:hidden; }
   html.booting #app { visibility:hidden; }
   html:not(.booting) .boot { display:none; }
   .noscript {
-    position:fixed; inset:0; display:grid; place-items:center; background:#0a0a0c; color:#f3f0ea;
-    padding:24px; font:400 15px/1.7 "Microsoft YaHei",sans-serif; z-index:300; text-align:center;
+    position:fixed; inset:0; display:grid; place-items:center; background:#0b0d12; color:#f3f4f6;
+    padding:24px; font:400 14px/1.6 "Microsoft YaHei",sans-serif; z-index:300; text-align:center;
   }
 </style>
 </head>
 <body>
 <div class="boot" id="boot" role="status" aria-live="polite">
   <div class="boot-card">
-    <span class="boot-mark" aria-hidden="true">
-      <svg viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
-        <circle cx="11.6" cy="16" r="5.1" stroke="#1a1205" stroke-width="2.6"/>
-        <path d="M16.9 16h10.3M22.4 16v4.2M26.4 16v3.2" stroke="#1a1205" stroke-width="2.6" stroke-linecap="round"/>
-      </svg>
-    </span>
+    <span class="boot-pill"><i></i>AURORA STUDIO</span>
     <strong>神牛密钥工坊</strong>
     <span class="boot-bar" aria-hidden="true"><i></i></span>
-    <p id="boot-msg">正在载入工作台…</p>
+    <p id="boot-msg">连接本地引擎…</p>
   </div>
 </div>
-<noscript><div class="noscript">需要启用 JavaScript 才能使用「神牛密钥工坊」。</div></noscript>
+<noscript><div class="noscript">请启用 JavaScript。</div></noscript>
 
-<div class="ambient" aria-hidden="true"><span class="ambient-beam"></span><span class="ambient-grid"></span></div>
+<div class="ambient" aria-hidden="true"><span class="ambient-beam"></span></div>
 
 <div id="app" class="app">
   <header class="topbar">
     <div class="topbar-inner">
-      <a class="brand" href="./" aria-label="神牛密钥工坊">
-        <span class="brand-mark" aria-hidden="true">
-          <svg viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
-            <circle cx="11.6" cy="16" r="5.1" stroke="#1a1205" stroke-width="2.6"/>
-            <path d="M16.9 16h10.3M22.4 16v4.2M26.4 16v3.2" stroke="#1a1205" stroke-width="2.6" stroke-linecap="round"/>
-          </svg>
-        </span>
-        <span class="brand-text">
-          <span class="brand-code">GODOX · KEY STUDIO</span>
-          <span class="brand-name">2.4 GHz 私有同步字工坊</span>
-        </span>
+      <a class="brand-pill" href="./" aria-label="神牛密钥工坊">
+        <span class="brand-pill-dot" aria-hidden="true"></span>
+        <span>Aurora · Godox Studio</span>
       </a>
-      <nav class="mode-nav" id="mode-nav" role="tablist" aria-label="工作区切换">
+      <nav class="mode-nav" id="mode-nav" role="tablist" aria-label="工作区">
         <button type="button" class="mode-tab is-active" role="tab" aria-selected="true" data-view="studio" id="tab-studio">
           <span class="nav-ico" data-ico="studio" data-size="14"></span>
           <span>固件定制</span>
         </button>
+        <button type="button" class="mode-tab" role="tab" aria-selected="false" data-view="synergy" id="tab-synergy">
+          <span class="nav-ico" data-ico="layers" data-size="14"></span>
+          <span>协同中控</span>
+        </button>
         <button type="button" class="mode-tab" role="tab" aria-selected="false" data-view="catalog" id="tab-catalog">
           <span class="nav-ico" data-ico="shieldCheck" data-size="14"></span>
-          <span>功能与影响清单</span>
+          <span>设备清单</span>
         </button>
       </nav>
       <div class="topbar-meta">
         <span class="badge-mock hidden" id="mock-badge">
           <span data-ico="shieldCheck" data-size="13"></span>
-          <span>MOCK 演示</span>
+          <span>MOCK</span>
         </span>
         <span class="status-chip is-loading" id="status-chip" role="status">
           <span class="status-dot" aria-hidden="true"></span>
-          <span id="status-text">连接服务…</span>
+          <span id="status-text">连接中</span>
         </span>
-        <span class="meta-chip" id="device-count-chip" title="已识别设备数量">
+        <span class="meta-chip" id="device-count-chip">
           <span data-ico="bolt" data-size="13"></span>
-          <b id="device-count">—</b><span class="meta-label">台设备</span>
+          <b id="device-count">—</b>
         </span>
-        <a class="meta-chip" id="btn-android-apk" href="/api/android-trigger/apk" download="GodoxX3FloatingTrigger-debug.apk" title="下载兼容 X3 (Type-C) 与 X3 Pro (蓝牙) 的 Android 悬浮窗引闪 App" style="text-decoration:none;cursor:pointer;border-color:rgba(255,182,74,.38);color:#ffd284;">
-          <span data-ico="bolt" data-size="13"></span>
-          <span>手机悬浮引闪 APK</span>
-        </a>
-        <button type="button" class="icon-btn" id="btn-refresh" title="刷新设备目录与服务状态" aria-label="刷新服务状态与数据">
+        <button type="button" class="icon-btn" id="btn-refresh" title="刷新" aria-label="刷新">
           <span data-ico="refresh" data-size="15"></span>
         </button>
       </div>
@@ -123,318 +107,367 @@
 
   <div class="mock-banner hidden" id="mock-banner">
     <span class="mock-banner-icon" data-ico="info" data-size="16" aria-hidden="true"></span>
-    <p><strong>演示模式</strong> · 使用内置离线模型，无后端生成</p>
-    <a class="btn btn-ghost btn-xs" href="./">退出演示</a>
+    <p><strong>演示模式</strong> · 离线只读</p>
+    <a class="btn btn-ghost btn-xs" href="./">退出</a>
   </div>
 
   <main class="page">
+    <!-- ==================== 工作区 1：固件定制 ==================== -->
     <div id="view-studio" class="studio-view">
-    <section class="hero hero-compact" aria-labelledby="hero-title">
-      <div class="hero-copy">
-        <p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>PRIVATE SYNC WORD STUDIO</p>
-        <h1 id="hero-title">神牛密钥工坊</h1>
-        <ul class="hero-tags">
-          <li>非官方开源研究工具</li>
-          <li>V9.1.2 独立 KEY 菜单</li>
-          <li>三层 SPECK 抗重放</li>
-          <li>16 组 · 1/1024..1.1/1</li>
-          <li>原厂功能零占用</li>
-        </ul>
-      </div>
-      <ol class="flow" aria-label="使用流程">
-        <li class="flow-step" id="step-devices">
+      <ol class="aurora-stepper" aria-label="固件定制流程">
+        <li class="flow-step is-active" id="step-devices" data-wiz-jump="1">
           <span class="flow-idx" aria-hidden="true">01</span>
-          <div class="flow-copy"><b>选择设备</b><small id="step-devices-note">待勾选</small></div>
+          <div class="flow-copy"><b>选择设备</b><small id="step-devices-note">0</small></div>
         </li>
-        <li class="flow-step" id="step-key">
+        <li class="flow-step" id="step-key" data-wiz-jump="2">
           <span class="flow-idx" aria-hidden="true">02</span>
-          <div class="flow-copy"><b>设置密钥</b><small id="step-key-note">4 位 HEX</small></div>
+          <div class="flow-copy"><b>密钥与选项</b><small id="step-key-note">HEX</small></div>
         </li>
-        <li class="flow-step" id="step-build">
+        <li class="flow-step" id="step-build" data-wiz-jump="3">
           <span class="flow-idx" aria-hidden="true">03</span>
-          <div class="flow-copy"><b>导出固件</b><small id="step-build-note">待生成</small></div>
+          <div class="flow-copy"><b>生成导出</b><small id="step-build-note">—</small></div>
         </li>
       </ol>
-    </section>
 
-    <!-- 步骤 01：选择设备 -->
-    <section class="wizard-step" id="wiz-step-1" data-wiz-step="1" aria-labelledby="devices-title">
-    <section class="panel panel-devices" id="panel-devices" aria-labelledby="devices-title">
-      <header class="panel-head">
-        <div class="panel-title">
-          <span class="step-no" aria-hidden="true">01</span>
-          <div class="panel-heading">
-            <h2 id="devices-title">选择设备</h2>
-          </div>
-          <span class="pill" id="selected-badge">已选 0 台</span>
-        </div>
-        <div class="panel-actions">
-          <button class="btn btn-ghost btn-sm" id="btn-select-all" type="button">
-            <span data-ico="checkCircle" data-size="14"></span>
-            <span>全选就绪</span>
-          </button>
-          <button class="btn btn-ghost btn-sm" id="btn-clear-select" type="button">
-            <span data-ico="close" data-size="14"></span>
-            <span>清空</span>
-          </button>
-        </div>
-      </header>
-      <div class="device-filter-bar" id="device-filter-bar" aria-label="设备搜索与系列筛选">
-        <div class="device-search-wrap">
-          <span class="search-ico" data-ico="search" data-size="14"></span>
-          <input type="search" id="device-search" class="device-search-input" placeholder="搜索型号 / ID / 固件版本…" autocomplete="off" spellcheck="false">
-          <button type="button" id="device-search-clear" class="device-search-clear hidden" aria-label="清空搜索">
-            <span data-ico="close" data-size="12"></span>
-          </button>
-        </div>
-        <div class="device-filter-chips" id="device-filter-chips" role="group" aria-label="系列快捷筛选">
-          <button type="button" class="filter-pill is-active" data-filter="all">全部</button>
-          <button type="button" class="filter-pill" data-filter="x3">X3</button>
-          <button type="button" class="filter-pill" data-filter="x2t">X2T</button>
-          <button type="button" class="filter-pill" data-filter="xpro">XPro</button>
-          <button type="button" class="filter-pill" data-filter="ad">AD</button>
-          <button type="button" class="filter-pill" data-filter="v1">V1·V100</button>
-          <button type="button" class="filter-pill" data-filter="v860">V860</button>
-          <button type="button" class="filter-pill" data-filter="tt">TT·V350</button>
-          <button type="button" class="filter-pill filter-pill-ready" data-filter="ready">仅看就绪</button>
-        </div>
-        <div class="device-filter-tools">
-          <span class="device-filter-meta mono" id="device-filter-meta"></span>
-          <span class="fw-sync-status mono hidden" id="fw-sync-status" aria-live="polite"></span>
-          <button type="button" class="btn btn-soft btn-amber btn-xs" id="btn-auto-fetch-fw" title="从神牛官网自动拉取缺失原厂固件并校验 SHA-256">
-            <span data-ico="cloudDownload" data-size="13"></span>
-            <span id="btn-auto-fetch-label">拉取官方固件</span>
-          </button>
-        </div>
-      </div>
-      <div class="devices-grid" id="devices-grid" data-testid="device-grid" aria-live="polite"></div>
-      <div class="empty hidden" id="devices-empty"></div>
-    </section>
-    <nav class="wizard-nav" data-wiz-nav="1" aria-label="步骤 1 导航">
-      <a class="btn btn-ghost btn-sm" href="#panel-history" id="btn-jump-history">
-        <span data-ico="clock" data-size="14"></span>
-        <span>生成历史</span>
-      </a>
-      <button class="btn btn-primary" type="button" data-wiz-next="1" disabled>下一步：设置密钥</button>
-    </nav>
-    </section>
-
-    <!-- 步骤 02：设置密钥 -->
-    <section class="wizard-step" id="wiz-step-2" data-wiz-step="2" aria-labelledby="key-title" hidden>
-    <div class="workbench">
-      <div class="workbench-main">
-        <section class="panel panel-key" id="panel-key" aria-labelledby="key-title">
+      <!-- 步骤 01：选择设备 -->
+      <section class="wizard-step" id="wiz-step-1" data-wiz-step="1" aria-labelledby="devices-title">
+        <section class="panel panel-devices" id="panel-devices" aria-labelledby="devices-title">
           <header class="panel-head">
             <div class="panel-title">
-              <span class="step-no" aria-hidden="true">02</span>
-              <div class="panel-heading">
-                <h2 id="key-title">自定义密钥</h2>
-              </div>
-              <span class="pill pill-amber">16-bit SYNC</span>
+              <span class="step-no" aria-hidden="true">01</span>
+              <div class="panel-heading"><h2 id="devices-title">设备</h2></div>
+              <span class="pill" id="selected-badge">已选 0 台</span>
+            </div>
+            <div class="panel-actions">
+              <button class="btn btn-ghost btn-sm" id="btn-select-all" type="button">
+                <span data-ico="checkCircle" data-size="14"></span>
+                <span>全选就绪</span>
+              </button>
+              <button class="btn btn-ghost btn-sm" id="btn-clear-select" type="button">
+                <span data-ico="close" data-size="14"></span>
+                <span>清空</span>
+              </button>
             </div>
           </header>
-          <label class="key-field-label" for="key-input">私有同步字（4 位十六进制）</label>
-          <div class="key-console">
-            <div class="key-console-main">
-              <div class="key-field" id="key-field">
-                <span class="key-prefix" aria-hidden="true">0x</span>
-                <input id="key-input" class="key-input" type="text" inputmode="text" autocomplete="off"
-                       autocapitalize="characters" spellcheck="false" maxlength="4" placeholder="D798"
-                       aria-describedby="key-status" data-testid="key-input">
-                <span class="key-target" id="key-target">未选设备</span>
-              </div>
-              <p class="key-status" id="key-status" role="status" aria-live="polite">
-                <span class="key-status-icon" id="key-status-icon" aria-hidden="true"><span class="status-dot"></span></span>
-                <span id="key-status-text">0-9 / A-F · 4 位</span>
-              </p>
-              <div class="key-suggest hidden" id="key-suggest"></div>
-            </div>
-            <div class="key-console-actions">
-              <button class="btn btn-soft" id="btn-random" type="button" data-testid="key-random">
-                <span data-ico="shuffle" data-size="15"></span>
-                <span>随机密钥</span>
+          <div class="device-filter-bar" id="device-filter-bar">
+            <div class="device-search-wrap">
+              <span class="search-ico" data-ico="search" data-size="14"></span>
+              <input type="search" id="device-search" class="device-search-input" placeholder="型号 / ID…" autocomplete="off" spellcheck="false">
+              <button type="button" id="device-search-clear" class="device-search-clear hidden" aria-label="清空搜索">
+                <span data-ico="close" data-size="12"></span>
               </button>
-              <button class="btn btn-soft btn-amber" id="btn-derive" type="button" data-testid="key-passphrase">
-                <span data-ico="lock" data-size="15"></span>
-                <span>口令派生</span>
+            </div>
+            <div class="device-filter-chips" id="device-filter-chips" role="group">
+              <button type="button" class="filter-pill is-active" data-filter="all">全部</button>
+              <button type="button" class="filter-pill" data-filter="x3">X3</button>
+              <button type="button" class="filter-pill" data-filter="x2t">X2T</button>
+              <button type="button" class="filter-pill" data-filter="xpro">XPro</button>
+              <button type="button" class="filter-pill" data-filter="ad">AD</button>
+              <button type="button" class="filter-pill" data-filter="v1">V1·V100</button>
+              <button type="button" class="filter-pill" data-filter="v860">V860</button>
+              <button type="button" class="filter-pill" data-filter="tt">TT·V350</button>
+              <button type="button" class="filter-pill filter-pill-ready" data-filter="ready">就绪</button>
+            </div>
+            <div class="device-filter-tools">
+              <span class="device-filter-meta mono" id="device-filter-meta"></span>
+              <span class="fw-sync-status mono hidden" id="fw-sync-status" aria-live="polite"></span>
+              <button type="button" class="btn btn-soft btn-amber btn-xs" id="btn-auto-fetch-fw">
+                <span data-ico="cloudDownload" data-size="13"></span>
+                <span id="btn-auto-fetch-label">拉取官方固件</span>
               </button>
             </div>
           </div>
-          <div class="key-stats">
-            <div class="key-stat"><span>SYNC1 (Reg04)</span><b id="stat-sync1">—</b></div>
-            <div class="key-stat"><span>SYNC0 (Reg05)</span><b id="stat-sync0">—</b></div>
-            <div class="key-stat"><span>DEC</span><b id="stat-decimal">—</b></div>
+          <div class="devices-grid" id="devices-grid" data-testid="device-grid" aria-live="polite"></div>
+          <div class="empty hidden" id="devices-empty"></div>
+        </section>
+        <nav class="wizard-nav" data-wiz-nav="1" style="justify-content:flex-end;">
+          <button class="btn btn-primary" type="button" data-wiz-next="1" disabled>下一步</button>
+        </nav>
+      </section>
+
+      <!-- 步骤 02：密钥与增强选项 -->
+      <section class="wizard-step" id="wiz-step-2" data-wiz-step="2" aria-labelledby="key-title" hidden>
+        <div class="workbench">
+          <div class="workbench-main">
+            <section class="panel panel-key" id="panel-key" aria-labelledby="key-title">
+              <header class="panel-head">
+                <div class="panel-title">
+                  <span class="step-no" aria-hidden="true">02</span>
+                  <div class="panel-heading"><h2 id="key-title">私有密钥</h2></div>
+                  <span class="pill pill-amber">16-BIT SYNC</span>
+                </div>
+              </header>
+              <label class="key-field-label" for="key-input">SYNC WORD (HEX)</label>
+              <div class="key-console">
+                <div class="key-console-main">
+                  <div class="key-field" id="key-field">
+                    <span class="key-prefix" aria-hidden="true">0x</span>
+                    <input id="key-input" class="key-input" type="text" inputmode="text" autocomplete="off"
+                           autocapitalize="characters" spellcheck="false" maxlength="4" placeholder="D798"
+                           aria-describedby="key-status" data-testid="key-input">
+                    <span class="key-target" id="key-target">0</span>
+                  </div>
+                  <p class="key-status" id="key-status" role="status" aria-live="polite">
+                    <span class="key-status-icon" id="key-status-icon" aria-hidden="true"><span class="status-dot"></span></span>
+                    <span id="key-status-text">4 位 HEX</span>
+                  </p>
+                  <div class="key-suggest hidden" id="key-suggest"></div>
+                </div>
+                <div class="key-console-actions">
+                  <button class="btn btn-soft" id="btn-random" type="button" data-testid="key-random">
+                    <span data-ico="shuffle" data-size="15"></span>
+                    <span>随机</span>
+                  </button>
+                  <button class="btn btn-soft btn-amber" id="btn-derive" type="button" data-testid="key-passphrase">
+                    <span data-ico="lock" data-size="15"></span>
+                    <span>口令</span>
+                  </button>
+                </div>
+              </div>
+              <div class="key-stats">
+                <div class="key-stat"><span>SYNC1</span><b id="stat-sync1">—</b></div>
+                <div class="key-stat"><span>SYNC0</span><b id="stat-sync0">—</b></div>
+                <div class="key-stat"><span>DEC</span><b id="stat-decimal">—</b></div>
+              </div>
+              <details class="rules" id="key-rules">
+                <summary>
+                  <span class="rules-sum-title"><span data-ico="shield" data-size="14"></span><span>屏蔽同步字表</span></span>
+                  <span data-ico="chevronDown" data-size="15"></span>
+                </summary>
+                <div class="rules-body">
+                  <p id="rules-note">自动避开保留字与原厂公开公式 50024/(ID+1)。</p>
+                  <div class="rules-group">
+                    <span class="rules-label">保留字</span>
+                    <div class="chip-row" id="forbidden-chips"></div>
+                  </div>
+                  <div class="rules-group">
+                    <span class="rules-label">原厂同步字</span>
+                    <div class="chip-row chip-row-scroll" id="public-chips"></div>
+                  </div>
+                </div>
+              </details>
+            </section>
           </div>
-          <details class="rules" id="key-rules">
-            <summary>
-              <span class="rules-sum-title"><span data-ico="shield" data-size="14"></span><span>保留值与原厂同步字屏蔽表</span></span>
-              <span data-ico="chevronDown" data-size="15"></span>
-            </summary>
-            <div class="rules-body">
-              <p id="rules-note">禁止与保留字或原厂 ID 公式 50024/(ID+1) 重合。</p>
-              <div class="rules-group">
-                <span class="rules-label">保留字</span>
-                <div class="chip-row" id="forbidden-chips"></div>
+
+          <aside class="workbench-side">
+            <section class="panel" id="panel-options" aria-labelledby="options-title">
+              <header class="panel-head">
+                <div class="panel-title">
+                  <span class="panel-icon" data-ico="sliders" data-size="15" aria-hidden="true"></span>
+                  <div class="panel-heading"><h2 id="options-title">选项</h2></div>
+                </div>
+              </header>
+              <div class="switch-list">
+                <label class="switch-row">
+                  <span class="switch-copy">
+                    <span class="switch-title">Unicorn 离线验证</span>
+                  </span>
+                  <input type="checkbox" id="opt-verify" data-testid="opt-verify" checked>
+                  <span class="switch" aria-hidden="true"></span>
+                </label>
+                <label class="switch-row">
+                  <span class="switch-copy">
+                    <span class="switch-title">G3 容器备用件</span>
+                  </span>
+                  <input type="checkbox" id="opt-container" data-testid="opt-container">
+                  <span class="switch" aria-hidden="true"></span>
+                </label>
               </div>
-              <div class="rules-group">
-                <span class="rules-label">原厂公开同步字</span>
-                <div class="chip-row chip-row-scroll" id="public-chips"></div>
-              </div>
+              <div id="device-options-root" class="dev-options-root hidden" aria-live="polite"></div>
+            </section>
+
+            <section class="panel panel-generate" id="panel-generate" aria-labelledby="generate-title">
+              <header class="panel-head">
+                <div class="panel-title">
+                  <span class="step-no" aria-hidden="true">03</span>
+                  <div class="panel-heading"><h2 id="generate-title">导出</h2></div>
+                </div>
+              </header>
+              <dl class="summary" id="generate-summary">
+                <div><dt>设备</dt><dd id="sum-devices">—</dd></div>
+                <div><dt>密钥</dt><dd id="sum-key" class="mono">—</dd></div>
+                <div><dt>验证</dt><dd id="sum-verify">开</dd></div>
+                <div><dt>容器</dt><dd id="sum-container">关</dd></div>
+              </dl>
+              <button class="btn btn-primary btn-generate" id="btn-generate" type="button" disabled data-testid="generate-btn">
+                <span class="btn-spinner hidden" id="generate-spinner" aria-hidden="true"></span>
+                <span class="btn-icon" data-ico="bolt" data-size="16" aria-hidden="true"></span>
+                <span id="generate-label">生成固件</span>
+                <kbd class="kbd">Enter</kbd>
+              </button>
+              <p class="generate-hint" id="generate-hint"></p>
+            </section>
+          </aside>
+        </div>
+        <nav class="wizard-nav" data-wiz-nav="2">
+          <button class="btn btn-ghost btn-sm" type="button" data-wiz-back="1">
+            <span data-ico="arrowLeft" data-size="14"></span>
+            <span>返回</span>
+          </button>
+          <span class="wizard-nav-hint" id="wiz2-hint"></span>
+        </nav>
+      </section>
+
+      <!-- 步骤 03：生成结果 -->
+      <section class="wizard-step" id="wiz-step-3" data-wiz-step="3" aria-labelledby="result-title" hidden>
+        <section class="panel" id="panel-result" data-testid="results" aria-labelledby="result-title" aria-live="polite">
+          <header class="panel-head">
+            <div class="panel-title">
+              <span class="panel-icon accent-ok" data-ico="checkCircle" data-size="16" aria-hidden="true"></span>
+              <div class="panel-heading"><h2 id="result-title">产出</h2></div>
+              <span class="pill" id="result-pill">—</span>
             </div>
-          </details>
+            <div class="panel-actions" id="result-actions"></div>
+          </header>
+          <div id="result-root"></div>
+          <nav class="wizard-nav" data-wiz-nav="3">
+            <button class="btn btn-ghost btn-sm" type="button" data-wiz-back="2">
+              <span data-ico="arrowLeft" data-size="14"></span>
+              <span>修改密钥</span>
+            </button>
+            <button class="btn btn-soft btn-sm" type="button" data-wiz-restart="1">
+              <span data-ico="refresh" data-size="14"></span>
+              <span>重新选择</span>
+            </button>
+          </nav>
+        </section>
+      </section>
+
+      <details class="history-drawer" id="history-drawer">
+        <summary>
+          <span class="history-sum-left"><span data-ico="clock" data-size="15"></span><b>历史</b></span>
+        </summary>
+        <section class="panel" id="panel-history" aria-labelledby="history-title">
+          <header class="panel-head">
+            <div class="panel-title">
+              <span class="panel-icon" data-ico="clock" data-size="15" aria-hidden="true"></span>
+              <div class="panel-heading"><h2 id="history-title">生成记录</h2></div>
+              <span class="pill" id="history-count">—</span>
+            </div>
+            <div class="panel-actions">
+              <button class="btn btn-ghost btn-sm" id="btn-refresh-history" type="button">
+                <span data-ico="refresh" data-size="14"></span>
+                <span>刷新</span>
+              </button>
+            </div>
+          </header>
+          <div id="history-root"></div>
+        </section>
+      </details>
+    </div>
+
+    <!-- ==================== 工作区 2：协同中控（App + X3 固件 + 蓝牙/Type-C 联调） ==================== -->
+    <section id="view-synergy" class="studio-view" aria-label="协同中控" hidden>
+      <div class="synergy-grid-top">
+        <!-- 左卡：Android 手机端 v3.0.0 -->
+        <section class="hub-card" id="synergy-apk-card">
+          <div class="hub-head">
+            <div class="hub-title">
+              <span class="hub-ico" data-ico="smartphone" data-size="17"></span>
+              <h2>Android 协同 App</h2>
+              <span class="pill mono" id="syn-apk-ver">v3.0.0</span>
+            </div>
+            <a class="btn btn-primary btn-sm" id="syn-apk-dl" href="/api/android-trigger/apk" download="GodoxX3FloatingTrigger-v3.0.0.apk" style="text-decoration:none;">
+              <span data-ico="download" data-size="14"></span>
+              <span>下载 APK</span>
+            </a>
+          </div>
+          <div class="hub-meta-bar">
+            <span id="syn-apk-size">—</span>
+            <b id="syn-apk-sha">SHA256 —</b>
+          </div>
+          <div class="hub-badges" id="syn-apk-caps"></div>
+        </section>
+
+        <!-- 右卡：X3 Type-C 悬浮引闪固件 & X3 Pro 快捷入口 -->
+        <section class="hub-card" id="synergy-x3-card">
+          <div class="hub-head">
+            <div class="hub-title">
+              <span class="hub-ico is-pink" data-ico="usb" data-size="17"></span>
+              <h2>X3 Type-C 悬浮引闪固件</h2>
+              <span class="pill mono" id="syn-x3-ver">v1</span>
+            </div>
+            <div class="hub-actions">
+              <button type="button" class="btn btn-soft btn-xs" id="btn-syn-custom-x3">
+                <span data-ico="studio" data-size="13"></span>
+                <span>定制 X3 合体版</span>
+              </button>
+              <button type="button" class="btn btn-soft btn-xs" id="btn-syn-custom-x3pro">
+                <span data-ico="bluetooth" data-size="13"></span>
+                <span>定制 X3 Pro</span>
+              </button>
+            </div>
+          </div>
+          <div class="x3-dl-grid" id="syn-x3-grid"></div>
         </section>
       </div>
 
-      <aside class="workbench-side">
-        <section class="panel" id="panel-options" aria-labelledby="options-title">
-          <header class="panel-head">
-            <div class="panel-title">
-              <span class="panel-icon" data-ico="sliders" data-size="15" aria-hidden="true"></span>
-              <div class="panel-heading">
-                <h2 id="options-title">生成选项</h2>
-              </div>
-            </div>
-          </header>
-          <div class="switch-list">
-            <label class="switch-row">
-              <span class="switch-copy">
-                <span class="switch-title">离线验证 <span class="tag tag-green">推荐</span></span>
-                <span class="switch-desc">Unicorn 机器码执行与整机回归</span>
-              </span>
-              <input type="checkbox" id="opt-verify" data-testid="opt-verify" checked>
-              <span class="switch" aria-hidden="true"></span>
-            </label>
-            <label class="switch-row">
-              <span class="switch-copy">
-                <span class="switch-title">G3 容器备用件 <span class="tag tag-amber">可选</span></span>
-                <span class="switch-desc">附加输出 *_container.bin</span>
-              </span>
-              <input type="checkbox" id="opt-container" data-testid="opt-container">
-              <span class="switch" aria-hidden="true"></span>
-            </label>
+      <!-- 下方大卡：本地三品牌蓝牙常亮灯 & Group A-F 实时联调台 -->
+      <section class="hub-card" id="synergy-ble-card">
+        <div class="hub-head">
+          <div class="hub-title">
+            <span class="hub-ico" data-ico="bluetooth" data-size="17"></span>
+            <h2>三品牌常亮灯联调</h2>
+            <span class="pill mono" id="syn-ble-mode">—</span>
           </div>
-          <div id="device-options-root" class="dev-options-root hidden" aria-live="polite"></div>
-        </section>
-
-        <section class="panel panel-generate" id="panel-generate" aria-labelledby="generate-title">
-          <header class="panel-head">
-            <div class="panel-title">
-              <span class="step-no" aria-hidden="true">03</span>
-              <div class="panel-heading">
-                <h2 id="generate-title">生成并导出</h2>
-              </div>
-            </div>
-          </header>
-          <dl class="summary" id="generate-summary">
-            <div><dt>设备</dt><dd id="sum-devices">—</dd></div>
-            <div><dt>密钥</dt><dd id="sum-key" class="mono">—</dd></div>
-            <div><dt>离线验证</dt><dd id="sum-verify">开</dd></div>
-            <div><dt>G3 容器</dt><dd id="sum-container">关</dd></div>
-          </dl>
-          <button class="btn btn-primary btn-generate" id="btn-generate" type="button" disabled data-testid="generate-btn">
-            <span class="btn-spinner hidden" id="generate-spinner" aria-hidden="true"></span>
-            <span class="btn-icon" data-ico="bolt" data-size="16" aria-hidden="true"></span>
-            <span id="generate-label">生成并导出</span>
-            <kbd class="kbd">Enter</kbd>
-          </button>
-          <p class="generate-hint" id="generate-hint">选定设备与合法密钥后可用</p>
-          <p class="footer-muted" style="margin:6px 0 0;font-size:11px;line-height:1.45;">
-            点击生成即表示已知悉：产出为<strong>第三方非官方修改固件</strong>，仅限本人合法自持设备研究；刷写变砖、IGBT/灯管烧毁（含 1.3/1 娱乐超频）及失保风险完全自担，严禁跨卡口改口倒卖、商业代刷或付费分发。
-          </p>
-        </section>
-      </aside>
-    </div>
-    <nav class="wizard-nav" data-wiz-nav="2" aria-label="步骤 2 导航">
-      <button class="btn btn-ghost btn-sm" type="button" data-wiz-back="1">
-        <span data-ico="arrowLeft" data-size="14"></span>
-        <span>上一步</span>
-      </button>
-      <span class="wizard-nav-hint" id="wiz2-hint">待输入合法密钥</span>
-    </nav>
-    </section>
-
-    <!-- 步骤 03：导出与刷写 -->
-    <section class="wizard-step" id="wiz-step-3" data-wiz-step="3" aria-labelledby="result-title" hidden>
-    <section class="panel" id="panel-result" data-testid="results" aria-labelledby="result-title" aria-live="polite">
-      <header class="panel-head">
-        <div class="panel-title">
-          <span class="panel-icon accent-ok" data-ico="checkCircle" data-size="16" aria-hidden="true"></span>
-          <div class="panel-heading">
-            <h2 id="result-title">生成结果</h2>
+          <div class="hub-actions">
+            <button type="button" class="btn btn-soft btn-sm" id="btn-syn-scan">
+              <span data-ico="refresh" data-size="14"></span>
+              <span>扫描</span>
+            </button>
+            <button type="button" class="btn btn-soft btn-sm" data-add-brand="godox_mesh">
+              <span data-ico="plus" data-size="13"></span>
+              <span>神牛 Mesh</span>
+            </button>
+            <button type="button" class="btn btn-soft btn-sm" data-add-brand="zhiyun_zybl">
+              <span data-ico="plus" data-size="13"></span>
+              <span>智云 ZYBL</span>
+            </button>
+            <button type="button" class="btn btn-soft btn-sm" data-add-brand="sidande_sis">
+              <span data-ico="plus" data-size="13"></span>
+              <span>斯丹德 SIS</span>
+            </button>
+            <button type="button" class="btn btn-primary btn-sm" id="btn-syn-pulse">
+              <span data-ico="bolt" data-size="14"></span>
+              <span>联合爆闪</span>
+            </button>
           </div>
-          <span class="pill" id="result-pill">—</span>
         </div>
-        <div class="panel-actions" id="result-actions"></div>
-      </header>
-      <div id="result-root"></div>
-      <nav class="wizard-nav" data-wiz-nav="3" aria-label="步骤 3 导航">
-        <button class="btn btn-ghost btn-sm" type="button" data-wiz-back="2">
-          <span data-ico="arrowLeft" data-size="14"></span>
-          <span>修改密钥</span>
-        </button>
-        <button class="btn btn-soft btn-sm" type="button" data-wiz-restart="1">
-          <span data-ico="refresh" data-size="14"></span>
-          <span>重新选择</span>
-        </button>
-      </nav>
-    </section>
+        <div class="syn-groups-bar" id="syn-groups-bar"></div>
+        <div class="syn-scan-bar hidden" id="syn-scan-bar"></div>
+        <div class="syn-pulse-banner hidden" id="syn-pulse-banner"></div>
+        <div class="syn-lights-grid" id="syn-lights-grid"></div>
+      </section>
     </section>
 
-    <details class="history-drawer" id="history-drawer">
-      <summary>
-        <span class="history-sum-left"><span data-ico="clock" data-size="15"></span><b>生成历史</b></span>
-      </summary>
-    <section class="panel" id="panel-history" aria-labelledby="history-title">
-      <header class="panel-head">
-        <div class="panel-title">
-          <span class="panel-icon" data-ico="clock" data-size="15" aria-hidden="true"></span>
-          <div class="panel-heading">
-            <h2 id="history-title">生成历史</h2>
-          </div>
-          <span class="pill" id="history-count">—</span>
-        </div>
-        <div class="panel-actions">
-          <button class="btn btn-ghost btn-sm" id="btn-refresh-history" type="button">
-            <span data-ico="refresh" data-size="14"></span>
-            <span>刷新</span>
-          </button>
-        </div>
-      </header>
-      <div id="history-root"></div>
-    </section>
-    </details>
-    </div>
-
-    <!-- 工作区 2：全系设备新增功能与原始功能影响清单 -->
-    <section id="view-catalog" class="studio-view" aria-label="全系设备新增功能与原始功能影响清单" hidden>
+    <!-- ==================== 工作区 3：设备清单 ==================== -->
+    <section id="view-catalog" class="studio-view" aria-label="设备清单" hidden>
       <section class="panel panel-catalog" aria-labelledby="catalog-title">
         <header class="panel-head">
           <div class="panel-title">
             <span class="panel-icon" data-ico="shieldCheck" data-size="16" aria-hidden="true"></span>
-            <div class="panel-heading">
-              <h2 id="catalog-title">全系设备新增功能与原始功能影响清单</h2>
-            </div>
+            <div class="panel-heading"><h2 id="catalog-title">设备能力矩阵</h2></div>
             <span class="pill" id="catalog-count">—</span>
           </div>
           <div class="panel-actions">
             <button class="btn btn-soft btn-sm" id="btn-catalog-to-studio" type="button">
               <span data-ico="studio" data-size="14"></span>
-              <span>返回固件定制</span>
+              <span>返回定制</span>
             </button>
           </div>
         </header>
         <div class="catalog-stats" id="catalog-stats"></div>
-        <div class="device-filter-bar catalog-filter-bar" aria-label="功能清单搜索与筛选">
+        <div class="device-filter-bar catalog-filter-bar">
           <div class="device-search-wrap">
             <span class="search-ico" data-ico="search" data-size="14"></span>
-            <input type="search" id="catalog-search" class="device-search-input" placeholder="搜索型号 / 新增功能 / 影响说明…" autocomplete="off" spellcheck="false">
+            <input type="search" id="catalog-search" class="device-search-input" placeholder="型号 / 功能…" autocomplete="off" spellcheck="false">
           </div>
-          <div class="device-filter-chips" id="catalog-filter-chips" role="group" aria-label="类型与影响筛选">
-            <button type="button" class="filter-pill is-active" data-cfilter="all">全部设备</button>
+          <div class="device-filter-chips" id="catalog-filter-chips" role="group">
+            <button type="button" class="filter-pill is-active" data-cfilter="all">全部</button>
             <button type="button" class="filter-pill" data-cfilter="flash">闪光灯</button>
-            <button type="button" class="filter-pill" data-cfilter="trigger">引闪器 / 接收器</button>
-            <button type="button" class="filter-pill" data-cfilter="zero">零原厂功能占用</button>
-            <button type="button" class="filter-pill" data-cfilter="caveat">含注意事项</button>
+            <button type="button" class="filter-pill" data-cfilter="trigger">引闪器</button>
+            <button type="button" class="filter-pill" data-cfilter="zero">零占用</button>
+            <button type="button" class="filter-pill" data-cfilter="caveat">含注意项</button>
           </div>
         </div>
         <div class="catalog-list" id="catalog-root" aria-live="polite"></div>
@@ -443,8 +476,7 @@
   </main>
 
   <footer class="footer">
-    <p>神牛密钥工坊（非官方个人开源研究项目 · 与神牛 Godox 无任何关联或授权）· <code>builds/</code></p>
-    <p class="footer-muted">仅用于合法自持设备互操作研究，不分发原厂固件，刷写风险自担并请保留原厂备份，严禁商用与改口倒卖</p>
+    <p class="footer-muted">非官方开源研究工具 · 仅限本人自持设备，刷写请保留原厂备份</p>
   </footer>
 </div>
 
@@ -475,29 +507,14 @@
       if (window.StudioApp && typeof window.StudioApp.boot === 'function') {
         window.StudioApp.boot();
       } else {
-        fail('应用脚本未正确加载（window.StudioApp 缺失）。');
+        fail('应用脚本未正确加载');
       }
-    }
-
-    function loadOptional(files, done) {
-      if (!files.length) { done(); return; }
-      var remain = files.length;
-      files.forEach(function (name) {
-        var s = document.createElement('script');
-        s.src = base + name;
-        s.onload = s.onerror = function () {
-          remain -= 1;
-          if (remain <= 0) done();
-        };
-        document.body.appendChild(s);
-      });
     }
 
     var link = document.createElement('link');
     link.rel = 'stylesheet';
     link.href = base + 'styles.css';
-    link.onload = function () { cssReady = true; maybeBoot(); };
-    link.onerror = function () { cssReady = true; maybeBoot(); };
+    link.onload = link.onerror = function () { cssReady = true; maybeBoot(); };
     document.head.appendChild(link);
 
     var icon = document.querySelector('link[rel="icon"]');
@@ -506,44 +523,34 @@
     function loadApp() {
       var script = document.createElement('script');
       script.src = base + 'app.js';
-      script.onload = function () {
-        jsReady = true;
-        maybeBoot();
-      };
+      script.onload = function () { jsReady = true; maybeBoot(); };
       script.onerror = function () { fail('脚本加载失败：' + base + 'app.js'); };
       document.body.appendChild(script);
     }
 
     var iconScript = document.createElement('script');
     iconScript.src = base + 'icons.js';
-    iconScript.onload = loadApp;
-    iconScript.onerror = loadApp;
+    iconScript.onload = iconScript.onerror = loadApp;
     document.body.appendChild(iconScript);
   }
 
   function probe() {
     if (index >= candidates.length) {
-      fail('未找到 styles.css / app.js，请通过 studio/server.py 或静态服务器打开本页面。');
+      fail('请通过 studio/server.py 打开本页面');
       return;
     }
     var base = candidates[index++];
     fetch(base + 'styles.css', { cache: 'no-store', headers: { Accept: 'text/css' } })
       .then(function (res) {
         var type = (res.headers.get('content-type') || '').toLowerCase();
-        if (res.ok && type.indexOf('text/html') === -1) {
-          loadWith(base);
-        } else {
-          probe();
-        }
+        if (res.ok && type.indexOf('text/html') === -1) loadWith(base);
+        else probe();
       })
       .catch(function () { probe(); });
   }
 
-  if (location.protocol === 'file:') {
-    loadWith('./');
-  } else {
-    probe();
-  }
+  if (location.protocol === 'file:') loadWith('./');
+  else probe();
 })();
 </script>
 </body>

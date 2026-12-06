@@ -12,18 +12,25 @@ enum class DeviceMode {
 interface TriggerTransport {
     val mode: DeviceMode
     val isConnected: Boolean
+    val isMirrorActive: Boolean
     val statusText: String
 
     fun connect(onStatus: (String, Boolean) -> Unit)
     fun disconnect()
     fun fire(repeat: Int = 1): Boolean
     fun setGroupPower(groupIndex: Int, powerDecimal: Int): Boolean
+    fun setGroupPowerRaw(groupIndex: Int, powerRaw: Int): Boolean =
+        setGroupPower(groupIndex, BleLightProtocols.GodoxPowerCodec.powerRawToDecimal(powerRaw).coerceAtLeast(0))
+    fun setGroupCct(groupIndex: Int, kelvin: Int): Boolean = false
     fun setModelingLamp(on: Boolean): Boolean
     fun setChannelId(channel: Int, id: Int): Boolean
 }
 
 /**
- * 全局引闪器连接总线（支持自动检测 X3 Type-C USB 热插拔与 X3 Pro BLE 自动重连）。
+ * 全局引闪器与蓝牙常亮灯双向协同总线：
+ * - 自动检测 X3 Type-C USB 热插拔与 X3 Pro BLE 重连；
+ * - 正向：手机 App / 悬浮窗操作引闪器时同步驱动绑定的三品牌蓝牙常亮灯；
+ * - 反向：接收 X3 USB HID IN / X3 Pro BLE Notify 的机身调参与热靴快门事件，实时驱动常亮灯跟随或爆闪。
  */
 object TriggerHub {
     @Volatile
@@ -34,6 +41,9 @@ object TriggerHub {
 
     @Volatile
     var connected: Boolean = false
+
+    @Volatile
+    var mirrorActive: Boolean = false
 
     @Volatile
     private var lastAutoAttemptMs: Long = 0L
@@ -52,22 +62,25 @@ object TriggerHub {
     fun notifyStatus(text: String, isConn: Boolean) {
         lastStatus = text
         connected = isConn
+        if (!isConn) mirrorActive = false
         listeners.forEach { it(text, isConn) }
     }
 
     fun switchTo(transport: TriggerTransport) {
         activeTransport?.disconnect()
+        mirrorActive = false
         activeTransport = transport
         transport.connect { msg, ok -> notifyStatus(msg, ok) }
     }
 
     /**
-     * 自动检测并连接引闪器：
+     * 自动检测并连接引闪器（同时确保常亮灯协同引擎已初始化）：
      * 1. 若检测到 USB 总线上已插着 X3 (0x0483:0x572B)，优先自动连接 X3 Type-C USB；
-     * 2. 否则若用户上次选择的是 X3 Pro BLE，自动尝试蓝牙扫描连接（节流 4 秒避免重复触发）。
+     * 2. 否则若用户上次选择的是 X3 Pro BLE，自动尝试蓝牙扫描连接。
      */
     fun autoDetectAndConnect(context: Context, force: Boolean = false) {
         val appCtx = context.applicationContext
+        LightSynergyEngine.init(appCtx)
         if (connected && activeTransport?.isConnected == true) return
 
         val now = System.currentTimeMillis()
@@ -98,11 +111,42 @@ object TriggerHub {
         }
     }
 
-    fun fire(repeat: Int = 1): Boolean = activeTransport?.fire(repeat) ?: false
+    /** 联合引闪：同时触发引闪器 + 所有绑定的蓝牙常亮灯闪光脉冲 */
+    fun fire(repeat: Int = 1): Boolean {
+        val ok = activeTransport?.fire(repeat) ?: false
+        LightSynergyEngine.onLocalFireTriggered()
+        return ok
+    }
 
-    fun setGroupPower(groupIndex: Int, powerDecimal: Int): Boolean =
-        activeTransport?.setGroupPower(groupIndex, powerDecimal) ?: false
+    /** 联合调组功率（App 0..100 标度） */
+    fun setGroupPower(groupIndex: Int, powerDecimal: Int): Boolean {
+        val raw = BleLightProtocols.GodoxPowerCodec.powerDecimalToRaw(powerDecimal)
+        LightSynergyEngine.setGroupPowerRaw(groupIndex, raw, sendToTrigger = false)
+        return activeTransport?.setGroupPowerRaw(groupIndex, raw) ?: false
+    }
 
-    fun setModelingLamp(on: Boolean): Boolean =
-        activeTransport?.setModelingLamp(on) ?: false
+    /** 仅下发给引闪器硬件（避免 LightSynergyEngine 递归回调） */
+    fun sendGroupPowerRawOnly(groupIndex: Int, powerRaw: Int): Boolean =
+        activeTransport?.setGroupPowerRaw(groupIndex, powerRaw) ?: false
+
+    fun sendGroupCctOnly(groupIndex: Int, kelvin: Int): Boolean =
+        activeTransport?.setGroupCct(groupIndex, kelvin) ?: false
+
+    fun setModelingLamp(on: Boolean): Boolean {
+        val ok = activeTransport?.setModelingLamp(on) ?: false
+        LightSynergyEngine.onLocalModelingLampChanged(on)
+        return ok
+    }
+
+    /** 接收 X3 USB HID IN / X3 Pro BLE Notify 的物理机身事件 */
+    fun dispatchRemoteMirrorEvent(ev: BleLightProtocols.TriggerMirrorEvent) {
+        if (ev is BleLightProtocols.TriggerMirrorEvent.HandshakePong) {
+            mirrorActive = ev.mirrorEnabled
+            listeners.forEach { it(lastStatus, connected) }
+        } else if (!mirrorActive) {
+            mirrorActive = true
+            listeners.forEach { it(lastStatus, connected) }
+        }
+        LightSynergyEngine.onRemoteTriggerEvent(ev)
+    }
 }

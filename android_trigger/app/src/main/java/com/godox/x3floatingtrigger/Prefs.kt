@@ -23,6 +23,12 @@ object Prefs {
     private const val KEY_AI_BASE_URL = "ai_base_url"
     private const val KEY_AI_API_KEY = "ai_api_key"
     private const val KEY_AI_MODEL = "ai_model"
+    private const val KEY_BOUND_LIGHTS_JSON = "bound_lights_json_v1"
+    private const val KEY_GROUP_STATES_JSON = "group_states_json_v1"
+    private const val KEY_TIMELINE_JSON = "timeline_steps_json_v1"
+    private const val KEY_MESH_SEQ = "godox_mesh_seq"
+    private const val KEY_ACTIVE_GROUP = "floating_active_group"
+    private const val KEY_SYNERGY_ENABLED = "light_synergy_enabled"
 
     fun isLandscape(ctx: Context): Boolean {
         val dm = ctx.resources.displayMetrics
@@ -191,5 +197,53 @@ object Prefs {
     fun setAiModel(ctx: Context, p: AiRetouchClient.Provider, model: String) {
         ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
             .edit().putString("${KEY_AI_MODEL}_${p.name}", model.trim()).apply()
+    }
+
+    fun getBoundLightsJson(ctx: Context): String? =
+        ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE).getString(KEY_BOUND_LIGHTS_JSON, null)
+
+    fun setBoundLightsJson(ctx: Context, json: String) {
+        ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
+            .edit().putString(KEY_BOUND_LIGHTS_JSON, json).apply()
+    }
+
+    fun getGroupStatesJson(ctx: Context): String? =
+        ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE).getString(KEY_GROUP_STATES_JSON, null)
+
+    fun setGroupStatesJson(ctx: Context, json: String) {
+        ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
+            .edit().putString(KEY_GROUP_STATES_JSON, json).apply()
+    }
+
+    fun getTimelineJson(ctx: Context): String? =
+        ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE).getString(KEY_TIMELINE_JSON, null)
+
+    fun setTimelineJson(ctx: Context, json: String) {
+        ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
+            .edit().putString(KEY_TIMELINE_JSON, json).apply()
+    }
+
+    fun nextMeshSeq(ctx: Context, step: Int = 1): Int {
+        val sp = ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
+        val cur = sp.getInt(KEY_MESH_SEQ, 100)
+        val next = (cur + step.coerceAtLeast(1)) and 0x00FFFFFF
+        sp.edit().putInt(KEY_MESH_SEQ, next.coerceAtLeast(1)).apply()
+        return cur
+    }
+
+    fun getActiveGroup(ctx: Context): Int =
+        ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE).getInt(KEY_ACTIVE_GROUP, 0).coerceIn(0, 5)
+
+    fun setActiveGroup(ctx: Context, groupIndex: Int) {
+        ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
+            .edit().putInt(KEY_ACTIVE_GROUP, groupIndex.coerceIn(0, 5)).apply()
+    }
+
+    fun isSynergyEnabled(ctx: Context): Boolean =
+        ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE).getBoolean(KEY_SYNERGY_ENABLED, true)
+
+    fun setSynergyEnabled(ctx: Context, enabled: Boolean) {
+        ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_SYNERGY_ENABLED, enabled).apply()
     }
 }

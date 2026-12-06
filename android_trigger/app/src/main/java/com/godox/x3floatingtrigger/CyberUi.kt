@@ -9,30 +9,34 @@ import android.graphics.drawable.GradientDrawable
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
-import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 
 /**
- * 赛博朋克霓虹视觉系统（零 Emoji · 全 Vector SVG · 极简布局自解释）
+ * Aurora Studio 深空极光视觉系统（零 Emoji · 全 Vector SVG · 极简自解释）。
+ * 配色提取自 Aurora Studio 中控台：#0B0D12 深空底、#141821 玻璃卡、#6FA8A5 极光青、#7DD3CF 高光、#E2BAC8 淡粉柔光。
+ * 保持 CyberUi 对象名与常量名 100% 向后兼容 AiRetouchActivity 等既有页面。
  */
 object CyberUi {
-    const val BG = "#06080F"
-    const val SURFACE = "#0D1322"
-    const val SURFACE_ALT = "#111A2E"
-    const val BORDER = "#1C2A44"
-    const val BORDER_GLOW = "#00F0FF"
-    const val CYAN = "#00F0FF"
-    const val BLUE = "#0077FF"
-    const val MAGENTA = "#FF2A85"
-    const val VIOLET = "#7B2FFF"
-    const val GREEN = "#00E676"
-    const val AMBER = "#FFB300"
-    const val RED = "#FF3B5C"
-    const val TEXT = "#F1F5F9"
-    const val SUBTEXT = "#8FA3BF"
-    const val MUTED = "#4E617E"
+    const val BG = "#0B0D12"
+    const val SURFACE = "#141821"
+    const val SURFACE_ALT = "#1B2130"
+    const val SURFACE_INPUT = "#0E1118"
+    const val BORDER = "#242B3A"
+    const val BORDER_GLOW = "#6FA8A5"
+
+    const val CYAN = "#7DD3CF"       // Aurora 极光青高光
+    const val ACCENT = "#6FA8A5"     // Aurora 主按钮强调青绿
+    const val BLUE = "#4A7F84"       // 深青渐变尾色
+    const val MAGENTA = "#E2BAC8"    // Aurora 极光淡粉柔光
+    const val VIOLET = "#8F7BA8"     // 柔紫渐变尾色
+    const val GREEN = "#34D399"      // 状态在线绿
+    const val AMBER = "#F59E0B"      // 警示/造型灯暖琥珀
+    const val RED = "#F87171"        // 离线/危险红
+    const val TEXT = "#F3F4F6"
+    const val SUBTEXT = "#9CA3AF"
+    const val MUTED = "#6B7280"
 
     fun dp(v: Int): Int =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), Resources.getSystem().displayMetrics).toInt()
@@ -44,7 +48,7 @@ object CyberUi {
         ctx: Context,
         fill: String = SURFACE,
         stroke: String = BORDER,
-        radiusDp: Int = 12,
+        radiusDp: Int = 14,
         strokeDp: Int = 1
     ): GradientDrawable = GradientDrawable().apply {
         setColor(Color.parseColor(fill))
@@ -56,7 +60,7 @@ object CyberUi {
         ctx: Context,
         startHex: String,
         endHex: String,
-        radiusDp: Int = 12,
+        radiusDp: Int = 14,
         strokeHex: String? = null
     ): GradientDrawable = GradientDrawable(
         GradientDrawable.Orientation.TL_BR,
@@ -104,8 +108,8 @@ object CyberUi {
     ): LinearLayout = LinearLayout(ctx).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        background = box(ctx, bgHex, strokeHex, 9)
-        setPadding(dp(ctx, 10), dp(ctx, 6), dp(ctx, 10), dp(ctx, 6))
+        background = box(ctx, bgHex, strokeHex, 10)
+        setPadding(dp(ctx, 10), dp(ctx, 7), dp(ctx, 10), dp(ctx, 7))
         if (iconRes != null) {
             val iv = icon(ctx, iconRes, 14, fgHex)
             (iv.layoutParams as LinearLayout.LayoutParams).marginEnd = dp(ctx, 5)
@@ -133,7 +137,7 @@ object CyberUi {
         ctx: Context,
         label: String,
         iconRes: Int? = null,
-        startHex: String = CYAN,
+        startHex: String = ACCENT,
         endHex: String = BLUE,
         fgHex: String = BG,
         onClick: () -> Unit
@@ -143,13 +147,13 @@ object CyberUi {
         background = gradientBox(ctx, startHex, endHex, 12)
         setPadding(dp(ctx, 14), dp(ctx, 12), dp(ctx, 14), dp(ctx, 12))
         if (iconRes != null) {
-            val iv = icon(ctx, iconRes, 18, fgHex)
+            val iv = icon(ctx, iconRes, 17, fgHex)
             (iv.layoutParams as LinearLayout.LayoutParams).marginEnd = dp(ctx, 7)
             addView(iv)
         }
         addView(TextView(ctx).apply {
             text = label
-            textSize = 14f
+            textSize = 13.5f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.parseColor(fgHex))
         })
