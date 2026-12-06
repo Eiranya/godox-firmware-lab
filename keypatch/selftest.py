@@ -209,9 +209,11 @@ def main(argv=None) -> int:
         dst = os.path.join(out_dir, out_name)
         common.write_file(dst, patched)
 
+        out_size = info.get("out_size", len(orig))
         checks: list[tuple[bool, str]] = [
-            (len(patched) == len(orig),
-             "长度不变 %d 字节" % len(patched)),
+            (len(patched) == out_size,
+             "输出长度 %d 字节（期望 %d%s）" % (len(patched), out_size,
+             "，按 out_size 声明延长镜像" if out_size != len(orig) else "，长度不变")),
         ]
         diffs = [i for i in range(len(orig)) if orig[i] != patched[i]]
         checks.append((len(diffs) > 0, "差异字节 %d 个（补丁点）" % len(diffs)))
@@ -249,8 +251,12 @@ def main(argv=None) -> int:
                     vname = common.format_out_name(out_tpl, key, info, vopts)
                     vdst = os.path.join(out_dir, vname)
                     common.write_file(vdst, vpatched)
-                    vchecks.append((len(vpatched) == len(orig),
-                                    "变体长度不变 %d 字节 (%s)" % (len(vpatched), vname)))
+                    vsize = info.get("out_size", len(orig))
+                    vchecks.append((len(vpatched) == vsize,
+                                    "变体输出长度 %d 字节（期望 %d%s）(%s)"
+                                    % (len(vpatched), vsize,
+                                       "，按 out_size 声明延长" if vsize != len(orig) else "，长度不变",
+                                       vname)))
                     vchecks.append((vname != out_name,
                                     "非默认变体文件名与默认不同 (%s)" % vname))
                     if ver:
