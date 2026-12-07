@@ -119,14 +119,19 @@ def parse_dfuse_memory_layout(desc: str) -> list[FlashSector]:
 def select_sectors_for_range(
     sectors: list[FlashSector], start: int, size: int, *, fallback_page_size: int = 2048
 ) -> list[int]:
-    """根据写入区间 [start, start+size) 选出所有重叠的擦除扇区起始地址。"""
+    """根据写入区间 [start, start+size) 选出所有重叠的可擦除扇区起始地址。"""
     if size <= 0:
         return []
     end = start + size
     if sectors:
-        hits = [s.start for s in sectors if s.start < end and s.end > start]
-        if hits:
-            return hits
+        overlapping = [s for s in sectors if s.start < end and s.end > start]
+        if overlapping:
+            erasable_hits = [s.start for s in overlapping if s.erasable]
+            if erasable_hits:
+                return erasable_hits
+            raise G2ProtocolError(
+                f"目标地址 0x{start:08X}..0x{end:08X} 全部落入只读/受保护 Flash 分区，已拒绝擦除"
+            )
     # 若无法从描述符读出映射（极少见驱动限制），退回到按页对齐逐页擦除
     first = (start // fallback_page_size) * fallback_page_size
     addrs: list[int] = []
@@ -189,15 +194,22 @@ class G2Flasher:
         if state != STATE_DFU_IDLE or status != 0:
             raise G2ProtocolError(f"无法使 G2 STM32 进入 dfuIDLE（state={state}, status={status}）")
 
-    def _wait_dnload_done(self, action_desc: str, *, timeout_sec: float = 15.0) -> None:
+    def _wait_dnload_done(
+        self,
+        action_desc: str,
+        *,
+        timeout_sec: float = 15.0,
+        min_poll_ms: int = 5,
+    ) -> None:
         """ST DfuSe 规范：每次 DNLOAD 后执行 GETSTATUS；若 DNBUSY 则按 bwPollTimeout 等待再查。"""
         deadline = time.monotonic() + timeout_sec
+        min_wait = max(0.005, min_poll_ms / 1000.0)
         while True:
             status, poll_ms, state = self.get_status(timeout_ms=5000)
             if state == STATE_DFU_DNBUSY:
                 if time.monotonic() > deadline:
                     raise G2ProtocolError(f"G2 {action_desc} 超时")
-                time.sleep(max(0.005, min(poll_ms, 5000) / 1000.0))
+                time.sleep(max(min_wait, min(poll_ms, 5000) / 1000.0))
                 continue
             if status != 0 or state == STATE_DFU_ERROR:
                 self.clr_status()
@@ -217,8 +229,25 @@ class G2Flasher:
 
     def erase_sector(self, addr: int) -> None:
         cmd = struct.pack("<BI", DFUSE_CMD_ERASE, addr & 0xFFFFFFFF)
-        self.dnload(0, cmd)
-        self._wait_dnload_done(f"擦除扇区 0x{addr:08X}", timeout_sec=15.0)
+        last_exc: Exception | None = None
+        for attempt in range(2):
+            try:
+                self.dnload(0, cmd)
+                # STM32F0/F1 从同 Bank Flash 跑自定义 Bootloader 时擦页会短暂停顿 USB，
+                # 即使 bwPollTimeout=0 也至少等待 25ms 再轮询第二次 GETSTATUS。
+                self._wait_dnload_done(f"擦除扇区 0x{addr:08X}", timeout_sec=15.0, min_poll_ms=25)
+                return
+            except G2ProtocolError as exc:
+                last_exc = exc
+                if attempt == 0:
+                    try:
+                        self.make_idle()
+                    except Exception:
+                        break
+                    continue
+                raise
+        if last_exc:
+            raise last_exc
 
     def leave_dfu(self, entry_addr: int) -> None:
         """设置启动基址并发送 0 字节 DNLOAD 触发 STM32 跳转运行应用。"""
@@ -232,8 +261,14 @@ class G2Flasher:
 
     def read_flash_layout(self) -> tuple[str, list[FlashSector]]:
         """读取 AltSetting 0 对应的内部 Flash 字符串描述符。"""
-        # STM32 ROM Bootloader 中 Internal Flash 通常在 string index 4（通过接口描述符或枚举索引查找）
+        candidates: list[int] = []
+        iface_str_idx = self.tx.get_dfu_interface_string_index(0)
+        if iface_str_idx and iface_str_idx > 0:
+            candidates.append(iface_str_idx)
         for idx in (4, 5, 6, 3, 2, 1):
+            if idx not in candidates:
+                candidates.append(idx)
+        for idx in candidates:
             try:
                 s = self.tx.get_string_descriptor(idx)
             except TransportError:
@@ -274,10 +309,11 @@ class G2Flasher:
         self.make_idle()
 
         layout_str, sectors = self.read_flash_layout()
+        xfer = max(64, min(self.transfer_size, 2048))
         if layout_str:
-            report("init", 0, total_bytes, f"已读取 Flash 分区表: {layout_str.strip()}")
+            report("init", 0, total_bytes, f"已读取 Flash 分区表: {layout_str.strip()}（块长 {xfer} B）")
         else:
-            report("init", 0, total_bytes, "未读到分区字符串，采用 2KB 页对齐安全擦除模式")
+            report("init", 0, total_bytes, f"未读到分区字符串，采用 2KB 页对齐安全擦除模式（块长 {xfer} B）")
 
         # 计算全部需擦除的去重扇区列表
         erase_addrs: list[int] = []
@@ -307,7 +343,6 @@ class G2Flasher:
         # 2. 写入每个 Element
         written = 0
         blocks_sent = 0
-        xfer = max(64, min(self.transfer_size, 2048))
         for _alt, el in all_elements:
             base = el["address"]
             data = el["data"]

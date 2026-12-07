@@ -262,6 +262,14 @@ class MockG2Stm32DfuSeDevice(DfuControlTransport):
         self, bm_request_type: int, b_request: int, w_value: int, w_index: int,
         length: int, *, timeout_ms: int = 5000,
     ) -> bytes:
+        # 仿真标准 USB GET_DESCRIPTOR (Configuration + Interface iInterface=4 + DFU Functional wTransferSize)
+        if bm_request_type == 0x80 and b_request == 0x06 and (w_value >> 8) == 0x02:
+            cfg = (
+                bytes([9, 0x02, 27, 0, 1, 1, 0, 0x80, 50])
+                + bytes([9, 0x04, 0, 0, 0, 0xFE, 0x01, 0x02, 4])
+                + struct.pack("<BBBH H H".replace(" ", ""), 9, 0x21, 0x0B, 255, self.transfer_size, 0x011A)
+            )
+            return cfg[:length]
         assert bm_request_type == 0xA1
         if b_request == 3:  # GETSTATUS
             if self.left_dfu:
@@ -594,6 +602,27 @@ class TestFullProtocolHardwareSimulation(unittest.TestCase):
         if sys.platform != "win32":
             return
         from flasher.usb_transport import WinStTub30Transport, _parse_vid_pid
+        # 核对 ST 官方 IoCode.h 全部 IOCTL 编码（避免回归 0x222030 错配与无超时挂起）
+        self.assertEqual(WinStTub30Transport.IOCTL_GET_CONFIG_DESC, 0x00222004)
+        self.assertEqual(WinStTub30Transport.IOCTL_GET_DEVICE_DESC, 0x00222008)
+        self.assertEqual(WinStTub30Transport.IOCTL_GET_STRING_DESC, 0x0022200C)
+        self.assertEqual(WinStTub30Transport.IOCTL_SELECT_INTERFACE, 0x00222010)
+        self.assertEqual(WinStTub30Transport.IOCTL_CONTROL_PIPE_RQ, 0x00222014)
+        self.assertEqual(WinStTub30Transport.IOCTL_SET_TIMEOUT, 0x0022201C)
+
+        # 核对 XPro-C / STM32F0 1KB 页 + 只读 Bootloader 区 (0x08000000..0x08002FFF=a) 安全擦除筛选
+        from flasher.proto_g2 import G2ProtocolError, select_sectors_for_range
+        xpro_sectors = parse_dfuse_memory_layout("@Internal Flash  /0x08000000/12*001Ka,52*001Kg")
+        self.assertEqual(len(xpro_sectors), 64)
+        self.assertFalse(xpro_sectors[0].erasable)
+        self.assertTrue(xpro_sectors[12].erasable)
+        self.assertEqual(xpro_sectors[12].start, 0x08003000)
+        hits = select_sectors_for_range(xpro_sectors, 0x08003000, 53236)
+        self.assertEqual(hits[0], 0x08003000)
+        self.assertEqual(len(hits), 52)
+        with self.assertRaises(G2ProtocolError):
+            select_sectors_for_range(xpro_sectors, 0x08000000, 4096)
+
         # 核对反汇编 STDFU.dll @ 0x100015DE (STDFU_Upload):
         # +0x00 wFunction=0x001B, +0x04 Dir=1, +0x08 Req=2, +0x0A wValue=wVal, +0x0C wIndex=0, +0x10 Len=length
         raw = WinStTub30Transport._pack_cntrpipe_rq(WinStTub30Transport, 0xA1, 1, 2, 0x0003, 0, 2048)

@@ -182,6 +182,36 @@ class DfuControlTransport(ABC):
             pass
         return 2048
 
+    def get_dfu_interface_string_index(self, alt_setting: int = 0) -> int | None:
+        """从配置描述符里的 Interface Descriptor (type 0x04) 提取对应 AltSetting 的 iInterface 字符串索引。"""
+        try:
+            hdr = self.control_in(0x80, 0x06, 0x0200, 0, 9, timeout_ms=1500)
+            if len(hdr) < 4 or hdr[1] != 0x02:
+                return None
+            total_len = struct.unpack_from("<H", hdr, 2)[0]
+            cfg = self.control_in(0x80, 0x06, 0x0200, 0, min(total_len, 512), timeout_ms=1500)
+            pos = 0
+            fallback: int | None = None
+            while pos + 2 <= len(cfg):
+                blen = cfg[pos]
+                btype = cfg[pos + 1]
+                if blen < 2 or pos + blen > len(cfg):
+                    break
+                if btype == 0x04 and blen >= 9:
+                    b_alt = cfg[pos + 3]
+                    b_cls = cfg[pos + 5]
+                    b_sub = cfg[pos + 6]
+                    i_iface = cfg[pos + 8]
+                    if b_alt == alt_setting and i_iface > 0:
+                        if b_cls == 0xFE and b_sub == 0x01:
+                            return int(i_iface)
+                        if fallback is None:
+                            fallback = int(i_iface)
+                pos += blen
+            return fallback
+        except TransportError:
+            return None
+
     @abstractmethod
     def close(self) -> None:
         """释放底层句柄。"""
@@ -420,6 +450,10 @@ if sys.platform == "win32":
                 wt.ULONG, ctypes.POINTER(wt.ULONG), ctypes.POINTER(OVERLAPPED)
             ]
             dll.WinUsb_ControlTransfer.restype = wt.BOOL
+            dll.WinUsb_SetPipePolicy.argtypes = [
+                ctypes.c_void_p, ctypes.c_ubyte, wt.ULONG, wt.ULONG, ctypes.c_void_p
+            ]
+            dll.WinUsb_SetPipePolicy.restype = wt.BOOL
             _winusb_dll = dll
         return _winusb_dll
 
@@ -627,6 +661,17 @@ if sys.platform == "win32":
                 _kernel32.CloseHandle(h)
                 self._file = None
                 raise TransportError(f"WinUsb_Initialize 失败，Win32 错误码 {err}")
+            self._timeout_ms = -1
+            self._set_timeout(5000)
+
+        def _set_timeout(self, timeout_ms: int) -> None:
+            t = max(200, int(timeout_ms))
+            if t == self._timeout_ms:
+                return
+            val = wt.ULONG(t)
+            # PIPE_TRANSFER_TIMEOUT = 0x03 on default control pipe 0x00
+            if self._winusb.WinUsb_SetPipePolicy(self._iface, 0x00, 0x03, ctypes.sizeof(val), ctypes.byref(val)):
+                self._timeout_ms = t
 
         def control_out(
             self,
@@ -638,6 +683,7 @@ if sys.platform == "win32":
             *,
             timeout_ms: int = 5000,
         ) -> int:
+            self._set_timeout(timeout_ms)
             pkt = WINUSB_SETUP_PACKET(
                 bm_request_type & 0xFF, b_request & 0xFF, w_value & 0xFFFF, w_index & 0xFFFF, len(data)
             )
@@ -661,6 +707,7 @@ if sys.platform == "win32":
             *,
             timeout_ms: int = 5000,
         ) -> bytes:
+            self._set_timeout(timeout_ms)
             pkt = WINUSB_SETUP_PACKET(
                 bm_request_type & 0xFF, b_request & 0xFF, w_value & 0xFFFF, w_index & 0xFFFF, length
             )
@@ -685,18 +732,24 @@ if sys.platform == "win32":
     class WinStTub30Transport(DfuControlTransport):
         """原生对接神牛原厂 G2 `STTub30.sys` 驱动（无需闭源 STDFU.dll）。
 
-        IOCTL 控制码与 20 字节 `CNTRPIPE_RQ` 结构均由反汇编 `STTubeDevice30.dll` &
-        `STDFU.dll` 逐字节实证：
-        - 0x0022200C: GET_STRING_DESCRIPTOR
-        - 0x00222010: SELECT_INTERFACE
-        - 0x00222014: CONTROL_PIPE_REQUEST
-        - 0x00222030: GET_DESCRIPTOR
+        IOCTL 控制码与 20 字节 `CNTRPIPE_RQ` 结构均与 ST 官方 `STTubeDevice/IoCode.h`、
+        `STDevice.cpp` 及 `STDFU.cpp` 逐字节核对：
+        - 0x00222004: PU_GET_CONFIG_DESCRIPTOR (输入 1B config_idx)
+        - 0x00222008: PU_GET_DEVICE_DESCRIPTOR (输入空，输出 18B)
+        - 0x0022200C: PU_GET_STRING_DESCRIPTOR (输入 3B [idx, lang])
+        - 0x00222010: PU_CONFIG / SELECT_INTERFACE (输入 3B [cfg, iface, alt])
+        - 0x00222014: PU_VENDOR_REQUEST / CONTROL_PIPE_REQUEST (输入 20B CNTRPIPE_RQ + OUT data)
+        - 0x0022201C: PU_SET_TIMEOUT (输入 4B ULONG ms，防止擦除/卡死时驱动永久挂起)
         """
 
+        IOCTL_GET_CONFIG_DESC = 0x00222004
+        IOCTL_GET_DEVICE_DESC = 0x00222008
         IOCTL_GET_STRING_DESC = 0x0022200C
         IOCTL_SELECT_INTERFACE = 0x00222010
         IOCTL_CONTROL_PIPE_RQ = 0x00222014
-        IOCTL_GET_DESCRIPTOR = 0x00222030
+        IOCTL_SET_TIMEOUT = 0x0022201C
+        # 保留向后兼容别名（旧常量 0x222030 实为 PU_NB_FRAMES_BUFFER，已修正指向 PU_GET_CONFIG_DESCRIPTOR）
+        IOCTL_GET_DESCRIPTOR = IOCTL_GET_CONFIG_DESC
 
         # URB_FUNCTION 映射（对照 STDFU.dll: Class Interface = 0x001B）
         URB_FUNC_CLASS_DEVICE = 0x001A
@@ -707,29 +760,115 @@ if sys.platform == "win32":
 
         def __init__(self, path: str):
             self.path = path
+            self._overlapped = True
             h = _kernel32.CreateFileW(
                 path,
                 GENERIC_READ | GENERIC_WRITE,
                 FILE_SHARE_READ | FILE_SHARE_WRITE,
                 None,
                 OPEN_EXISTING,
-                0,
+                FILE_FLAG_OVERLAPPED,
                 None,
             )
+            if not h or h == INVALID_HANDLE_VALUE:
+                # 极少数旧版 STTub30 环境退回同步句柄（配合 PU_SET_TIMEOUT 驱动层超时）
+                self._overlapped = False
+                h = _kernel32.CreateFileW(
+                    path,
+                    GENERIC_READ | GENERIC_WRITE,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    None,
+                    OPEN_EXISTING,
+                    0,
+                    None,
+                )
             if not h or h == INVALID_HANDLE_VALUE:
                 err = ctypes.get_last_error()
                 raise TransportError(f"无法打开 STTub30 设备 ({path}), Win32 错误码 {err}")
             self._handle = h
+            self._ev = _kernel32.CreateEventW(None, True, False, None) if self._overlapped else None
+            self._driver_timeout_ms = -1
+            self._set_driver_timeout(5000)
             # 选择 Configuration 0 / Interface 0 / AltSetting 0（Internal Flash）
             self._select_interface(0, 0, 0)
 
-        def _select_interface(self, cfg_idx: int, iface_idx: int, alt_idx: int) -> None:
-            in_buf = ctypes.create_string_buffer(bytes([cfg_idx, iface_idx, alt_idx]), 3)
+        def _ioctl(
+            self,
+            code: int,
+            in_bytes: bytes | None,
+            out_len: int,
+            *,
+            timeout_ms: int = 5000,
+            op_desc: str = "IOCTL",
+        ) -> tuple[bool, bytes, int]:
+            in_buf = ctypes.create_string_buffer(in_bytes, len(in_bytes)) if in_bytes else None
+            in_len = len(in_bytes) if in_bytes else 0
+            out_buf = ctypes.create_string_buffer(max(1, out_len)) if out_len > 0 else None
             ret = wt.DWORD(0)
-            _kernel32.DeviceIoControl(
-                self._handle, self.IOCTL_SELECT_INTERFACE,
-                in_buf, 3, None, 0, ctypes.byref(ret), None
+
+            if not self._overlapped or not self._ev:
+                ok = _kernel32.DeviceIoControl(
+                    self._handle, code, in_buf, in_len, out_buf, out_len, ctypes.byref(ret), None
+                )
+                if not ok:
+                    return False, b"", int(ctypes.get_last_error())
+                return True, (out_buf.raw[: ret.value] if out_buf is not None else b""), 0
+
+            _kernel32.ResetEvent(self._ev)
+            ov = OVERLAPPED()
+            ov.hEvent = self._ev
+            ok = _kernel32.DeviceIoControl(
+                self._handle, code, in_buf, in_len, out_buf, out_len, ctypes.byref(ret), ctypes.byref(ov)
             )
+            if not ok:
+                err = int(ctypes.get_last_error())
+                if err != ERROR_IO_PENDING:
+                    return False, b"", err
+                wait_ms = max(200, int(timeout_ms))
+                wres = _kernel32.WaitForSingleObject(self._ev, wait_ms)
+                if wres == WAIT_TIMEOUT:
+                    _kernel32.CancelIo(self._handle)
+                    # 短暂等待驱动回收被取消的 IRP
+                    _kernel32.WaitForSingleObject(self._ev, 250)
+                    raise TransportError(
+                        f"STTub30 {op_desc} 超时（{wait_ms}ms 内设备无响应；请检查是否已拆下电池并关机、"
+                        f"使用 USB-A 转 Type-C 数据线直插后置 USB 2.0 口，或用 Zadig 将 DFU 驱动切至 WinUSB）"
+                    )
+                if wres != WAIT_OBJECT_0:
+                    _kernel32.CancelIo(self._handle)
+                    return False, b"", int(wres)
+                if not _kernel32.GetOverlappedResult(self._handle, ctypes.byref(ov), ctypes.byref(ret), False):
+                    return False, b"", int(ctypes.get_last_error())
+            return True, (out_buf.raw[: ret.value] if out_buf is not None else b""), 0
+
+        def _set_driver_timeout(self, timeout_ms: int) -> None:
+            t = max(500, int(timeout_ms))
+            if t == self._driver_timeout_ms:
+                return
+            try:
+                ok, _data, _err = self._ioctl(
+                    self.IOCTL_SET_TIMEOUT,
+                    struct.pack("<I", t),
+                    0,
+                    timeout_ms=1000,
+                    op_desc="PU_SET_TIMEOUT",
+                )
+                if ok:
+                    self._driver_timeout_ms = t
+            except TransportError:
+                pass
+
+        def _select_interface(self, cfg_idx: int, iface_idx: int, alt_idx: int) -> None:
+            try:
+                self._ioctl(
+                    self.IOCTL_SELECT_INTERFACE,
+                    bytes([cfg_idx & 0xFF, iface_idx & 0xFF, alt_idx & 0xFF]),
+                    0,
+                    timeout_ms=2000,
+                    op_desc="PU_CONFIG",
+                )
+            except TransportError:
+                pass
 
         @classmethod
         def _urb_function_from_bmreq(cls, bm_request_type: int) -> int:
@@ -757,7 +896,7 @@ if sys.platform == "win32":
             w_index: int,
             length: int,
         ) -> bytes:
-            # 20 字节 CNTRPIPE_RQ（反汇编 STDFU.dll @ 0x100015DE 逐字段核对）
+            # 20 字节 CNTRPIPE_RQ（与 ST 官方 STDevice.cpp & STDFU.dll 逐字段核对）
             w_func = self._urb_function_from_bmreq(bm_request_type)
             return struct.pack(
                 "<HHIBBHHHI",
@@ -782,22 +921,17 @@ if sys.platform == "win32":
             *,
             timeout_ms: int = 5000,
         ) -> int:
+            self._set_driver_timeout(timeout_ms)
             hdr = self._pack_cntrpipe_rq(bm_request_type, 0, b_request, w_value, w_index, len(data))
             payload = hdr + data
-            in_buf = ctypes.create_string_buffer(payload, len(payload))
-            ret = wt.DWORD(0)
-            ok = _kernel32.DeviceIoControl(
-                self._handle,
+            ok, _out, err = self._ioctl(
                 self.IOCTL_CONTROL_PIPE_RQ,
-                in_buf,
-                len(payload),
-                None,
+                payload,
                 0,
-                ctypes.byref(ret),
-                None,
+                timeout_ms=timeout_ms,
+                op_desc=f"Control OUT (req=0x{b_request:02X})",
             )
             if not ok:
-                err = ctypes.get_last_error()
                 raise TransportError(f"STTub30 Control OUT 失败（req=0x{b_request:02X}, err={err}）")
             return len(data)
 
@@ -811,66 +945,77 @@ if sys.platform == "win32":
             *,
             timeout_ms: int = 5000,
         ) -> bytes:
-            # 拦截标准 GET_DESCRIPTOR 走专用 IOCTL
+            # 拦截标准 GET_DESCRIPTOR 走 STTub30 专用 IOCTL（与 STDevice.cpp 一致）
             if bm_request_type == 0x80 and b_request == 0x06:
                 desc_type = (w_value >> 8) & 0xFF
                 desc_idx = w_value & 0xFF
                 if desc_type == 0x03:
                     return b""  # 改由 get_string_descriptor 处理
-                if desc_type == 0x02:
-                    in_b = ctypes.create_string_buffer(struct.pack("<BH", 1, desc_idx), 3)
-                    out_b = ctypes.create_string_buffer(max(2, length))
-                    ret = wt.DWORD(0)
-                    ok = _kernel32.DeviceIoControl(
-                        self._handle, self.IOCTL_GET_DESCRIPTOR,
-                        in_b, 3, out_b, length, ctypes.byref(ret), None
+                if desc_type == 0x01:
+                    ok, raw, err = self._ioctl(
+                        self.IOCTL_GET_DEVICE_DESC,
+                        None,
+                        max(18, length),
+                        timeout_ms=timeout_ms,
+                        op_desc="PU_GET_DEVICE_DESCRIPTOR",
                     )
                     if not ok:
-                        raise TransportError("STTub30 GET_DESCRIPTOR 失败")
-                    return out_b.raw[: ret.value]
+                        raise TransportError(f"STTub30 GET_DEVICE_DESCRIPTOR 失败 (err={err})")
+                    return raw[:length]
+                if desc_type == 0x02:
+                    # STDevice.cpp: PU_GET_CONFIG_DESCRIPTOR (0x222004), 输入 1 字节 config_idx
+                    ok, raw, err = self._ioctl(
+                        self.IOCTL_GET_CONFIG_DESC,
+                        bytes([desc_idx & 0xFF]),
+                        max(512, length),
+                        timeout_ms=timeout_ms,
+                        op_desc="PU_GET_CONFIG_DESCRIPTOR",
+                    )
+                    if not ok:
+                        raise TransportError(f"STTub30 GET_CONFIG_DESCRIPTOR 失败 (err={err})")
+                    return raw[:length]
 
+            self._set_driver_timeout(timeout_ms)
             hdr = self._pack_cntrpipe_rq(bm_request_type, 1, b_request, w_value, w_index, length)
-            in_buf = ctypes.create_string_buffer(hdr, len(hdr))
-            out_buf = ctypes.create_string_buffer(max(1, length))
-            ret = wt.DWORD(0)
-            ok = _kernel32.DeviceIoControl(
-                self._handle,
+            ok, raw, err = self._ioctl(
                 self.IOCTL_CONTROL_PIPE_RQ,
-                in_buf,
-                len(hdr),
-                out_buf,
-                length,
-                ctypes.byref(ret),
-                None,
+                hdr,
+                max(1, length),
+                timeout_ms=timeout_ms,
+                op_desc=f"Control IN (req=0x{b_request:02X})",
             )
             if not ok:
-                err = ctypes.get_last_error()
                 raise TransportError(f"STTub30 Control IN 失败（req=0x{b_request:02X}, err={err}）")
-            return out_buf.raw[: ret.value]
+            return raw
 
         def get_string_descriptor(self, index: int, lang_id: int = 0x0409) -> str:
-            # 反汇编 STTubeDevice30.dll @ 0x10003215: 输入 3B [idx, lang_lo, lang_hi], IOCTL 0x22200C
-            in_buf = ctypes.create_string_buffer(struct.pack("<BH", index & 0xFF, lang_id), 3)
-            out_buf = ctypes.create_string_buffer(512)
-            ret = wt.DWORD(0)
-            ok = _kernel32.DeviceIoControl(
-                self._handle,
-                self.IOCTL_GET_STRING_DESC,
-                in_buf,
-                3,
-                out_buf,
-                512,
-                ctypes.byref(ret),
-                None,
-            )
-            if not ok or ret.value <= 2:
-                return ""
-            raw = out_buf.raw[: ret.value]
-            if len(raw) >= 2 and raw[1] == 0x03:
-                return raw[2 : min(len(raw), raw[0])].decode("utf-16-le", errors="ignore").rstrip("\x00")
-            return raw.decode("utf-16-le", errors="ignore").rstrip("\x00")
+            # ST 官方 STDevice.cpp 发送 [idx, 0x04, 0x09] (>BH)，部分新版封装发送 [idx, 0x09, 0x04] (<BH)；
+            # 双字节序依次尝试，确保各版 STTub30 驱动均可准确读出 @Internal Flash 分区表。
+            for fmt in (">BH", "<BH"):
+                try:
+                    ok, raw, _err = self._ioctl(
+                        self.IOCTL_GET_STRING_DESC,
+                        struct.pack(fmt, index & 0xFF, lang_id),
+                        512,
+                        timeout_ms=2000,
+                        op_desc=f"PU_GET_STRING_DESCRIPTOR({index})",
+                    )
+                except TransportError:
+                    continue
+                if not ok or len(raw) <= 2:
+                    continue
+                if raw[1] == 0x03:
+                    text = raw[2 : min(len(raw), raw[0])].decode("utf-16-le", errors="ignore").rstrip("\x00")
+                else:
+                    text = raw.decode("utf-16-le", errors="ignore").rstrip("\x00")
+                if text:
+                    return text
+            return ""
 
         def close(self) -> None:
+            if getattr(self, "_ev", None):
+                _kernel32.CloseHandle(self._ev)
+                self._ev = None
             if getattr(self, "_handle", None):
                 _kernel32.CloseHandle(self._handle)
                 self._handle = None
