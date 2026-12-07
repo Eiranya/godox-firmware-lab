@@ -525,8 +525,10 @@ def api_generate(payload: dict, builds_dir: str) -> dict:
                         patched, patch_log = _call_with_options(mod.apply, src, key, dev_options=dev_opts)
                 except (common.PatchError, ValueError) as exc:
                     raise ApiError(str(exc), status=400)
-                if len(patched) != len(src):
-                    raise ApiError("%s 补丁改变了固件长度（%d -> %d）" % (device_id, len(src), len(patched)))
+                out_size = info.get("out_size", len(src))
+                if len(patched) != out_size:
+                    raise ApiError("%s 输出固件长度 %d 与期望 %d 不符（原厂 %d）"
+                                   % (device_id, len(patched), out_size, len(src)))
                 tpl = info.get("out_name", "%s_key{key:04X}.bin" % device_id)
                 if hasattr(common, "format_out_name") and hasattr(common, "normalize_options"):
                     try:

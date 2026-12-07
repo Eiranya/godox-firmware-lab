@@ -161,9 +161,13 @@ def _patch_one(device_id: str, key_text: str, out_dir: str,
     sec_meta = antireplay.classify_ar_secret(sec_norm)
     with antireplay.ar_secret_context(sec_norm):
         patched, log = common.call_with_options(mod.apply, src, key, options=norm_opts or None)
-    if len(patched) != len(src):
-        raise common.PatchError("补丁改变了固件长度（%d -> %d），G3 升级可能拒绝"
-                                % (len(src), len(patched)))
+    # 输出长度以 DEVICE["out_size"] 声明为准：未声明时默认 = 原厂长度（强制等长）；
+    # 声明了 out_size 的设备（如 AD100 Pro II）允许按声明值延长镜像（尾部 0xFF，
+    # 已真机验证可刷、可回刷原厂）。
+    out_size = info.get("out_size", len(src))
+    if len(patched) != out_size:
+        raise common.PatchError("输出固件长度 %d 与期望 %d 不符（原厂 %d）——设备模块 out_size 声明异常"
+                                % (len(patched), out_size, len(src)))
     name_tpl = info.get("out_name", "%s_key{key:04X}.bin" % device_id)
     name = _append_ar_tag(common.format_out_name(name_tpl, key, info, norm_opts), sec_norm)
     dst = os.path.join(out_dir, name)
