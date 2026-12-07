@@ -396,13 +396,47 @@ def _detect_rar_extractors() -> list[tuple[str, str]]:
         if p and os.path.isfile(p):
             found.append(("rar", p))
             break
+
+    # --- 以下为 macOS 追加候选（仅补充在列表末尾；上面的 Windows 候选与顺序保持不变）---
+    # macOS 默认没有 rar 解压器：unar（brew install unar）最稳，unrar 次之，
+    # bsdtar（libarchive，系统自带）只能解部分 RAR。缺固件源里 73/243 是 .rar。
+    cand_macos = [
+        ("unar", shutil.which("unar")),
+        ("rar", shutil.which("unrar")),
+        ("unar", "/opt/homebrew/bin/unar"),
+        ("rar", "/usr/local/bin/unrar"),
+        ("tar", shutil.which("bsdtar")),
+    ]
+    known = {exe for _, exe in found}
+    for kind, p in cand_macos:
+        if p and p not in known and os.path.isfile(p):
+            found.append((kind, p))
+            known.add(p)
+
+    # macOS 的 /usr/bin/tar 就是 bsdtar：对个别 RAR 可能 rc=0 但只解出部分成员，
+    # 而 _extract_with_external 遇到第一个 rc==0 就 return，后面的 unar/unrar 永远轮不到。
+    # 所以只在 darwin 上把「真正支持 RAR」的解压器提到 bsdtar 之前
+    # （Windows / Linux 的候选集合与顺序保持完全不变）。
+    #
+    # 兜底确认（已有，不需要新增）：_extract_matching_payload 解压后调用
+    # _scan_dir_for_sha256，逐文件比对期望 sha256；解不全时找不到目标文件会抛
+    # 「压缩包内未找到 sha256=...」，不会把残缺固件写进 devices/*/firmware/
+    # （再由 _atomic_write_firmware 二次校验）。即「解出文件不全」= 明确失败，不会被误判成功。
+    if sys.platform == "darwin":
+        priority = {"unar": 0, "7z": 1, "rar": 2}
+        head = sorted((x for x in found if x[0] in priority), key=lambda x: priority[x[0]])
+        tail = [x for x in found if x[0] not in priority]
+        found = head + tail
     return found
 
 
 def _extract_with_external(arc_path: str, dest_dir: str, timeout: float = 60.0) -> str:
     extractors = _detect_rar_extractors()
     if not extractors:
-        raise ValueError("系统未找到可用的 RAR/压缩包解压器（tar/7z/WinRAR）")
+        raise ValueError(
+            "系统未找到可用的 RAR/压缩包解压器（tar/7z/WinRAR）"
+            "；macOS 请执行: brew install unar"
+        )
 
     errors: list[str] = []
     for kind, exe in extractors:
@@ -420,6 +454,9 @@ def _extract_with_external(arc_path: str, dest_dir: str, timeout: float = 60.0) 
             cmd = [exe, "-xf", arc_path, "-C", dest_dir]
         elif kind == "7z":
             cmd = [exe, "x", "-y", f"-o{dest_dir}", arc_path]
+        elif kind == "unar":
+            # macOS: unar -o <dir> <archive>（unrar 的 x -o+ 语法不适用）
+            cmd = [exe, "-f", "-o", dest_dir, arc_path]
         else:
             cmd = [exe, "x", "-y", "-o+", arc_path, dest_dir + os.sep]
 
