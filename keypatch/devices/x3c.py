@@ -81,6 +81,11 @@ UI_SPEC = x3_family.X3Spec(
     keyscan_long1_cmp=0x0800CD14,
     keyscan_long2_cmp=0x0800CD76,
     read_key=0x08022EB4,
+    hotshoe_fire=0x0800923C,
+    hotshoe_prearm=0x080170D8,
+    hotshoe_prearm_chk=0x080092C2,
+    hotshoe_fallback_19=0x0800931E,
+    prearm_flag_ram=0x20000149,
     id_ram=0x20000055,
     id_off_flag_ram=0x20000143,
     tx_gate_ram=0x20000146,
@@ -835,6 +840,9 @@ def _unpatch(patched: bytes) -> bytes:
     buf = bytearray(patched)
     buf[_off(SEND_SHORT):_off(SEND_SHORT) + 4] = SEND_SHORT_ENTRY
     buf[_off(SEND_PROP):_off(SEND_PROP) + 4] = SEND_PROP_ENTRY
+    if UI_SPEC.has_hotshoe_fix:
+        buf[_off(UI_SPEC.hotshoe_prearm):_off(UI_SPEC.hotshoe_prearm) + 4] = UI_SPEC.hotshoe_prearm_orig
+        buf[_off(UI_SPEC.hotshoe_prearm_chk):_off(UI_SPEC.hotshoe_prearm_chk) + 4] = UI_SPEC.hotshoe_prearm_chk_orig
     buf[_off(INJ_BASE):_off(INJ_END)] = INJ_ORIG
     # 还原 UI 补丁区域：用原厂镜像与 ui_patch 的差异集逐字节恢复
     try:
@@ -2181,6 +2189,9 @@ def _unpatch_core_only(patched: bytes) -> bytes:
     buf = bytearray(patched)
     buf[_off(SEND_SHORT):_off(SEND_SHORT) + 4] = SEND_SHORT_ENTRY
     buf[_off(SEND_PROP):_off(SEND_PROP) + 4] = SEND_PROP_ENTRY
+    if UI_SPEC.has_hotshoe_fix:
+        buf[_off(UI_SPEC.hotshoe_prearm):_off(UI_SPEC.hotshoe_prearm) + 4] = UI_SPEC.hotshoe_prearm_orig
+        buf[_off(UI_SPEC.hotshoe_prearm_chk):_off(UI_SPEC.hotshoe_prearm_chk) + 4] = UI_SPEC.hotshoe_prearm_chk_orig
     buf[_off(INJ_BASE):_off(INJ_END)] = INJ_ORIG
     return bytes(buf)
 
@@ -3216,5 +3227,9 @@ def verify_keys(patched: bytes, key: int, mode: str = "keybtn2",
         results.extend(x3_family.verify_ar_suite(
             UI_SPEC, patched, key, flag_ram=flag_ram,
             touch_ui=touch_ui, led_mgr=led_mgr, tx_id=tx_id))
+    if UI_SPEC.has_hotshoe_fix:
+        results.extend(x3_family.verify_hotshoe_shutter_suite(
+            UI_SPEC, patched, key, flag_ram=flag_ram,
+            anti_replay=anti_replay, tx_id=tx_id))
     results.extend(x3_family.verify_version_brand(UI_SPEC, patched))
     return results

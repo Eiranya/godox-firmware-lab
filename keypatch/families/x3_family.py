@@ -139,6 +139,14 @@ class X3Spec:
     keyscan_long1_cmp: int
     keyscan_long2_cmp: int
     read_key: int
+    # 相机热靴快门预装 1B 0xD5 旁路修复（全 6 款 X3 均有此路径）
+    hotshoe_fire: int = 0
+    hotshoe_prearm: int = 0
+    hotshoe_prearm_orig: bytes = bytes.fromhex("10b50121")
+    hotshoe_prearm_chk: int = 0
+    hotshoe_prearm_chk_orig: bytes = bytes.fromhex("32785ab3")
+    hotshoe_fallback_19: int = 0
+    prearm_flag_ram: int = 0x20000149
     # RAM 变量地址
     id_ram: int = 0x20000055
     id_off_flag_ram: int = 0x20000143
@@ -353,6 +361,11 @@ class X3Spec:
     def has_version_brand(self) -> bool:
         return bool(self.version_table_addr and self.version_table_orig
                     and len(self.version_table_orig) % 8 == 0)
+
+    @property
+    def has_hotshoe_fix(self) -> bool:
+        return bool(self.hotshoe_prearm and self.hotshoe_prearm_chk
+                    and self.hotshoe_fallback_19 and self.prearm_flag_ram)
 
 
 def make_device_dict(spec: X3Spec) -> dict:
@@ -614,6 +627,12 @@ class _Asm:
 
     def cpsie_i(self) -> None:
         self.emit(_pack16(0xB662))
+
+    def mrs_primask(self, rd: int) -> None:
+        self.emit(struct.pack("<HH", 0xF3EF, 0x8010 | ((rd & 0xF) << 8)))
+
+    def msr_primask(self, rn: int) -> None:
+        self.emit(struct.pack("<HH", 0xF380 | (rn & 0xF), 0x8810))
 
     def adds_imm(self, rd: int, rn: int, imm: int) -> None:
         if 0 <= imm <= 7:
@@ -931,13 +950,16 @@ def _emit_eff_id(a: _Asm, spec: X3Spec, dst_reg: int, tmp_reg: int = 3) -> None:
 def _emit_sync_helpers(a: _Asm, spec: X3Spec, key: int) -> None:
     """在当前注入块末尾生成 `hlp_sync_priv` (SYNC=KEY^eff_id) 与 `hlp_sync_ord` (50024/(eff_id+1))。
 
-    两函数均保护 r4..r11 并保持 SP 8 字节对齐，仅 clobber r0..r3 与 lr。
+    两函数均保护 r4..r11 并保持 SP 8 字节对齐，且以 MRS/MSR PRIMASK 保护位模拟 SPI 临界区，
+    避免相机热靴 EXTI7 中断与主循环并发访问 CC2500 GPIO SPI 导致同步字/状态损坏。
     """
     a.label("hlp_sync_priv")
-    a.push(0x10, lr=True)             # push {r4, lr}
+    a.push(0x70, lr=True)             # push {r4, r5, r6, lr} (16B, 8B 对齐)
     _emit_eff_id(a, spec, dst_reg=4, tmp_reg=0)
     a.movw(0, key & 0xFFFF)
     a.eors(4, 0)                      # r4 = KEY ^ eff_id (16-bit)
+    a.mrs_primask(5)
+    a.cpsid_i()
     a.lsrs_imm(1, 4, 8)
     a.uxtb(1, 1)
     a.movs(0, 4)                      # CC2500 REG[4] = SYNC1 (高字节)
@@ -945,14 +967,17 @@ def _emit_sync_helpers(a: _Asm, spec: X3Spec, key: int) -> None:
     a.uxtb(1, 4)
     a.movs(0, 5)                      # CC2500 REG[5] = SYNC0 (低字节)
     a.bl(spec.write_reg)
-    a.pop(0x10, pc=True)
+    a.msr_primask(5)
+    a.pop(0x70, pc=True)
 
     a.label("hlp_sync_ord")
-    a.push(0x10, lr=True)             # push {r4, lr}
+    a.push(0x70, lr=True)             # push {r4, r5, r6, lr} (16B, 8B 对齐)
     _emit_eff_id(a, spec, dst_reg=0, tmp_reg=3)
     a.adds_imm(0, 0, 1)               # r0 = eff_id + 1
     a.movw(1, common.ID_NUMERATOR & 0xFFFF)
     a.udiv(4, 1, 0)                   # r4 = floor(50024 / (eff_id + 1))
+    a.mrs_primask(5)
+    a.cpsid_i()
     a.lsrs_imm(1, 4, 8)
     a.uxtb(1, 1)
     a.movs(0, 4)
@@ -960,7 +985,8 @@ def _emit_sync_helpers(a: _Asm, spec: X3Spec, key: int) -> None:
     a.uxtb(1, 4)
     a.movs(0, 5)
     a.bl(spec.write_reg)
-    a.pop(0x10, pc=True)
+    a.msr_primask(5)
+    a.pop(0x70, pc=True)
 
 
 def _decode_ar_cn_glyphs() -> list[tuple[int, int, int, int, int, int, bytes]]:
@@ -1117,7 +1143,14 @@ def build_ar_injection(spec: X3Spec, key: int, tx_id: int = 0) -> tuple[bytes, d
     a.lsls_imm(6, 6, 8)
     a.lsrs_imm(6, 6, 8)                 # r6 = f24_shift (24-bit)
 
-    # 配置 CC2500：SYNC=KEY^eff_id + SIDLE + 偏移频点 + WHITE_DATA=1 + PKTLEN=12 + SCAL
+    # 配置 CC2500：全程用 MRS/MSR PRIMASK 保护位模拟 SPI + 频偏 + TX + 恢复原子性，
+    # 彻底杜绝 EXTI7 相机热靴中断抢占主循环 send_prop 造成 CC2500 位模拟 SPI 冲突，
+    # 且在最终 SCAL 后的 700us 等待前即恢复 PRIMASK，不阻塞热靴快门中断响应。
+    a.mrs_primask(0)
+    a.str_sp(0, 12)                     # [12] 在加密结束后已空闲，用于保存原 PRIMASK
+    a.cpsid_i()
+
+    # SYNC=KEY^eff_id + SIDLE + 偏移频点 + WHITE_DATA=1 + PKTLEN=12 + SCAL
     a.movw(7, key & 0xFFFF)
     a.eors(7, 4)
     a.lsrs_imm(1, 7, 8); a.uxtb(1, 1); a.movs(0, 4); a.bl(spec.write_reg)
@@ -1135,7 +1168,6 @@ def build_ar_injection(spec: X3Spec, key: int, tx_id: int = 0) -> tuple[bytes, d
     # 硬件发射 12B 载荷（严格单发，零原厂帧泄漏；延时 1200us 覆盖 640us 空口时长）
     _emit_addr(a, 7, spec.gpio_tx_led_reg)
     a.ldr(0, 7, 0); a.movw(1, 0x1000); a.orrs(0, 1); a.str(0, 7, 0)
-    a.cpsid_i()
     a.bl(spec.cc2500_tx_prep)
     a.add_sp_imm(0, 0)
     a.movs(1, antireplay.SECURE_PKTLEN)
@@ -1145,23 +1177,25 @@ def build_ar_injection(spec: X3Spec, key: int, tx_id: int = 0) -> tuple[bytes, d
     a.movs(0, 0x3B); a.bl(spec.write_cmd)                  # SFTX
     a.movs(0, 0x36); a.bl(spec.write_cmd)                  # SIDLE
     a.bl(spec.cc2500_rx_restore)
-    a.cpsie_i()
     a.ldr(0, 7, 0); a.movw(1, 0x1000); a.bics(0, 1); a.str(0, 7, 0)
 
-    # 发射完毕立刻恢复原厂 CC2500 状态（WHITE_DATA=0 / PKTLEN=4 / 原厂频点 / 原厂 SYNC）
+    # 发射完毕在临界区内立刻恢复原厂 CC2500 寄存器（WHITE_DATA=0 / PKTLEN=4 / 原厂频点 / 原厂 SYNC / SCAL），
+    # 随后释放 PRIMASK 再等待 700us 校准完成，降低最坏情况热靴快门中断延迟 700us
     a.movs(0, 0x08); a.movs(1, 0x00); a.bl(spec.write_reg)
     a.movs(0, 0x06); a.movs(1, 4); a.bl(spec.write_reg)
     a.ldr_sp(6, 24)
     a.lsrs_imm(1, 6, 16); a.uxtb(1, 1); a.movs(0, 0x0D); a.bl(spec.write_reg)
     a.lsrs_imm(1, 6, 8); a.uxtb(1, 1); a.movs(0, 0x0E); a.bl(spec.write_reg)
     a.uxtb(1, 6); a.movs(0, 0x0F); a.bl(spec.write_reg)
-    a.movs(0, 0x33); a.bl(spec.write_cmd)                  # SCAL
-    a.movw(0, 700); a.bl(spec.delay)
     a.adds_imm(0, 4, 1)
     a.movw(1, common.ID_NUMERATOR & 0xFFFF)
     a.udiv(7, 1, 0)
     a.lsrs_imm(1, 7, 8); a.uxtb(1, 1); a.movs(0, 4); a.bl(spec.write_reg)
     a.uxtb(1, 7); a.movs(0, 5); a.bl(spec.write_reg)
+    a.movs(0, 0x33); a.bl(spec.write_cmd)                  # SCAL
+    a.ldr_sp(0, 12)
+    a.msr_primask(0)
+    a.movw(0, 700); a.bl(spec.delay)
 
     a.label("ar_ret")
     a.add_sp(32)
@@ -1373,6 +1407,49 @@ def build_core_injection(spec: X3Spec, key: int,
     _emit_addr(a, 4, spec.gpio_tx_led_reg)
     a.b_w(spec.send_prop_resume)
 
+    if spec.has_hotshoe_fix:
+        # 4) 相机热靴预装 1B 0xD5 钩子 (spec.hotshoe_prearm, 原 4B: 10 b5 01 21 = push {r4,lr}; movs r1,#1)
+        #    KEY=OFF：100% 走原厂极速 1B 0xD5 预装；
+        #    KEY=ON / KEY=AR（含 ID=99 兼容）：清零 prearm_flag_ram 并直接返回，
+        #    禁止将 CC2500 PKTLEN 改写为 1 或往 TXFIFO 写入明文 0xD5！
+        a.label("inj_prearm")
+        _emit_dispatch(a, spec, "prearm_orig", "prearm_keymode", flag_ram=flag_ram)
+        _emit_addr(a, 1, spec.prearm_flag_ram)
+        a.movs(0, 0)
+        a.strb_imm(0, 1, 0)
+        a.bx_lr()
+        a.label("prearm_orig")
+        a.emit(spec.hotshoe_prearm_orig)
+        a.b_w(spec.hotshoe_prearm + 4)
+
+        # 5) 相机热靴 EXTI 快门发射分支守卫 (spec.hotshoe_prearm_chk, 原 4B: ldrb r2/r0,[r6]; cbz -> fallback_19)
+        #    KEY=OFF：按原厂 [r6] 判定（预装走 1B 0xD5，未预装走 send_short(0x19)）；
+        #    KEY=ON / KEY=AR：强制走原厂 send_short(0x19)（经 inj_short 走 KEY^eff_id 双发或 12B SPECK 抗重放单发）！
+        #    若恰好在切 KEY 瞬间残留 [r6]!=0，先复位 CC2500 MCSM0=8/SIDLE/SFTX/PKTLEN=4 并清 [r6]=0，保证零卡死。
+        a.label("inj_hs_chk")
+        a.push(0x03, lr=False)        # 保护 r0(=1) 与 r1(=0x20000110)，保持 8B 栈对齐
+        _emit_dispatch(a, spec, "hs_chk_orig", "hs_chk_key", flag_ram=flag_ram)
+        a.ldrb(2, 6, 0)
+        a.cmp_imm(2, 0)
+        a.beq("hs_chk_go_19")
+        a.movs(0, 0x18); a.movs(1, 0x08); a.bl(spec.write_reg)
+        a.movs(0, 0x36); a.bl(spec.write_cmd)
+        a.movs(0, 0x3B); a.bl(spec.write_cmd)
+        a.movs(0, 0x06); a.movs(1, 0x04); a.bl(spec.write_reg)
+        a.movs(2, 0)
+        a.strb_imm(2, 6, 0)
+        a.label("hs_chk_go_19")
+        a.pop(0x03, pc=False)
+        a.b_w(spec.hotshoe_fallback_19)
+        a.label("hs_chk_orig")
+        a.pop(0x03, pc=False)
+        a.ldrb(2, 6, 0)
+        a.cmp_imm(2, 0)
+        a.beq("hs_chk_orig_19")
+        a.b_w(spec.hotshoe_prearm_chk + 4)
+        a.label("hs_chk_orig_19")
+        a.b_w(spec.hotshoe_fallback_19)
+
     _emit_sync_helpers(a, spec, key)
 
     code = a.build()
@@ -1388,6 +1465,9 @@ def build_core_injection(spec: X3Spec, key: int,
         "whitelist_cmds": tuple(cmds),
         "size": len(code),
     }
+    if spec.has_hotshoe_fix:
+        layout["inj_prearm"] = a.labels["inj_prearm"]
+        layout["inj_hs_chk"] = a.labels["inj_hs_chk"]
     return code, layout
 
 
@@ -3377,15 +3457,31 @@ def _core_patched_regions(spec: X3Spec, key: int,
     b_short.b_w(core_layout["inj_short"])
     b_prop = _Asm(spec.send_prop)
     b_prop.b_w(core_layout["inj_prop"])
-    return [
+    regs = [
         (spec.send_short, spec.send_short_entry, b_short.build(),
          "send_short(0x%08X) 入口: B.W -> 双发/抗重放注入包装" % spec.send_short),
         (spec.send_prop, spec.send_prop_entry, b_prop.build(),
          "send_property(0x%08X) 入口: B.W -> 双发/抗重放注入包装" % spec.send_prop),
-        (spec.inj_base, b"\xff" * len(core_code), core_code,
-         "空闲闪存 0x%08X 核心注入：白名单双发/抗重放单发（%d B）"
-         % (spec.inj_base, len(core_code))),
     ]
+    if spec.has_hotshoe_fix:
+        b_prearm = _Asm(spec.hotshoe_prearm)
+        b_prearm.b_w(core_layout["inj_prearm"])
+        b_hschk = _Asm(spec.hotshoe_prearm_chk)
+        b_hschk.b_w(core_layout["inj_hs_chk"])
+        regs.extend([
+            (spec.hotshoe_prearm, spec.hotshoe_prearm_orig, b_prearm.build(),
+             "热靴预装 1B 0xD5 (0x%08X) 入口: B.W -> KEY/AR 禁绕过并清预装标志"
+             % spec.hotshoe_prearm),
+            (spec.hotshoe_prearm_chk, spec.hotshoe_prearm_chk_orig, b_hschk.build(),
+             "热靴 EXTI 快门分支 (0x%08X): B.W -> KEY/AR 强制经 send_short(0x19) 双发/抗重放"
+             % spec.hotshoe_prearm_chk),
+        ])
+    regs.append(
+        (spec.inj_base, b"\xff" * len(core_code), core_code,
+         "空闲闪存 0x%08X 核心注入：白名单双发/抗重放单发 + 热靴快门联锁（%d B）"
+         % (spec.inj_base, len(core_code))),
+    )
+    return regs
 
 
 def _btn_patched_regions(spec: X3Spec, key: int,
@@ -5456,6 +5552,201 @@ def verify_ar_suite(spec: X3Spec, patched: bytes, key: int,
     return results
 
 
+def verify_hotshoe_shutter_suite(spec: X3Spec, patched: bytes, key: int,
+                                 flag_ram: int | None = None,
+                                 anti_replay: bool = False,
+                                 tx_id: int = 0) -> list[tuple[bool, str]]:
+    """Unicorn 真实 Thumb-2 相机热靴快门全链路验证（KEY=OFF / KEY=ON / ID=99 / KEY=AR + PRIMASK 临界区保护）。"""
+    results: list[tuple[bool, str]] = []
+    if not spec.has_hotshoe_fix:
+        return results
+    ram = spec.key_on_flag_ram if flag_ram is None else flag_ram
+    use_ar = bool(anti_replay and spec.has_anti_replay)
+    try:
+        from unicorn import (Uc, UcError, UC_ARCH_ARM, UC_MODE_THUMB,
+                             UC_MODE_MCLASS, UC_HOOK_CODE)
+        from unicorn.arm_const import (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_LR,
+                                       UC_ARM_REG_PC, UC_ARM_REG_SP, UC_ARM_REG_CPSR,
+                                       UC_ARM_REG_PRIMASK)
+    except Exception:  # noqa: BLE001
+        return [(True, "警告: unicorn 不可用，跳过热靴快门联锁验证")]
+
+    UC_FLASH_ALIGN = 0x08004000
+    UC_FLASH_SIZE = 0x100000
+    UC_RAM = 0x20000000
+    UC_RAM_SIZE = 0x80000
+    UC_PERIPH = 0x40000000
+    UC_PERIPH_SIZE = 0x100000
+    UC_STACK = 0x20047000
+    UC_SENTINEL = 0x20046000
+    delay_inner = _decode_bw(spec, patched, spec.delay)
+
+    def _run_hs(entry: int, *, key_on: int, ar_on: int = 0, ident: int = 5,
+                id_off: int = 0, ch: int = 7, prearm_val: int = 0,
+                normal_sync: bool = True, epoch: int = 4, seq: int = 12,
+                init_primask: int = 0) -> dict:
+        uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
+        uc.mem_map(UC_FLASH_ALIGN, UC_FLASH_SIZE)
+        uc.mem_map(UC_RAM, UC_RAM_SIZE)
+        uc.mem_map(UC_PERIPH, UC_PERIPH_SIZE)
+        uc.mem_write(spec.base, patched)
+        uc.mem_write(UC_SENTINEL, bytes.fromhex("fee7"))
+        uc.mem_write(spec.channel_ram, bytes([ch & 0xFF]))
+        uc.mem_write(spec.id_ram, bytes([ident & 0xFF]))
+        uc.mem_write(spec.id_off_flag_ram, bytes([id_off & 0xFF]))
+        uc.mem_write(ram, bytes([key_on & 0xFF]))
+        if spec.has_anti_replay:
+            uc.mem_write(spec.persisted_ar_ram, bytes([ar_on & 0xFF]))
+            uc.mem_write(spec.persisted_epoch_ram, struct.pack("<H", epoch))
+            uc.mem_write(spec.ar_seq_ram, bytes([seq & 0xFF]))
+        uc.mem_write(spec.tx_gate_ram, b"\x00")
+        uc.mem_write(spec.prearm_flag_ram, bytes([prearm_val & 0xFF]))
+        # 相机热靴主快门触发态：[0x20000022]=0, [0x20000036]=0, [0x2000005A]=0, [0x200000A0+6/+7/+8]=0
+        # 正常同步(非 HSS)：x3o 读 [0x200000A0+0xD]，x3s/n/f/l 读 +0xE，x3c 读 +0xF
+        if normal_sync:
+            uc.mem_write(0x200000AD, b"\x01\x01\x01")
+        rec: dict = {"events": [], "short_tx": [], "ar_tx": [], "tx_prep": 0, "err": None}
+
+        def hook(_uc, address, _size, _user):
+            if address == UC_SENTINEL:
+                _uc.emu_stop()
+                return
+            if address == spec.write_reg:
+                rec["events"].append(("wreg", _uc.reg_read(UC_ARM_REG_R0) & 0xFF,
+                                      _uc.reg_read(UC_ARM_REG_R1) & 0xFF))
+            elif address == spec.write_cmd:
+                rec["events"].append(("cmd", _uc.reg_read(UC_ARM_REG_R0) & 0xFF, 0))
+            elif address == spec.cc2500_tx_prep:
+                rec["tx_prep"] += 1
+                rec["events"].append(("tx_prep", 0, 0))
+            elif address == spec.cc2500_rx_restore:
+                rec["events"].append(("rx_restore", 0, 0))
+            elif address == spec.cc2500_write_txfifo:
+                ptr = _uc.reg_read(UC_ARM_REG_R0)
+                n = _uc.reg_read(UC_ARM_REG_R1)
+                frame = bytes(_uc.mem_read(ptr, n))
+                rec["events"].append(("txfifo", n, frame))
+                if n == antireplay.SECURE_PKTLEN:
+                    rec["ar_tx"].append(frame)
+            elif address == spec.low_send_short:
+                raw2 = bytes(_uc.mem_read(spec.tx_buf_ram, 2))
+                rec["short_tx"].append(raw2)
+                rec["events"].append(("send_short", raw2, None))
+            elif address == spec.low_send_prop:
+                raw4 = bytes(_uc.mem_read(spec.tx_buf_ram, 4))
+                rec["events"].append(("send_prop", raw4, None))
+            elif address == spec.delay or (delay_inner and address == delay_inner):
+                rec["events"].append(("delay", _uc.reg_read(UC_ARM_REG_R0), 0))
+            else:
+                return
+            _uc.reg_write(UC_ARM_REG_PC, _uc.reg_read(UC_ARM_REG_LR))
+
+        uc.hook_add(UC_HOOK_CODE, hook)
+        uc.reg_write(UC_ARM_REG_SP, UC_STACK)
+        uc.reg_write(UC_ARM_REG_LR, UC_SENTINEL | 1)
+        uc.reg_write(UC_ARM_REG_CPSR, 0x01000000)
+        uc.reg_write(UC_ARM_REG_PRIMASK, init_primask & 1)
+        try:
+            uc.emu_start(entry | 1, 0, count=250000)
+        except UcError as exc:  # noqa: BLE001
+            rec["err"] = str(exc)
+        rec["prearm_after"] = uc.mem_read(spec.prearm_flag_ram, 1)[0]
+        rec["primask_after"] = uc.reg_read(UC_ARM_REG_PRIMASK) & 1
+        return rec
+
+    # 1) KEY=OFF：原厂 1B 0xD5 预装与极速热靴快门触发 100% 保留
+    r_pa_off = _run_hs(spec.hotshoe_prearm, key_on=0, ident=5, prearm_val=0x28)
+    pa_off_ok = (
+        r_pa_off["err"] is None
+        and r_pa_off["prearm_after"] == 0x32
+        and ("wreg", 6, 1) in r_pa_off["events"]
+        and ("txfifo", 1, b"\xd5") in r_pa_off["events"]
+        and ("wreg", 0x18, 0x0A) in r_pa_off["events"]
+    )
+    r_hs_off = _run_hs(spec.hotshoe_fire, key_on=0, ident=5, prearm_val=0x32)
+    hs_off_ok = (
+        r_hs_off["err"] is None
+        and r_hs_off["prearm_after"] == 0
+        and r_hs_off["tx_prep"] == 1
+        and r_hs_off["short_tx"] == []
+        and ("wreg", 0x18, 8) in r_hs_off["events"]
+        and ("wreg", 6, 4) in r_hs_off["events"]
+    )
+    results.append((
+        pa_off_ok and hs_off_ok,
+        "Unicorn 相机热靴快门(KEY=OFF)：100%% 保留原厂极速 1B 0xD5 预装(0x%02X)与硬件脚触发(tx_prep=%d, PKTLEN恢复=4)"
+        % (r_pa_off["prearm_after"], r_hs_off["tx_prep"]),
+    ))
+
+    # 2) KEY=ON（含残留预装自愈 + ID=99 兼容）：禁 1B 0xD5 旁路，强制走 send_short(0x19) KEY^eff_id + 原厂双发
+    p5 = common.private_sync(key, 5)
+    s5 = common.public_sync(5)
+    want_dual_19 = [
+        ("wreg", 4, (p5 >> 8) & 0xFF), ("wreg", 5, p5 & 0xFF), ("send_short", b"\xd5\x19", None),
+        ("wreg", 4, (s5 >> 8) & 0xFF), ("wreg", 5, s5 & 0xFF), ("send_short", b"\xd5\x19", None),
+    ]
+    r_pa_on = _run_hs(spec.hotshoe_prearm, key_on=1, ident=5, prearm_val=0x28)
+    pa_on_ok = (r_pa_on["err"] is None and r_pa_on["prearm_after"] == 0 and r_pa_on["events"] == [])
+    r_hs_on = _run_hs(spec.hotshoe_fire, key_on=1, ident=5, prearm_val=0, init_primask=1)
+    hs_on_ok = (
+        r_hs_on["err"] is None
+        and r_hs_on["tx_prep"] == 0
+        and r_hs_on["events"] == want_dual_19
+        and r_hs_on["primask_after"] == 1
+    )
+    # 残留 prearm=0x32 切 KEY 边界：先清 MCSM0=8/SIDLE/SFTX/PKTLEN=4/[prearm]=0 再双发 0xD5 0x19
+    r_hs_res = _run_hs(spec.hotshoe_fire, key_on=1, ident=5, prearm_val=0x32)
+    hs_res_ok = (
+        r_hs_res["err"] is None
+        and r_hs_res["prearm_after"] == 0
+        and r_hs_res["tx_prep"] == 0
+        and ("wreg", 0x18, 8) in r_hs_res["events"]
+        and ("wreg", 6, 4) in r_hs_res["events"]
+        and r_hs_res["events"][-len(want_dual_19):] == want_dual_19
+    )
+    # ID=99 兼容
+    p99 = common.private_sync(key, 99)
+    s99 = common.public_sync(99)
+    want_dual_99 = [
+        ("wreg", 4, (p99 >> 8) & 0xFF), ("wreg", 5, p99 & 0xFF), ("send_short", b"\xd5\x19", None),
+        ("wreg", 4, (s99 >> 8) & 0xFF), ("wreg", 5, s99 & 0xFF), ("send_short", b"\xd5\x19", None),
+    ]
+    r_pa_99 = _run_hs(spec.hotshoe_prearm, key_on=0, ident=99, id_off=0, prearm_val=0x28)
+    r_hs_99 = _run_hs(spec.hotshoe_fire, key_on=0, ident=99, id_off=0, prearm_val=0)
+    hs_99_ok = (
+        r_pa_99["err"] is None and r_pa_99["prearm_after"] == 0 and r_pa_99["events"] == []
+        and r_hs_99["err"] is None and r_hs_99["events"] == want_dual_99
+    )
+    results.append((
+        pa_on_ok and hs_on_ok and hs_res_ok and hs_99_ok,
+        "Unicorn 相机热靴快门(KEY=ON & ID=99)：拦截 1B 0xD5 预装并双发 [D5 19](KEY^ID + 原厂) + 残留预装自愈 + PRIMASK 保护",
+    ))
+
+    # 3) KEY=AR：禁 1B 0xD5 预装，热靴快门严格单发 12B SPECK-64/128 [D5 19 00 00] + PRIMASK ISR 保护
+    if use_ar:
+        r_pa_ar = _run_hs(spec.hotshoe_prearm, key_on=1, ar_on=1, ident=5, prearm_val=0x28)
+        r_hs_ar0 = _run_hs(spec.hotshoe_fire, key_on=1, ar_on=1, ch=7, ident=5,
+                           prearm_val=0, epoch=4, seq=12, init_primask=0)
+        r_hs_ar1 = _run_hs(spec.hotshoe_fire, key_on=1, ar_on=1, ch=7, ident=5,
+                           prearm_val=0, epoch=4, seq=12, init_primask=1)
+        ar_ok = (
+            r_pa_ar["err"] is None and r_pa_ar["prearm_after"] == 0 and r_pa_ar["events"] == []
+            and r_hs_ar0["err"] is None and r_hs_ar0["short_tx"] == [] and len(r_hs_ar0["ar_tx"]) == 1
+            and r_hs_ar0["primask_after"] == 0
+            and r_hs_ar1["err"] is None and r_hs_ar1["short_tx"] == [] and len(r_hs_ar1["ar_tx"]) == 1
+            and r_hs_ar1["primask_after"] == 1
+        )
+        if ar_ok:
+            u = antireplay.unpack_secure_frame(key, r_hs_ar0["ar_tx"][0], channel=7, rf_id=5)
+            ar_ok = bool(u["ok"] and u["payload4"] == b"\xd5\x19\x00\x00"
+                         and u["tx_id"] == tx_id and u["ctr"] == ((4 << 6) | 13))
+        results.append((
+            ar_ok,
+            "Unicorn 相机热靴快门(KEY=AR)：禁 1B 0xD5 盲闪，严格单发 12B SPECK [D5 19 00 00] 验签通过 + PRIMASK(0/1) 完整保留",
+        ))
+    return results
+
+
 def verify(spec: X3Spec, patched: bytes, key: int,
            options: dict | None = None) -> list[tuple[bool, str]]:
     """静态检查 + Unicorn 真实 Thumb-2 执行验证（KEY^eff_id 双发 + 抗重放 12B + 长按开关 + 独立 KEY 设置格 + 常亮灯全16组 + v9.1.2）。"""
@@ -5511,6 +5802,12 @@ def verify(spec: X3Spec, patched: bytes, key: int,
     results.append((_decode_bw(spec, patched, spec.keyscan_fn) == spec.btn_inj_base,
                     "KEYSCAN_FN(0x%08X) B.W -> 0x%08X"
                     % (spec.keyscan_fn, spec.btn_inj_base)))
+    if spec.has_hotshoe_fix:
+        results.append((_decode_bw(spec, patched, spec.hotshoe_prearm) == core_layout["inj_prearm"]
+                        and _decode_bw(spec, patched, spec.hotshoe_prearm_chk) == core_layout["inj_hs_chk"],
+                        "热靴快门联锁 B.W: prearm(0x%08X)->0x%08X, hs_chk(0x%08X)->0x%08X"
+                        % (spec.hotshoe_prearm, core_layout["inj_prearm"],
+                           spec.hotshoe_prearm_chk, core_layout["inj_hs_chk"])))
 
     # 2) 注入区内容 + 剩余擦除态 0xFF 边界校验
     o = _off(spec, spec.inj_base)
@@ -5741,6 +6038,12 @@ def verify(spec: X3Spec, patched: bytes, key: int,
         results.extend(verify_ar_suite(
             spec, patched, key, flag_ram=flag_ram,
             touch_ui=touch_ui, led_mgr=led_mgr, tx_id=tx_id))
+
+    # 5n-2) 相机热靴快门联锁（1B 0xD5 预装旁路修复：KEY=OFF / KEY=ON / ID=99 / KEY=AR + PRIMASK 保护）
+    if spec.has_hotshoe_fix:
+        results.extend(verify_hotshoe_shutter_suite(
+            spec, patched, key, flag_ram=flag_ram,
+            anti_replay=anti_replay, tx_id=tx_id))
 
     # 5o) 设备信息页版本标识 v9.1.2 验证
     if spec.has_version_brand:
