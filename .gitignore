@@ -13,6 +13,18 @@
 *.map
 devices/*/firmware/*
 !devices/*/firmware/.gitkeep
+!devices/*/firmware/README.md
+
+# ---------- 打包发布 / 本地独立构建产物 ----------
+dist/
+build_exe_tmp/
+builds/
+out_8192/
+android_trigger/.gradle/
+android_trigger/app/build/
+ble_bridge/core_esp32c3_dongle/build_out/
+ble_bridge/core_esp32c3_dongle/managed_components/
+ble_bridge/core_esp32c3_dongle/sdkconfig
 
 # ---------- 本机私有密钥 / 本地配置 ----------
 keypatch/KEY.txt
@@ -101,6 +113,9 @@ devices/*/out/**/functions.json
 devices/*/out/**/functions.meta.json
 devices/*/out/**/periph_map.json
 devices/*/out/decompiled/**
+!devices/*/out/decompiled/*.md
+devices/*/analysis/disasm.txt
+devices/*/scratch/
 devices/*/re/ghidra_exports/
 
 # ---------- 本地临时工作目录 ----------

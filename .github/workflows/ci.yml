@@ -21,16 +21,22 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Syntax check (engine + studio)
+      - name: Syntax check (engine + flasher + studio)
         run: |
-          python -m compileall -q keypatch/keypatch.py keypatch/common.py keypatch/selftest.py keypatch/devices keypatch/families
+          python -m compileall -q keypatch/keypatch.py keypatch/common.py keypatch/antireplay.py keypatch/ext_8192.py keypatch/selftest.py keypatch/devices keypatch/families
           for f in keypatch/container.py keypatch/dfuse.py keypatch/fri.py; do
             test -f "$f" && python -m compileall -q "$f"
           done
-          python -m compileall -q studio
+          python -m compileall -q flasher studio
 
       - name: Device registry
         run: python keypatch/keypatch.py list
+
+      - name: Anti-replay core selftest
+        run: python keypatch/antireplay.py
+
+      - name: Flasher & Studio security tests
+        run: python flasher/tests/test_flasher.py -v
 
       - name: Studio API tests
         # 原厂固件不在仓库里，涉及固件/生成的用例会自动 skip；

@@ -397,7 +397,7 @@ def _find_sample(pattern: str) -> Path:
         hits = sorted(root.rglob(pattern))
         if hits:
             return hits[0]
-    raise FileNotFoundError(f"未找到测试固件样本: {pattern}")
+    raise unittest.SkipTest(f"原厂固件样本未就位（CI 仓库不含厂商固件），跳过: {pattern}")
 
 
 class TestFirmwareProbeAndSafety(unittest.TestCase):
@@ -495,6 +495,8 @@ class TestFullProtocolHardwareSimulation(unittest.TestCase):
     def test_g1_real_fri_flash_and_verify_both_arch(self) -> None:
         # 挑一个 >64KB (跨页!) 的真实 G1 固件和一个 <=64KB 的真实 G1 固件
         all_fris = sorted((REPO / "devices").rglob("*.fri"))
+        if not all_fris:
+            self.skipTest("原厂 G1 .fri 固件未就位（CI 仓库不含厂商固件），跳过真实样本仿真")
         arch0 = None
         arch1 = None
         for p in all_fris:
@@ -874,6 +876,75 @@ class TestCliAndStudioApi(unittest.TestCase):
                     urllib.request.urlopen(reb_req, timeout=5)
                 self.assertEqual(ctx_reb.exception.code, 403)
 
+                for bad_origin in ("https://evil.example", "null"):
+                    csrf_req = urllib.request.Request(
+                        f"{base}/api/flasher/direct-flash",
+                        data=json.dumps({"device_id": "it32", "mode": "stock", "dry_run": True}).encode("utf-8"),
+                        headers={"Content-Type": "application/json", "Origin": bad_origin},
+                        method="POST",
+                    )
+                    with self.assertRaises(urllib.error.HTTPError) as ctx_csrf:
+                        urllib.request.urlopen(csrf_req, timeout=5)
+                    self.assertEqual(ctx_csrf.exception.code, 403)
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+    def test_studio_security_and_ar_secret_endpoints(self) -> None:
+        """零原厂固件依赖测试（CI 每次必跑）：防 DNS Rebinding、防 CSRF、128-bit AR 随机密钥与 T.hiery 署名。"""
+        sys.path.insert(0, str(REPO / "studio"))
+        import server as studio_server  # type: ignore
+
+        with tempfile.TemporaryDirectory() as td:
+            srv = studio_server.make_server("127.0.0.1", 0, td)
+            port = srv.server_address[1]
+            th = threading.Thread(target=srv.serve_forever, daemon=True)
+            th.start()
+            base = f"http://127.0.0.1:{port}"
+            try:
+                with urllib.request.urlopen(f"{base}/api/flasher/devices?probe=0", timeout=5) as resp:
+                    d_res = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(d_res["ok"])
+
+                sm_req = urllib.request.Request(
+                    f"{base}/api/flasher/scan-match",
+                    data=json.dumps({"probe": False, "queue": ["x3pro", "ad200_v1"], "done": []}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(sm_req, timeout=5) as resp:
+                    self.assertTrue(json.loads(resp.read().decode("utf-8"))["ok"])
+
+                with urllib.request.urlopen(f"{base}/api/devices", timeout=5) as resp:
+                    devs_res = json.loads(resp.read().decode("utf-8"))
+                it32_row = next((r for r in devs_res["devices"] if r["id"] == "it32"), None)
+                self.assertIsNotNone(it32_row)
+                assert it32_row is not None
+                self.assertEqual(it32_row.get("contributor"), "T.hiery")
+
+                rar_req = urllib.request.Request(
+                    f"{base}/api/key/random-ar",
+                    data=b"{}",
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(rar_req, timeout=5) as resp:
+                    rar_res = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(rar_res["ok"])
+                self.assertEqual(len(rar_res["ar_secret"]), 32)
+                self.assertEqual(rar_res["ar_security"]["level"], "hex128")
+
+                # 防 DNS Rebinding (非本机 Host)
+                reb_req = urllib.request.Request(
+                    f"{base}/api/health",
+                    headers={"Host": "evil.attacker.example:18780"},
+                    method="GET",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx_reb:
+                    urllib.request.urlopen(reb_req, timeout=5)
+                self.assertEqual(ctx_reb.exception.code, 403)
+
+                # 防跨站 CSRF (外部 Origin / null Origin)
                 for bad_origin in ("https://evil.example", "null"):
                     csrf_req = urllib.request.Request(
                         f"{base}/api/flasher/direct-flash",
