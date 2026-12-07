@@ -1015,6 +1015,41 @@ class X5SubSpec:
 
 
 @dataclass(frozen=True)
+class ITSonyGuardSpec:
+    """索尼 MI 热靴协议防越界钳位与回波保护规格（iT30Pro-S / iT32 / iT32_WZ）。"""
+    tx_d1_va: int
+    n_groups: int
+    brand_ram: int                  # 0=纯索尼机型(iT30Pro-S); 0x200000BC=iT32/iT32_WZ(仅==3即X5-S生效)
+    multi_ram: int
+    rx_multi_va: int
+    rx_multi_orig: bytes
+    rx_multi_buf_reg: int
+    rx_multi_st_reg: int
+    # iT30Pro-S 架构（共用单写回点 + 无线分组写回点）
+    rx_m_store_va: int = 0
+    rx_m_store_orig4: bytes = b""
+    rx_m_done_va: int = 0
+    rx_m_hi_va: int = 0
+    rx_grp_va: int = 0
+    rx_grp_orig: bytes = b""
+    # iT32 / iT32_WZ 多卡口分支架构
+    rx_m_b5_va: int = 0
+    rx_m_b3_oncam_va: int = 0
+    rx_m_b3_grpa_va: int = 0
+    rx_grp_chain_va: int = 0
+    rx_grp_chain_orig4: bytes = b""
+    rx_grp_chain_orig_tgt: int = 0
+    rx_grp_chain_resume: int = 0
+    rx_oncam_chain_va: int = 0
+    rx_oncam_chain_orig4: bytes = b""
+    rx_oncam_chain_orig_tgt: int = 0
+    rx_oncam_chain_resume: int = 0
+    rx_grp_raw_va: int = 0
+    rx_oncam_raw_va: int = 0
+    grp_mpwr_ram: int = 0           # 0 -> 使用 ext.mpwr_ram；iT32 PR#3 为 CCM RAM 0x1000FF20
+
+
+@dataclass(frozen=True)
 class ITExtSpec:
     """iT30Pro×6 与 iT32×2 全功能增强规格（1/1024 + 1.1/1 + 彩屏 KEY + 触屏快捷操作）。"""
     reset_main_lit_va: int
@@ -1153,6 +1188,8 @@ class ITExtSpec:
     aux_cave_size: int = 0
     cl46_loop_sites: tuple[tuple[int, str, str], ...] = ()
     od11_loop_sites: tuple[tuple[int, str, str], ...] = ()
+    # 索尼 MI 热靴防越界钳位与回波保护（iT30Pro-S / iT32 / iT32_WZ）
+    sony_guard: ITSonyGuardSpec | None = None
 
 
 @dataclass(frozen=True)
@@ -3618,6 +3655,388 @@ def _plan_proii_ext(
 #    (独立 KEY/抗重放 + 隐藏光控菜单 / 16 分组 / RF 0xA9 / 动态缩字 / 抗重放 TX+RX / V9.1.2)
 # ==============================================================================
 
+def _build_it_sony_guard(
+    sg_va: int,
+    end_va: int,
+    spec: IT30ProSpec,
+    ext: ITExtSpec,
+    sg: ITSonyGuardSpec,
+) -> tuple[bytes, dict[str, int], list[tuple[int, bytes, bytes, str]]]:
+    """在独立微型代码洞中汇编索尼 MI 热靴 TX 钳位与 RX 回波保护（零影响主洞穴字面量池距离）。"""
+    a = _ThumbAsm(sg_va, end_va, wide_lit=False)
+    sg_patches: list[tuple[int, bytes, bytes, str]] = []
+
+    # 1) SPI3 TX 24B 组包校验前钳位（入口 r8 == sp，保护 r0..r4）
+    a.label("cave_sony_tx_clamp")
+    a.push([0, 1, 2, 3, 4])
+    if sg.brand_ram:
+        a.ldr_lit(1, sg.brand_ram)
+        a.ldrb_i(1, 1, 0)
+        a.cmp_i(1, 3)
+        a.bcc("ne", "stx_done")
+    a.mov_r(0, 8)
+    # Multi 功率 pkt[0x0A] <= 0x50
+    a.ldrb_i(1, 0, 0x0A)
+    a.cmp_i(1, 0x50)
+    a.bcc16("ls", "stx_m_ok")
+    a.movs(1, 0x50)
+    a.strb_i(1, 0, 0x0A)
+    a.label("stx_m_ok")
+    # 机顶单灯 (rf_state == 0) 精确区分 M vs TTL（绝不误伤 TTL FEC）
+    a.ldr_lit(2, spec.rf_state_addr)
+    a.ldrb_i(2, 2, 0)
+    a.cmp_i(2, 0)
+    a.bcc16("ne", "stx_grp_all")
+    a.ldr_lit(2, ext.mode_ram)
+    a.ldrb_i(2, 2, 0)
+    a.and_i(2, 2, 3)
+    a.cmp_i(2, 1)
+    a.bcc16("ne", "stx_oncam_not_m")
+    a.ldrb_i(1, 0, 0x0E)
+    a.cmp_i(1, 0x50)
+    a.bcc16("ls", "stx_g1_start")
+    a.movs(1, 0x50)
+    a.strb_i(1, 0, 0x0E)
+    a.b16("stx_g1_start")
+    a.label("stx_oncam_not_m")
+    a.cmp_i(2, 0)
+    a.bcc16("eq", "stx_g1_start")
+    a.label("stx_grp_all")
+    a.movs(3, 0)
+    a.b16("stx_g_loop")
+    a.label("stx_g1_start")
+    a.movs(3, 1)
+    a.label("stx_g_loop")
+    a.cmp_i(3, sg.n_groups)
+    a.bcc16("hs", "stx_done")
+    a.lsls_i(4, 3, 1)
+    a.adds_r(4, 0, 4)
+    a.ldrb_i(1, 4, 0x0D)
+    a.cmp_i(1, 1)
+    a.bcc16("ne", "stx_g_next")
+    a.ldrb_i(1, 4, 0x0E)
+    a.cmp_i(1, 0x50)
+    a.bcc16("ls", "stx_g_next")
+    a.movs(1, 0x50)
+    a.strb_i(1, 4, 0x0E)
+    a.label("stx_g_next")
+    a.adds_i(3, 1)
+    a.b16("stx_g_loop")
+    a.label("stx_done")
+    a.pop([0, 1, 2, 3, 4])
+    a.movs(0, 0xD1)
+    a.raw(bytes.fromhex("8df81700"))  # strb.w r0, [sp, #0x17]
+    a.b(sg.tx_d1_va + 6)
+
+    # 2) sony_rx_parse Multi 回波保护（保护 r1/r2）
+    a.label("cave_sony_rx_multi")
+    a.push([1, 2])
+    a.ldrb_i(0, sg.rx_multi_buf_reg, 0x0A)
+    a.cmp_i(0, 0x14)
+    a.bcc16("hs", "srm_ge_min")
+    a.movs(0, 0x14)
+    a.label("srm_ge_min")
+    if sg.brand_ram:
+        a.ldr_lit(1, sg.brand_ram)
+        a.ldrb_i(1, 1, 0)
+        a.cmp_i(1, 3)
+        a.bcc16("ne", "srm_clamp_hi")
+    a.cmp_i(0, 0x5A)
+    a.bcc16("hi", "srm_chk_loc")
+    a.cmp_i(0, 0x50)
+    a.bcc16("ne", "srm_store")
+    a.label("srm_chk_loc")
+    a.ldr_lit(1, sg.multi_ram)
+    a.ldrb_i(1, 1, 0)
+    a.cmp_i(1, 0x51)
+    a.bcc16("lo", "srm_clamp_hi")
+    a.cmp_i(1, 0x64)
+    a.bcc16("hi", "srm_clamp_hi")
+    a.mov_r(0, 1)
+    a.b16("srm_store")
+    a.label("srm_clamp_hi")
+    a.cmp_i(0, 0x5A)
+    a.bcc16("ls", "srm_store")
+    a.movs(0, 0x5A)
+    a.label("srm_store")
+    a.strb_i(0, sg.rx_multi_st_reg, 0x0F)
+    a.pop([1, 2])
+    a.b(sg.rx_multi_va + len(sg.rx_multi_orig))
+
+    # 3) iT30Pro-S 架构 RX M 写回保护 + Master 分组 A..D 回波保护
+    if sg.rx_m_store_va:
+        a.label("cave_sony_rx_m_store")
+        a.cmp_i(0, 0x50)
+        a.bcc16("ne", "srms_store")
+        a.ldrb_i(1, 3, 0)
+        a.cmp_i(1, 0x51)
+        a.bcc16("lo", "srms_store")
+        a.cmp_i(1, 0x64)
+        a.bcc16("hi", "srms_store")
+        a.mov_r(0, 1)
+        a.label("srms_store")
+        a.strb_i(0, 3, 0)
+        a.b(sg.rx_m_done_va)
+
+    if sg.rx_grp_va:
+        a.label("cave_sony_rx_grp")
+        a.lsls_i(2, 0, 1)
+        a.adds_r(2, 4, 2)
+        a.cmp_i(1, 0x5A)
+        a.bcc16("hi", "srg_keep")
+        a.cmp_i(1, 0x50)
+        a.bcc16("ne", "srg_store")
+        a.push([0])
+        a.ldr_lit(0, ext.mpwr_ram)
+        a.ldrb_idx(0, 0, 3)
+        a.cmp_i(0, 0x51)
+        a.bcc16("lo", "srg_pop_store")
+        a.cmp_i(0, 0x64)
+        a.bcc16("hi", "srg_pop_store")
+        a.mov_r(1, 0)
+        a.label("srg_pop_store")
+        a.pop([0])
+        a.b16("srg_store")
+        a.label("srg_keep")
+        a.push([0])
+        a.ldr_lit(0, ext.mpwr_ram)
+        a.ldrb_idx(1, 0, 3)
+        a.pop([0])
+        a.label("srg_store")
+        a.strb_i(1, 2, 1)
+        a.b(sg.rx_grp_va + len(sg.rx_grp_orig))
+
+    # 4) iT32 / iT32_WZ 多卡口 RX 分支保护（仅 [brand_ram]==3 索尼 X5-S 触发 0x50 回波保护）
+    if sg.rx_m_b5_va or sg.rx_m_b3_oncam_va or sg.rx_m_b3_grpa_va:
+        # 共享过滤子程序：输入 r0=rx_pwr, r5=m_arr, r1=grp_idx；输出过滤后 r0（其余寄存器全保留）
+        a.label("sony_rx_flt_r5_r1")
+        a.push([2, 3])
+        a.ldr_lit(2, sg.brand_ram)
+        a.ldrb_i(2, 2, 0)
+        a.cmp_i(2, 3)
+        a.bcc16("ne", "srf_nonsony")
+        a.cmp_i(0, 0x5A)
+        a.bcc16("hi", "srf_chk")
+        a.cmp_i(0, 0x50)
+        a.bcc16("ne", "srf_ret")
+        a.label("srf_chk")
+        a.ldrb_idx(3, 5, 1)
+        a.cmp_i(3, 0x51)
+        a.bcc16("lo", "srf_nonsony")
+        a.cmp_i(3, 0x64)
+        a.bcc16("hi", "srf_nonsony")
+        a.mov_r(0, 3)
+        a.b16("srf_ret")
+        a.label("srf_nonsony")
+        a.cmp_i(0, 0x5A)
+        a.bcc16("ls", "srf_ret")
+        a.movs(0, 0x5A)
+        a.label("srf_ret")
+        a.pop([2, 3])
+        a.bx_lr()
+
+    if sg.rx_m_b5_va:
+        a.label("cave_sony_rx_m_b5")
+        a.ldrb_i(1, 2, 0)
+        a.push([2], lr=True)
+        a.bl("sony_rx_flt_r5_r1")
+        a.pop([2], lr=True)
+        a.strb_idx(0, 5, 1)
+        a.b(sg.rx_m_b5_va + 10)
+
+    if sg.rx_m_b3_oncam_va:
+        a.label("cave_sony_rx_m_b3_oncam")
+        a.ldrb_i(1, 2, 0)
+        a.push([2], lr=True)
+        a.bl("sony_rx_flt_r5_r1")
+        a.pop([2], lr=True)
+        a.strb_idx(0, 5, 1)
+        a.b(sg.rx_m_b3_oncam_va + 10)
+
+    if sg.rx_m_b3_grpa_va:
+        a.label("cave_sony_rx_m_b3_grpa")
+        a.push([2], lr=True)
+        a.bl("sony_rx_flt_r5_r1")
+        a.pop([2], lr=True)
+        a.strb_idx(0, 5, 1)
+        a.b(sg.rx_m_b3_grpa_va + 8)
+
+    if sg.rx_grp_chain_va:
+        a.label("cave_sony_rx_grp_chain")
+        a.push([3, 4])
+        a.ldr_lit(3, sg.brand_ram)
+        a.ldrb_i(3, 3, 0)
+        a.cmp_i(3, 3)
+        a.bcc16("ne", "srgc_orig")
+        a.cmp_i(1, 0x50)
+        a.bcc16("ne", "srgc_orig")
+        a.ldr_lit(3, sg.grp_mpwr_ram or ext.mpwr_ram)
+        a.ldrb_idx(4, 3, 2)
+        a.cmp_i(4, 0x51)
+        a.bcc16("lo", "srgc_orig")
+        a.cmp_i(4, 0x64)
+        a.bcc16("hi", "srgc_orig")
+        a.mov_r(1, 4)
+        a.pop([3, 4])
+        a.b(sg.rx_grp_chain_resume)
+        a.label("srgc_orig")
+        a.pop([3, 4])
+        a.cmp_i(1, 0x5A)
+        a.b(sg.rx_grp_chain_orig_tgt)
+
+    if sg.rx_oncam_chain_va:
+        a.label("cave_sony_rx_oncam_chain")
+        a.push([1, 2])
+        a.ldr_lit(1, sg.brand_ram)
+        a.ldrb_i(1, 1, 0)
+        a.cmp_i(1, 3)
+        a.bcc16("ne", "sroc_orig")
+        a.cmp_i(0, 0x50)
+        a.bcc16("ne", "sroc_orig")
+        a.ldrb_i(2, 5, 0)
+        a.cmp_i(2, 0x51)
+        a.bcc16("lo", "sroc_orig")
+        a.cmp_i(2, 0x64)
+        a.bcc16("hi", "sroc_orig")
+        a.mov_r(0, 2)
+        a.pop([1, 2])
+        a.b(sg.rx_oncam_chain_resume)
+        a.label("sroc_orig")
+        a.pop([1, 2])
+        a.cmp_i(0, 0x5A)
+        a.b(sg.rx_oncam_chain_orig_tgt)
+
+    if sg.rx_grp_raw_va:
+        a.label("cave_sony_rx_grp_raw")
+        a.push([3, 4])
+        a.ldr_lit(3, sg.brand_ram)
+        a.ldrb_i(3, 3, 0)
+        a.cmp_i(3, 3)
+        a.bcc16("ne", "srgr_nonsony")
+        a.cmp_i(1, 0x5A)
+        a.bcc16("hi", "srgr_chk")
+        a.cmp_i(1, 0x50)
+        a.bcc16("ne", "srgr_store")
+        a.label("srgr_chk")
+        a.ldr_lit(3, ext.mpwr_ram)
+        a.ldrb_idx(4, 3, 2)
+        a.cmp_i(4, 0x51)
+        a.bcc16("lo", "srgr_nonsony")
+        a.cmp_i(4, 0x64)
+        a.bcc16("hi", "srgr_nonsony")
+        a.mov_r(1, 4)
+        a.b16("srgr_store")
+        a.label("srgr_nonsony")
+        a.cmp_i(1, 0x5A)
+        a.bcc16("ls", "srgr_store")
+        a.movs(1, 0x5A)
+        a.label("srgr_store")
+        a.pop([3, 4])
+        a.raw(bytes.fromhex("08eb400c8cf80110"))  # add.w ip, r8, r0, lsl #1; strb.w r1, [ip, #1]
+        a.b(sg.rx_grp_raw_va + 14)
+
+    if sg.rx_oncam_raw_va:
+        a.label("cave_sony_rx_oncam_raw")
+        a.push([1, 2])
+        a.ldr_lit(1, sg.brand_ram)
+        a.ldrb_i(1, 1, 0)
+        a.cmp_i(1, 3)
+        a.bcc16("ne", "sror_nonsony")
+        a.cmp_i(0, 0x5A)
+        a.bcc16("hi", "sror_chk")
+        a.cmp_i(0, 0x50)
+        a.bcc16("ne", "sror_store")
+        a.label("sror_chk")
+        a.ldrb_i(2, 5, 0)
+        a.cmp_i(2, 0x51)
+        a.bcc16("lo", "sror_nonsony")
+        a.cmp_i(2, 0x64)
+        a.bcc16("hi", "sror_nonsony")
+        a.mov_r(0, 2)
+        a.b16("sror_store")
+        a.label("sror_nonsony")
+        a.cmp_i(0, 0x5A)
+        a.bcc16("ls", "sror_store")
+        a.movs(0, 0x5A)
+        a.label("sror_store")
+        a.pop([1, 2])
+        a.strb_i(0, 5, 0)
+        a.b(sg.rx_oncam_raw_va + 8)
+
+    sg_blob, sg_syms = a.build()
+
+    sg_patches.append((
+        _off(sg.tx_d1_va), bytes.fromhex("d1208df81700"),
+        t32_bw(sg.tx_d1_va, sg_syms["cave_sony_tx_clamp"]) + _nop_pad(2),
+        "索尼 MI 热靴 SPI3 TX 钳位：M/Multi 发包 <= 0x50 (1/256) 防机身死机重启（完整保留 TTL FEC）",
+    ))
+    sg_patches.append((
+        _off(sg.rx_multi_va), sg.rx_multi_orig,
+        t32_bw(sg.rx_multi_va, sg_syms["cave_sony_rx_multi"]) + _nop_pad(len(sg.rx_multi_orig) - 4),
+        "索尼 RX Multi 回波保护：副控回传 0x50 时保持本机 1/512..1/1024 不回弹",
+    ))
+    if sg.rx_m_store_va:
+        sg_patches.append((
+            _off(sg.rx_m_store_va), sg.rx_m_store_orig4,
+            t32_bw(sg.rx_m_store_va, sg_syms["cave_sony_rx_m_store"]),
+            "索尼 RX 单灯/GrpA M 回波保护：副控回传 0x50 保持本机 0x51..0x64，机身调亮 (<0x50) 立即生效",
+        ))
+    if sg.rx_m_hi_va:
+        sg_patches.append((
+            _off(sg.rx_m_hi_va), bytes.fromhex("5a20"), bytes.fromhex("1878"),
+            "索尼 RX M 越界保护：>0x5A 改为保持原值 ldrb r0,[r3]（避免强制回写 0x5A）",
+        ))
+    if sg.rx_grp_va:
+        sg_patches.append((
+            _off(sg.rx_grp_va), sg.rx_grp_orig,
+            t32_bw(sg.rx_grp_va, sg_syms["cave_sony_rx_grp"]) + _nop_pad(len(sg.rx_grp_orig) - 4),
+            "索尼 RX 主控无线分组回波保护：副控回传 0x50 保持本机 0x51..0x64 不回弹",
+        ))
+    if sg.rx_m_b5_va:
+        sg_patches.append((
+            _off(sg.rx_m_b5_va), bytes.fromhex("5a2888bf5a2011786854"),
+            t32_bw(sg.rx_m_b5_va, sg_syms["cave_sony_rx_m_b5"]) + _nop_pad(6),
+            "索尼 X5-S RX 分支 b5 M 回波保护（0x50 保持 0x51..0x64，非索尼保持原厂）",
+        ))
+    if sg.rx_m_b3_oncam_va:
+        sg_patches.append((
+            _off(sg.rx_m_b3_oncam_va), bytes.fromhex("5a2888bf5a2011786854"),
+            t32_bw(sg.rx_m_b3_oncam_va, sg_syms["cave_sony_rx_m_b3_oncam"]) + _nop_pad(6),
+            "索尼 X5-S RX 机顶单灯 M 回波保护（0x50 保持 0x51..0x64，非索尼保持原厂）",
+        ))
+    if sg.rx_m_b3_grpa_va:
+        sg_patches.append((
+            _off(sg.rx_m_b3_grpa_va), bytes.fromhex("5a2888bf5a206854"),
+            t32_bw(sg.rx_m_b3_grpa_va, sg_syms["cave_sony_rx_m_b3_grpa"]) + _nop_pad(4),
+            "索尼 X5-S RX 主控 GrpA M 回波保护（0x50 保持 0x51..0x64，非索尼保持原厂）",
+        ))
+    if sg.rx_grp_chain_va:
+        sg_patches.append((
+            _off(sg.rx_grp_chain_va), sg.rx_grp_chain_orig4,
+            t32_bw(sg.rx_grp_chain_va, sg_syms["cave_sony_rx_grp_chain"]),
+            "索尼 X5-S RX 主控分组 A..D 回波保护（串联 T.hiery PR#3 洞穴，0x50 保持 0x51..0x64）",
+        ))
+    if sg.rx_oncam_chain_va:
+        sg_patches.append((
+            _off(sg.rx_oncam_chain_va), sg.rx_oncam_chain_orig4,
+            t32_bw(sg.rx_oncam_chain_va, sg_syms["cave_sony_rx_oncam_chain"]),
+            "索尼 X5-S RX 单灯回波保护（串联 T.hiery PR#3 洞穴，0x50 保持 0x51..0x64）",
+        ))
+    if sg.rx_grp_raw_va:
+        sg_patches.append((
+            _off(sg.rx_grp_raw_va), bytes.fromhex("5a2988bf5a2108eb400c8cf80110"),
+            t32_bw(sg.rx_grp_raw_va, sg_syms["cave_sony_rx_grp_raw"]) + _nop_pad(10),
+            "索尼 X5-S RX 主控分组 A..D 回波保护（0x50 保持 0x51..0x64，非索尼保持原厂）",
+        ))
+    if sg.rx_oncam_raw_va:
+        sg_patches.append((
+            _off(sg.rx_oncam_raw_va), bytes.fromhex("5a2888bf5a202870"),
+            t32_bw(sg.rx_oncam_raw_va, sg_syms["cave_sony_rx_oncam_raw"]) + _nop_pad(4),
+            "索尼 X5-S RX 单灯回波保护（0x50 保持 0x51..0x64，非索尼保持原厂）",
+        ))
+    return sg_blob, sg_syms, sg_patches
+
+
 def _plan_it_ext(
     spec: IT30ProSpec,
     key: int,
@@ -5417,6 +5836,17 @@ def _plan_it_ext(
             struct.pack("<I", fb_va),
             "MENU24->fallback 挂接 28 B 中文回退字库 0x%08X（零豆腐块）" % fb_va,
         ))
+
+    # 索尼 MI 热靴防越界钳位与回波保护（追加于 ext_blob 尾部，4B 对齐，零影响主洞穴字面量池）
+    if ext.sony_guard is not None:
+        sg_pad = ((len(ext_blob) + 3) & ~3) - len(ext_blob)
+        sg_va = ext.ext_cave_va + len(ext_blob) + sg_pad
+        sg_blob, sg_syms, sg_patches = _build_it_sony_guard(
+            sg_va, ext.ext_cave_va + ext.ext_cave_size, spec, ext, ext.sony_guard
+        )
+        ext_blob = ext_blob + (b"\xff" * sg_pad) + sg_blob
+        syms.update(sg_syms)
+        patches.extend(sg_patches)
 
     # 写出主扩展代码洞
     patches.append((
@@ -7715,6 +8145,224 @@ def _verify_it_ext(
                 lbl_texts.get(key_obj) == "KEY" and lbl_colors.get(key_obj) == 0x00FFD700,
                 "Unicorn 状态栏 KEY ON 显示: text=%r color=0x%06X" % (lbl_texts.get(key_obj), lbl_colors.get(key_obj, 0)),
             )
+
+    # 索尼 MI 热靴协议防越界钳位 + 回波保护 Unicorn 全路径验证（iT30Pro-S / iT32 / iT32_WZ）
+    sg = ext.sony_guard
+    if sg is not None:
+        from unicorn import UC_PROT_ALL
+        from unicorn.arm_const import UC_ARM_REG_R8, UC_ARM_REG_SP
+
+        def _uc_sony():
+            u, st_va, _ = _make_uc(payload)
+            if 0x10000000 <= sg.multi_ram < 0x10010000:
+                u.mem_map(0x10000000, 0x10000, UC_PROT_ALL)
+            return u, st_va
+
+        def run_it_sony_tx(pkt_in: bytes, rf_st: int, mode_b: int, brand_v: int = 3) -> bytes:
+            u, _ = _uc_sony()
+            pkt_sp = 0x2001D000
+            u.mem_write(pkt_sp, pkt_in)
+            u.mem_write(spec.rf_state_addr, bytes([rf_st]))
+            u.mem_write(ext.mode_ram, bytes([mode_b]))
+            if sg.brand_ram:
+                u.mem_write(sg.brand_ram, bytes([brand_v]))
+            u.reg_write(UC_ARM_REG_SP, pkt_sp)
+            u.reg_write(UC_ARM_REG_R8, pkt_sp)
+            u.emu_start(sg.tx_d1_va | 1, sg.tx_d1_va + 0x1E, count=1000)
+            return bytes(u.mem_read(pkt_sp, 24))
+
+        # TX 1: 机顶单灯 M (rf=0, mode=1): 0x5A/0x64/0xFF -> 0x50，0x32 原样，校验和合法
+        tx_m_ok = True
+        for m_in, m_exp in ((0x00, 0x00), (0x32, 0x32), (0x50, 0x50), (0x5A, 0x50), (0x64, 0x50), (0xFF, 0x50)):
+            p = bytearray(24)
+            p[0x0A] = 0x64
+            p[0x0D] = 0
+            p[0x0E] = m_in
+            out = run_it_sony_tx(bytes(p), rf_st=0, mode_b=1, brand_v=3)
+            want_chk = (0xD1 + sum(out[:23])) & 0xFF
+            if out[0x0A] != 0x50 or out[0x0E] != m_exp or out[0x17] != want_chk:
+                tx_m_ok = False
+        # TX 2: 机顶单灯 TTL (rf=0, mode=0): FEC 0x85 保留不动
+        p_ttl = bytearray(24)
+        p_ttl[0x0E] = 0x85
+        out_ttl = run_it_sony_tx(bytes(p_ttl), rf_st=0, mode_b=0, brand_v=3)
+        ttl_ok = (out_ttl[0x0E] == 0x85 and out_ttl[0x17] == ((0xD1 + sum(out_ttl[:23])) & 0xFF))
+        # TX 3: 无线主控多组混合
+        p_wl = bytearray(24)
+        p_wl[0x0A] = 0x64
+        p_wl[0x0D:0x15] = bytes([0, 0x85, 1, 0x64, 1, 0x5A, 1, 0x32])
+        if sg.n_groups >= 5:
+            p_wl[0x15:0x17] = bytes([1, 0x64])
+        out_wl = run_it_sony_tx(bytes(p_wl), rf_st=3, mode_b=1, brand_v=3)
+        wl_ok = (
+            out_wl[0x0A] == 0x50
+            and out_wl[0x0E] == 0x85
+            and out_wl[0x10] == 0x50
+            and out_wl[0x12] == 0x50
+            and out_wl[0x14] == 0x32
+            and (sg.n_groups < 5 or out_wl[0x16] == 0x50)
+            and out_wl[0x17] == ((0xD1 + sum(out_wl[:23])) & 0xFF)
+        )
+        # TX 4: 多卡口机型（iT32/iT32_WZ）在非索尼卡口 (brand=1 Canon) 完全直通不钳位
+        nonsony_ok = True
+        if sg.brand_ram:
+            p_ns = bytearray(24)
+            p_ns[0x0A] = 0x5A
+            p_ns[0x0D:0x0F] = bytes([1, 0x64])
+            out_ns = run_it_sony_tx(bytes(p_ns), rf_st=0, mode_b=1, brand_v=1)
+            nonsony_ok = (out_ns[0x0A] == 0x5A and out_ns[0x0E] == 0x64)
+        check(
+            tx_m_ok and ttl_ok and wl_ok and nonsony_ok,
+            "Unicorn 索尼 MI 热靴 SPI3 TX 钳位: 机顶M=%s, TTL FEC保留=%s, 主控多组(%d组)=%s, 非索尼直通=%s"
+            % (tx_m_ok, ttl_ok, sg.n_groups, wl_ok, nonsony_ok),
+        )
+
+        # RX Multi 回波保护
+        rx_mul_ok = True
+        for rx_v, loc_v, br_v, exp_v in (
+            (0x50, 0x64, 3, 0x64),
+            (0x50, 0x5A, 3, 0x5A),
+            (0x3C, 0x64, 3, 0x3C),
+            (0x50, 0x46, 3, 0x50),
+            (0x10, 0x30, 3, 0x14),
+        ):
+            u, _ = _uc_sony()
+            rbuf, sbuf = 0x2001D200, 0x2001D240
+            u.mem_write(rbuf + 0x0A, bytes([rx_v]))
+            u.mem_write(sg.multi_ram, bytes([loc_v]))
+            if sg.brand_ram:
+                u.mem_write(sg.brand_ram, bytes([br_v]))
+            buf_reg_id = UC_ARM_REG_R7 if sg.rx_multi_buf_reg == 7 else UC_ARM_REG_R3
+            st_reg_id = UC_ARM_REG_R5 if sg.rx_multi_st_reg == 5 else UC_ARM_REG_R6
+            u.reg_write(buf_reg_id, rbuf)
+            u.reg_write(st_reg_id, sbuf)
+            u.emu_start(sg.rx_multi_va | 1, sg.rx_multi_va + len(sg.rx_multi_orig), count=500)
+            if u.mem_read(sbuf + 0x0F, 1)[0] != exp_v:
+                rx_mul_ok = False
+
+        # RX M / 分组回波保护（按 iT30Pro-S vs iT32/iT32_WZ 架构分别全路径实跑）
+        rx_m_ok = True
+        rx_grp_ok = True
+        if sg.rx_m_store_va:
+            for rx_v, loc_v, exp_v in ((0x50, 0x64, 0x64), (0x50, 0x5A, 0x5A), (0x32, 0x64, 0x32), (0x50, 0x46, 0x50)):
+                u, _ = _uc_sony()
+                u.mem_write(ext.mpwr_ram, bytes([loc_v]))
+                u.reg_write(UC_ARM_REG_R0, rx_v)
+                u.reg_write(UC_ARM_REG_R3, ext.mpwr_ram)
+                u.emu_start(sg.rx_m_store_va | 1, sg.rx_m_done_va, count=500)
+                if u.mem_read(ext.mpwr_ram, 1)[0] != exp_v:
+                    rx_m_ok = False
+        if sg.rx_grp_va:
+            for rx_v, loc_v, exp_v in ((0x50, 0x64, 0x64), (0x50, 0x5A, 0x5A), (0x32, 0x64, 0x32), (0xFF, 0x64, 0x64)):
+                u, _ = _uc_sony()
+                gbase, gidx = 0x2001D300, 2
+                u.mem_write(ext.mpwr_ram + gidx, bytes([loc_v]))
+                u.mem_write(gbase + 6 * gidx + 1, bytes([0x50]))
+                u.reg_write(UC_ARM_REG_R0, 3 * gidx)
+                u.reg_write(UC_ARM_REG_R1, rx_v)
+                u.reg_write(UC_ARM_REG_R3, gidx)
+                u.reg_write(UC_ARM_REG_R4, gbase)
+                u.emu_start(sg.rx_grp_va | 1, sg.rx_grp_va + len(sg.rx_grp_orig), count=500)
+                if u.mem_read(gbase + 6 * gidx + 1, 1)[0] != exp_v:
+                    rx_grp_ok = False
+
+        if sg.rx_m_b3_oncam_va:
+            for site_va, site_len, pre_r1 in (
+                (sg.rx_m_b5_va, 10, False),
+                (sg.rx_m_b3_oncam_va, 10, False),
+                (sg.rx_m_b3_grpa_va, 8, True),
+            ):
+                if not site_va:
+                    continue
+                for rx_v, loc_v, br_v, exp_v in (
+                    (0x50, 0x64, 3, 0x64),
+                    (0x50, 0x5A, 3, 0x5A),
+                    (0x32, 0x64, 3, 0x32),
+                    (0x50, 0x64, 1, 0x50),  # 非索尼保持原厂不触发 0x50 保护
+                ):
+                    u, _ = _uc_sony()
+                    u.mem_write(sg.brand_ram, bytes([br_v]))
+                    u.mem_write(0x2001D380, bytes([1]))  # cur_grp = 1
+                    u.mem_write(ext.mpwr_ram + 1, bytes([loc_v]))
+                    u.reg_write(UC_ARM_REG_R0, rx_v)
+                    u.reg_write(UC_ARM_REG_R2, 0x2001D380)
+                    u.reg_write(UC_ARM_REG_R5, ext.mpwr_ram)
+                    if pre_r1:
+                        u.reg_write(UC_ARM_REG_R1, 1)
+                    u.emu_start(site_va | 1, site_va + site_len, count=500)
+                    if u.mem_read(ext.mpwr_ram + 1, 1)[0] != exp_v:
+                        rx_m_ok = False
+
+        if sg.rx_grp_chain_va:
+            grp_mpwr = sg.grp_mpwr_ram or ext.mpwr_ram
+            for rx_v, loc_v, br_v, exp_v in (
+                (0x50, 0x64, 3, 0x64),
+                (0x50, 0x5A, 3, 0x5A),
+                (0x32, 0x64, 3, 0x32),
+                (0x5A, 0x64, 1, 0x64),  # 非索尼 (Canon) 穿透回 T.hiery 0x080A230C 仍保持 0x64
+            ):
+                u, _ = _uc_sony()
+                gbase, gidx = 0x2001D400, 1
+                u.mem_write(sg.brand_ram, bytes([br_v]))
+                u.mem_write(0x20000AFA + gidx, b"\x01")
+                u.mem_write(grp_mpwr + gidx, bytes([loc_v]))
+                u.reg_write(UC_ARM_REG_R0, 3 * gidx)
+                u.reg_write(UC_ARM_REG_R1, rx_v)
+                u.reg_write(UC_ARM_REG_R2, gidx)
+                u.reg_write(UC_ARM_REG_R8, gbase)
+                u.emu_start(sg.rx_grp_chain_va | 1, sg.rx_grp_chain_resume + 8, count=500)
+                if u.mem_read(gbase + 6 * gidx + 1, 1)[0] != exp_v:
+                    rx_grp_ok = False
+
+        if sg.rx_oncam_chain_va:
+            oncam_mpwr = sg.grp_mpwr_ram or ext.mpwr_ram
+            for rx_v, loc_v, br_v, exp_v in (
+                (0x50, 0x64, 3, 0x64),
+                (0x50, 0x5A, 3, 0x5A),
+                (0x32, 0x64, 3, 0x32),
+                (0x5A, 0x64, 1, 0x64),  # 非索尼 (Canon) 穿透回 T.hiery 0x080A2344 仍保持 0x64
+            ):
+                u, _ = _uc_sony()
+                u.mem_write(sg.brand_ram, bytes([br_v]))
+                u.mem_write(spec.rf_state_addr, b"\x00")
+                u.mem_write(ext.mode_ram, b"\x01")
+                u.mem_write(oncam_mpwr, bytes([loc_v]))
+                u.reg_write(UC_ARM_REG_R0, rx_v)
+                u.reg_write(UC_ARM_REG_R5, oncam_mpwr)
+                u.emu_start(sg.rx_oncam_chain_va | 1, sg.rx_oncam_chain_resume + 2, count=500)
+                if u.mem_read(oncam_mpwr, 1)[0] != exp_v:
+                    rx_m_ok = False
+
+        if sg.rx_grp_raw_va:
+            for rx_v, loc_v, br_v, exp_v in ((0x50, 0x64, 3, 0x64), (0x50, 0x5A, 3, 0x5A), (0x32, 0x64, 3, 0x32), (0x50, 0x64, 1, 0x50)):
+                u, _ = _uc_sony()
+                gbase, gidx = 0x2001D400, 1
+                u.mem_write(sg.brand_ram, bytes([br_v]))
+                u.mem_write(ext.mpwr_ram + gidx, bytes([loc_v]))
+                u.reg_write(UC_ARM_REG_R0, 3 * gidx)
+                u.reg_write(UC_ARM_REG_R1, rx_v)
+                u.reg_write(UC_ARM_REG_R2, gidx)
+                u.reg_write(UC_ARM_REG_R8, gbase)
+                u.emu_start(sg.rx_grp_raw_va | 1, sg.rx_grp_raw_va + 14, count=500)
+                if u.mem_read(gbase + 6 * gidx + 1, 1)[0] != exp_v:
+                    rx_grp_ok = False
+
+        if sg.rx_oncam_raw_va:
+            for rx_v, loc_v, br_v, exp_v in ((0x50, 0x64, 3, 0x64), (0x50, 0x5A, 3, 0x5A), (0x32, 0x64, 3, 0x32), (0x50, 0x64, 1, 0x50)):
+                u, _ = _uc_sony()
+                u.mem_write(sg.brand_ram, bytes([br_v]))
+                u.mem_write(ext.mpwr_ram, bytes([loc_v]))
+                u.reg_write(UC_ARM_REG_R0, rx_v)
+                u.reg_write(UC_ARM_REG_R5, ext.mpwr_ram)
+                u.emu_start(sg.rx_oncam_raw_va | 1, sg.rx_oncam_raw_va + 8, count=500)
+                if u.mem_read(ext.mpwr_ram, 1)[0] != exp_v:
+                    rx_m_ok = False
+
+        check(
+            rx_mul_ok and rx_m_ok and rx_grp_ok,
+            "Unicorn 索尼 RX 回波保护: Multi=%s, 单灯/分支M=%s, 主控分组=%s (0x50 保持 1/512..1/1024 且机身调亮生效)"
+            % (rx_mul_ok, rx_m_ok, rx_grp_ok),
+        )
 
 
 def verify_spec(

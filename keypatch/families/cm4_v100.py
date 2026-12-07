@@ -257,6 +257,28 @@ class FireBlankHook:
 
 
 @dataclass(frozen=True)
+class SonyGuardSpec:
+    """索尼 MI 热靴协议防越界钳位与回波保护规格（V100-S / V480-S）。
+
+    索尼内置副控（HVL-F60RM2 能力声明 ``66 2E D0``）原生支持最暗 ``0x50`` (1/256 -> ``0x40 0x20``)。
+    直接经 SPI3 发送 ``0x51..0x64`` (1/512..1/1024) 或 ``0xFF`` (OFF 溢出为 ``0x48 0x2E``)
+    超出索尼协议上限，可导致索尼机身 MI 热靴异常、死机或重启。
+    在 SPI3 组包校验前将 M/Multi 钳位至 ``<= 0x50``（完整保留 TTL FEC），
+    同时在 ``sony_rx_parse`` 收到索尼副控回波 ``0x50`` 时保护本机 ``0x51..0x64`` 不被回弹，
+    且保留从索尼机身菜单向上调亮（``< 0x50``）的双向控制能力。
+    """
+    tx_d1_va: int
+    n_groups: int
+    rx_multi_va: int
+    rx_m_store_va: int
+    rx_m_store_orig4: bytes
+    rx_m_done_va: int
+    rx_grp_va: int
+    rx_grp_orig: bytes
+    rx_m_hi_va: int = 0
+
+
+@dataclass(frozen=True)
 class AntiReplaySpec:
     """CC2500 三层抗重放精确钩子地址规格（Speedlight 含收发，Lux Master 仅接收）。"""
     ch_fn: int
@@ -463,6 +485,8 @@ class SpeedlightExtSpec:
     denom_1024_font: int
     # CC2500 三层抗重放精确钩子地址
     ar: AntiReplaySpec | None = None
+    # 索尼 MI 热靴协议防越界钳位与回波保护（仅 Sony 机身机型：V100-S / V480-S）
+    sony_guard: SonyGuardSpec | None = None
 
 
 @dataclass(frozen=True)
@@ -3568,6 +3592,135 @@ def _build_speedlight_ext(
         assert ext.ar is not None
         _emit_ar_core(a, spec, ext.ext_sram, ext.ar, key, is_lux=False, tx_id=0)
 
+    # 11) 索尼 MI 热靴协议防越界钳位（TX <= 0x50，保留 TTL FEC）与回波保护（RX 0x50 不回弹 0x51..0x64）
+    sg = ext.sony_guard
+    if sg is not None:
+        # 11a) SPI3 TX 24B 组包校验前钳位（入口 r8 == sp，r0..r4 保护压栈）
+        a.label("cave_sony_tx_clamp")
+        a.push([0, 1, 2, 3, 4])
+        a.mov(0, 8)
+        # Multi 功率 pkt[0x0A] <= 0x50
+        a.ldrb_i(1, 0, 0x0A)
+        a.cmp_i(1, 0x50)
+        a.bcond("ls", "stx_m_ok")
+        a.movs_i(1, 0x50)
+        a.strb_i(1, 0, 0x0A)
+        a.label("stx_m_ok")
+        # 机顶单灯 (rf_cfg == 0) 检查 (mode_byte & 3): 1=M 钳位 pkt[0x0E]；0=TTL 绝不碰 FEC
+        a.ldr_lit(2, spec.rf_cfg_base)
+        a.ldrb_i(2, 2, 0)
+        a.cbnz(2, "stx_grp_all")
+        a.ldr_lit(2, ext.mode_byte_ram)
+        a.ldrb_i(2, 2, 0)
+        a.and_i(2, 2, 3)
+        a.cmp_i(2, 1)
+        a.bcond("ne", "stx_oncam_not_m")
+        a.ldrb_i(1, 0, 0x0E)
+        a.cmp_i(1, 0x50)
+        a.bcond("ls", "stx_g1_start")
+        a.movs_i(1, 0x50)
+        a.strb_i(1, 0, 0x0E)
+        a.b("stx_g1_start")
+        a.label("stx_oncam_not_m")
+        a.cbz(2, "stx_g1_start")
+        a.label("stx_grp_all")
+        a.movs_i(3, 0)
+        a.b("stx_g_loop")
+        a.label("stx_g1_start")
+        a.movs_i(3, 1)
+        a.label("stx_g_loop")
+        a.cmp_i(3, sg.n_groups)
+        a.bcond("hs", "stx_done")
+        a.lsls_i(4, 3, 1)
+        a.adds_r(4, 0, 4)
+        a.ldrb_i(1, 4, 0x0D)
+        a.cmp_i(1, 1)
+        a.bcond("ne", "stx_g_next")
+        a.ldrb_i(1, 4, 0x0E)
+        a.cmp_i(1, 0x50)
+        a.bcond("ls", "stx_g_next")
+        a.movs_i(1, 0x50)
+        a.strb_i(1, 4, 0x0E)
+        a.label("stx_g_next")
+        a.adds_i3(3, 3, 1)
+        a.b("stx_g_loop")
+        a.label("stx_done")
+        a.pop([0, 1, 2, 3, 4])
+        a.movs_i(0, 0xD1)
+        a.emit(bytes.fromhex("8df81700"))  # strb.w r0, [sp, #0x17]
+        a.bw_abs(sg.tx_d1_va + 6)
+
+        # 11b) sony_rx_parse Multi 回波保护（r7=rx_buf, r5=sony_st, r0/r1 临时）
+        a.label("cave_sony_rx_multi")
+        a.ldrb_i(0, 7, 0x0A)
+        a.cmp_i(0, 0x14)
+        a.bcond("hs", "srm_ge_min")
+        a.movs_i(0, 0x14)
+        a.label("srm_ge_min")
+        a.cmp_i(0, 0x5A)
+        a.bcond("hi", "srm_chk_loc")
+        a.cmp_i(0, 0x50)
+        a.bcond("ne", "srm_store")
+        a.label("srm_chk_loc")
+        a.ldr_lit(1, ext.multi_arr_ram)
+        a.ldrb_i(1, 1, 0)
+        a.cmp_i(1, 0x51)
+        a.bcond("lo", "srm_clamp_hi")
+        a.cmp_i(1, 0x64)
+        a.bcond("hi", "srm_clamp_hi")
+        a.mov(0, 1)
+        a.b("srm_store")
+        a.label("srm_clamp_hi")
+        a.cmp_i(0, 0x5A)
+        a.bcond("ls", "srm_store")
+        a.movs_i(0, 0x5A)
+        a.label("srm_store")
+        a.strb_i(0, 5, 0x0F)
+        a.bw_abs(sg.rx_multi_va + 22)
+
+        # 11c) sony_rx_parse 单灯/GrpA M 写入回波保护（r0=rx_pwr, r3=&m_arr[0], r1 死）
+        a.label("cave_sony_rx_m_store")
+        a.cmp_i(0, 0x50)
+        a.bcond("ne", "srms_store")
+        a.ldrb_i(1, 3, 0)
+        a.cmp_i(1, 0x51)
+        a.bcond("lo", "srms_store")
+        a.cmp_i(1, 0x64)
+        a.bcond("hi", "srms_store")
+        a.mov(0, 1)
+        a.label("srms_store")
+        a.strb_i(0, 3, 0)
+        a.bw_abs(sg.rx_m_done_va)
+
+        # 11d) sony_rx_parse Master 无线分组 A..E M 回波保护（r0=3*g, r1=rx_pwr, r3=g, r4=sony_grp）
+        a.label("cave_sony_rx_grp")
+        a.lsls_i(2, 0, 1)
+        a.adds_r(2, 4, 2)
+        a.cmp_i(1, 0x5A)
+        a.bcond("hi", "srg_keep")
+        a.cmp_i(1, 0x50)
+        a.bcond("ne", "srg_store")
+        a.push([0])
+        a.ldr_lit(0, ext.m_arr_ram)
+        a.ldrb_r(0, 0, 3)
+        a.cmp_i(0, 0x51)
+        a.bcond("lo", "srg_pop_store")
+        a.cmp_i(0, 0x64)
+        a.bcond("hi", "srg_pop_store")
+        a.mov(1, 0)
+        a.label("srg_pop_store")
+        a.pop([0])
+        a.b("srg_store")
+        a.label("srg_keep")
+        a.push([0])
+        a.ldr_lit(0, ext.m_arr_ram)
+        a.ldrb_r(1, 0, 3)
+        a.pop([0])
+        a.label("srg_store")
+        a.strb_i(1, 2, 1)
+        a.bw_abs(sg.rx_grp_va + len(sg.rx_grp_orig))
+        a.flush_pool()
+
     blob = a.finalize()
     labels = dict(a.labels)
 
@@ -3694,6 +3847,39 @@ def _build_speedlight_ext(
     if ar_on:
         assert ext.ar is not None
         patches.extend(_make_ar_patches(spec, ext.ar, labels))
+
+    if sg is not None:
+        patches.append((
+            sg.tx_d1_va,
+            bytes.fromhex("d1208df81700"),
+            _t_bw(sg.tx_d1_va, labels["cave_sony_tx_clamp"]) + NOP_2,
+            "索尼 MI 热靴 SPI3 TX 钳位：M/Multi 发包 <= 0x50 (1/256) 防机身死机重启（完整保留 TTL FEC）",
+        ))
+        patches.append((
+            sg.rx_multi_va,
+            bytes.fromhex("b87a5a2888bf5a2004d8e873142838bf142000d2e873"),
+            _t_bw(sg.rx_multi_va, labels["cave_sony_rx_multi"]) + NOP_2 * 9,
+            "索尼 RX Multi 回波保护：副控回传 0x50 时保持本机 1/512..1/1024 不回弹",
+        ))
+        patches.append((
+            sg.rx_m_store_va,
+            sg.rx_m_store_orig4,
+            _t_bw(sg.rx_m_store_va, labels["cave_sony_rx_m_store"]),
+            "索尼 RX 单灯/GrpA M 回波保护：副控回传 0x50 保持本机 0x51..0x64，机身调亮 (<0x50) 立即生效",
+        ))
+        if sg.rx_m_hi_va != 0:
+            patches.append((
+                sg.rx_m_hi_va,
+                bytes.fromhex("5a20"),
+                bytes.fromhex("1878"),
+                "索尼 RX M 越界保护：>0x5A 改为保持原值 ldrb r0,[r3]（避免强制回写 0x5A）",
+            ))
+        patches.append((
+            sg.rx_grp_va,
+            sg.rx_grp_orig,
+            _t_bw(sg.rx_grp_va, labels["cave_sony_rx_grp"]) + NOP_2 * ((len(sg.rx_grp_orig) - 4) // 2),
+            "索尼 RX 主控无线分组 A..E 回波保护：副控回传 0x50 保持本机 0x51..0x64 不回弹",
+        ))
 
     if u1024:
         for i, hva in enumerate(ext.hss_clamps):
@@ -6676,6 +6862,110 @@ def _verify_speedlight_ext(
             check(b_ar == ("AR", COL_CYAN) and b_atk == ("ATK", COL_RED) and atk_clr_ok,
                   "AR 顶栏状态徽章: AR=%r, ATK告警=%r, 点按消警保留KEY=%s" % (b_ar, b_atk, atk_clr_ok))
         _verify_ar_core(spec, payload, key, ext.ext_sram, ext.ar, labels, check, is_lux=False)
+
+    # 12) 索尼 MI 热靴防越界钳位 + 回波保护 Unicorn 真机器码全路径验证
+    sg = ext.sony_guard
+    if sg is not None:
+        from unicorn.arm_const import UC_ARM_REG_R8, UC_ARM_REG_SP
+
+        def run_sony_tx(pkt_in: bytes, rf_cfg: int, mode_b: int) -> bytes:
+            u = _uc_create(spec, payload)
+            pkt_sp = UC_STACK - 0x40
+            u.mem_write(pkt_sp, pkt_in)
+            u.mem_write(spec.rf_cfg_base, bytes([rf_cfg]))
+            u.mem_write(ext.mode_byte_ram, bytes([mode_b]))
+            u.reg_write(UC_ARM_REG_SP, pkt_sp)
+            u.reg_write(UC_ARM_REG_R8, pkt_sp)
+            # 运行 TX 钳位钩子 + 紧随其后的原厂 0xD1 累加校验循环（到 cmp r0,#0x17 后的 bl 发送前）
+            u.emu_start(sg.tx_d1_va | 1, sg.tx_d1_va + 0x1E, 0, 1000)
+            return bytes(u.mem_read(pkt_sp, 24))
+
+        # 12a) 机顶单灯 M (rf_cfg=0, mode=1): 0x5A / 0x64 / 0xFF 均钳位为 0x50，0x32 保持原值，且校验和合法
+        tx_m_ok = True
+        for m_in, m_exp in ((0x00, 0x00), (0x32, 0x32), (0x50, 0x50), (0x5A, 0x50), (0x64, 0x50), (0xFF, 0x50)):
+            p = bytearray(24)
+            p[0x0A] = 0x64
+            p[0x0D] = 0       # 故意置 grp0.mode=0 (TTL)，验证机顶单灯 M 仍按 mode_byte 精准钳位
+            p[0x0E] = m_in
+            out = run_sony_tx(bytes(p), rf_cfg=0, mode_b=1)
+            want_chk = (0xD1 + sum(out[:23])) & 0xFF
+            if out[0x0A] != 0x50 or out[0x0E] != m_exp or out[0x17] != want_chk:
+                tx_m_ok = False
+        # 12b) 机顶单灯 TTL (rf_cfg=0, mode=0): FEC 字节 0x85 绝不误钳位
+        p_ttl = bytearray(24)
+        p_ttl[0x0D] = 0
+        p_ttl[0x0E] = 0x85
+        out_ttl = run_sony_tx(bytes(p_ttl), rf_cfg=0, mode_b=0)
+        ttl_ok = (out_ttl[0x0E] == 0x85 and out_ttl[0x17] == ((0xD1 + sum(out_ttl[:23])) & 0xFF))
+        # 12c) 无线主控 Master (rf_cfg=3): 混合 TTL(0x85) + M 1/1024(0x64) + M 1/512(0x5A) + M 1/32(0x32) + OFF(0xFF)
+        p_wl = bytearray(24)
+        p_wl[0x0A] = 0x64
+        p_wl[0x0D:0x17] = bytes([0, 0x85, 1, 0x64, 1, 0x5A, 1, 0x32, 2, 0xFF])
+        out_wl = run_sony_tx(bytes(p_wl), rf_cfg=3, mode_b=1)
+        wl_ok = (
+            out_wl[0x0A] == 0x50
+            and out_wl[0x0E] == 0x85
+            and out_wl[0x10] == 0x50
+            and out_wl[0x12] == 0x50
+            and out_wl[0x14] == 0x32
+            and out_wl[0x16] == 0xFF
+            and out_wl[0x17] == ((0xD1 + sum(out_wl[:23])) & 0xFF)
+        )
+        check(tx_m_ok and ttl_ok and wl_ok,
+              "索尼 MI 热靴 SPI3 TX 钳位: 机顶M(0x5A/0x64/0xFF->0x50)=%s, TTL FEC保留=%s, 主控多组=%s (校验和合法)"
+              % (tx_m_ok, ttl_ok, wl_ok))
+
+        # 12d) RX 单灯/GrpA M 回波保护：0x50 保持本机 0x64/0x5A/0x53，0x32 机身调亮立刻生效，0x46->0x50 机身调暗生效
+        rx_m_cases = [
+            (0x50, 0x64, 0x64),
+            (0x50, 0x5A, 0x5A),
+            (0x50, 0x53, 0x53),
+            (0x32, 0x64, 0x32),
+            (0x50, 0x46, 0x50),
+        ]
+        rx_m_ok = True
+        for rx_v, loc_v, exp_v in rx_m_cases:
+            u = _uc_create(spec, payload)
+            u.mem_write(ext.m_arr_ram, bytes([loc_v]))
+            u.reg_write(UC_ARM_REG_R0, rx_v)
+            u.reg_write(UC_ARM_REG_R3, ext.m_arr_ram)
+            u.emu_start(sg.rx_m_store_va | 1, sg.rx_m_done_va, 0, 500)
+            if u.mem_read(ext.m_arr_ram, 1)[0] != exp_v:
+                rx_m_ok = False
+
+        # 12e) RX 主控无线分组 A..E 回波保护
+        rx_grp_ok = True
+        for rx_v, loc_v, exp_v in ((0x50, 0x64, 0x64), (0x50, 0x5A, 0x5A), (0x32, 0x64, 0x32), (0xFF, 0x64, 0x64)):
+            u = _uc_create(spec, payload)
+            grp_base = 0x20039400
+            g_idx = 2
+            u.mem_write(ext.m_arr_ram + g_idx, bytes([loc_v]))
+            u.mem_write(grp_base + 6 * g_idx + 1, bytes([0x50]))
+            u.reg_write(UC_ARM_REG_R0, 3 * g_idx)
+            u.reg_write(UC_ARM_REG_R1, rx_v)
+            u.reg_write(UC_ARM_REG_R3, g_idx)
+            u.reg_write(UC_ARM_REG_R4, grp_base)
+            u.emu_start(sg.rx_grp_va | 1, sg.rx_grp_va + len(sg.rx_grp_orig), 0, 500)
+            if u.mem_read(grp_base + 6 * g_idx + 1, 1)[0] != exp_v:
+                rx_grp_ok = False
+
+        # 12f) RX Multi 回波保护
+        rx_mul_ok = True
+        for rx_v, loc_v, exp_v in ((0x50, 0x64, 0x64), (0x50, 0x5A, 0x5A), (0x3C, 0x64, 0x3C), (0x50, 0x46, 0x50), (0x10, 0x30, 0x14)):
+            u = _uc_create(spec, payload)
+            rx_buf = 0x20039500
+            st_buf = 0x20039540
+            u.mem_write(rx_buf + 0x0A, bytes([rx_v]))
+            u.mem_write(ext.multi_arr_ram, bytes([loc_v]))
+            u.reg_write(UC_ARM_REG_R7, rx_buf)
+            u.reg_write(UC_ARM_REG_R5, st_buf)
+            u.emu_start(sg.rx_multi_va | 1, sg.rx_multi_va + 22, 0, 500)
+            if u.mem_read(st_buf + 0x0F, 1)[0] != exp_v:
+                rx_mul_ok = False
+
+        check(rx_m_ok and rx_grp_ok and rx_mul_ok,
+              "索尼 RX 回波保护: 单灯M=%s, 主控分组A..E=%s, Multi=%s (0x50 保持 1/512..1/1024 且机身调亮生效)"
+              % (rx_m_ok, rx_grp_ok, rx_mul_ok))
 
 
 def _verify_luxmaster_ext(
