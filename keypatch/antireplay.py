@@ -37,9 +37,17 @@
 """
 from __future__ import annotations
 
+import contextlib
+import contextvars
+import functools
 import hashlib
+import os
+import re
+import secrets
 import struct
+import time
 from dataclasses import dataclass, field
+from typing import Iterator
 
 # ---------------------------------------------------------------------------
 # 协议常量与标准选项定义（零 Unicode Emoji）
@@ -49,10 +57,63 @@ ESP32_IQ_TX_LIMIT_US = 403.2        # ESP32-S3 esp32_iq_tx 16,128 点 @40MS/s �
 AIRTIME_250K_12B_4PRE_US = 640.0    # (4B preamble + 4B sync + 12B payload) * 8 / 0.25 Mbps
 AIRTIME_250K_12B_8PRE_US = 768.0    # (8B preamble + 4B sync + 12B payload) * 8 / 0.25 Mbps
 REPLAY_WINDOW = 4096                # 滑动窗口宽度 W = 4096
+MAX_SAFE_CTR = 0xFFFF00             # 24-bit 防顶格永锁上限（拒绝异常跳至 0xFFFFFF 造成永久拒闪）
+RESYNC_TIMEOUT_SEC = 5.0            # KeeLoq 双帧重同步最大允许间隔（秒），压缩旧对帧留存窗口
 EPOCH_SHIFT = 6                     # 每 64 次闪光或重启推进 1 个 Epoch
 MAX_TX_SLOTS = 4                    # 支持 4 台引闪器（TX_ID 0..3）并发不抢计数
 CC2500_WHITE_DATA_BIT = 0x40        # PKTCTRL0 (Reg 0x08) bit6 = WHITE_DATA
 CC2500_PREAMBLE_8B_MASK = 0x40      # MDMCFG1 (Reg 0x13) NUM_PREAMBLE[6:4] = 100b (8 bytes)
+
+AR_SECRET_ENV = "GODOX_AR_SECRET"
+_HEX128_RE = re.compile(r"^[0-9A-Fa-f]{32}$")
+_AR_SECRET_VAR: contextvars.ContextVar[str] = contextvars.ContextVar("godox_ar_secret", default="")
+
+
+def normalize_ar_secret(secret: str | None) -> str:
+    """规范化用户输入的独立 AR 安全密钥/口令（32 位 HEX 统一大写，空串表示兼容模式）。"""
+    s = (secret or "").strip()
+    if not s:
+        return ""
+    if _HEX128_RE.match(s):
+        return s.upper()
+    return s
+
+
+def get_ar_secret() -> str:
+    """获取当前上下文（优先 ContextVar，次选环境变量）中的独立 AR 安全密钥。"""
+    cur = _AR_SECRET_VAR.get()
+    if cur:
+        return cur
+    return normalize_ar_secret(os.environ.get(AR_SECRET_ENV, ""))
+
+
+@contextlib.contextmanager
+def ar_secret_context(secret: str | None) -> Iterator[str]:
+    """线程/协程安全的独立 128-bit AR 密钥上下文（零侵入覆盖全 122 款设备派生）。"""
+    norm = normalize_ar_secret(secret)
+    tok = _AR_SECRET_VAR.set(norm)
+    try:
+        yield norm
+    finally:
+        _AR_SECRET_VAR.reset(tok)
+
+
+def generate_ar_secret() -> str:
+    """生成 128-bit 密码学安全随机 AR 加密密钥（32 位十六进制）。"""
+    return secrets.token_hex(16).upper()
+
+
+def classify_ar_secret(secret: str | None) -> dict[str, str]:
+    """评估独立 AR 安全密钥强度并返回非敏感短指纹（绝不回显原文）。"""
+    norm = normalize_ar_secret(secret)
+    if not norm:
+        return {"level": "legacy16", "label": "兼容模式 (16-bit)", "fingerprint": ""}
+    fp = hashlib.sha256(f"GODOX-AR-FP:{norm}".encode("utf-8")).hexdigest()[:4].upper()
+    if _HEX128_RE.match(norm):
+        return {"level": "hex128", "label": "128-bit 独立加密", "fingerprint": fp}
+    if len(norm) >= 8:
+        return {"level": "passphrase", "label": "PBKDF2 口令加密", "fingerprint": fp}
+    return {"level": "weak_passphrase", "label": "短口令 (建议 ≥8 位或随机 128-bit)", "fingerprint": fp}
 
 ANTI_REPLAY_OPTION = {
     "id": "anti_replay",
@@ -133,37 +194,79 @@ def speck64_128_decrypt_block(x: int, y: int, k: tuple[int, int, int, int]) -> t
     return x, y
 
 
-def derive_master_key_128(key16: int, salt: str = "GODOX-AR-V9.1.2") -> tuple[int, int, int, int]:
-    """由 16-bit 私有密钥 KEY（与可选盐/口令）经 SHA-256 确定性派生 128-bit 主密钥 (k0,k1,k2,k3)。"""
-    msg = f"{salt}:{key16 & 0xFFFF:04X}".encode("utf-8")
-    digest = hashlib.sha256(msg).digest()[:16]
+@functools.lru_cache(maxsize=64)
+def _derive_k128_cached(key16_u16: int, salt: str, sec: str) -> tuple[int, int, int, int]:
+    if not sec:
+        msg = f"{salt}:{key16_u16:04X}".encode("utf-8")
+        digest = hashlib.sha256(msg).digest()[:16]
+    elif _HEX128_RE.match(sec):
+        raw_sec = bytes.fromhex(sec)
+        msg = (
+            b"GODOX-AR-K128-V2:"
+            + salt.encode("utf-8")
+            + f":{key16_u16:04X}:".encode("ascii")
+            + raw_sec
+        )
+        digest = hashlib.sha256(msg).digest()[:16]
+    else:
+        pbkdf_salt = f"GODOX-AR-PBKDF2-V2:{salt}:{key16_u16:04X}".encode("utf-8")
+        digest = hashlib.pbkdf2_hmac("sha256", sec.encode("utf-8"), pbkdf_salt, 100_000, dklen=16)
     k0, k1, k2, k3 = struct.unpack("<4I", digest)
     return k0, k1, k2, k3
 
 
-def derive_freq_offset_steps(key16: int) -> int:
-    """由 16-bit KEY 派生 CC2500 合法 ISM 频点微偏移步数（范围 -6..+6 且非 0，步进约 199.95 kHz）。
+def derive_master_key_128(
+    key16: int,
+    salt: str = "GODOX-AR-V9.1.2",
+    secret: str | None = None,
+) -> tuple[int, int, int, int]:
+    """派生 128-bit SPECK-64/128 主密钥 (k0,k1,k2,k3)。
+
+    - 当 `secret`（或当前 `ar_secret_context`）为空时，保持旧版兼容派生 `SHA-256(salt:KEY)`；
+    - 提供 32 位 HEX 独立密钥时，使用全 128-bit 熵域分离派生；
+    - 提供自定义口令时，使用 100,000 轮 `PBKDF2-HMAC-SHA256` 抵御离线暴力破解。
+    """
+    sec = normalize_ar_secret(secret) if secret is not None else get_ar_secret()
+    return _derive_k128_cached(key16 & 0xFFFF, salt, sec)
+
+
+def derive_freq_offset_steps(key16: int, secret: str | None = None) -> int:
+    """派生 CC2500 合法 ISM 频点微偏移步数（范围 -6..+6 且非 0，步进约 199.95 kHz）。
 
     原厂 32 信道位于 2412.996..2464.500 MHz（留足上下各 >=10 MHz ISM 保护带），
     ±6 步 = ±1.20 MHz 仍严格落在 2402..2480 MHz 全球免执照 ISM 频段内。
+    当提供独立 AR 安全密钥时，频偏同步与高熵主密钥绑定，防止攻击者仅凭 16-bit SYNC 反推频点。
     """
-    h = hashlib.sha256(f"GODOX-FREQ:{key16 & 0xFFFF:04X}".encode("ascii")).digest()[0]
+    sec = normalize_ar_secret(secret) if secret is not None else get_ar_secret()
+    if not sec:
+        h = hashlib.sha256(f"GODOX-FREQ:{key16 & 0xFFFF:04X}".encode("ascii")).digest()[0]
+    else:
+        k128 = _derive_k128_cached(key16 & 0xFFFF, "GODOX-AR-V9.1.2", sec)
+        h = hashlib.sha256(
+            b"GODOX-FREQ-V2:" + struct.pack("<4IH", *k128, key16 & 0xFFFF)
+        ).digest()[0]
     raw = (h % 12) - 6          # -6..+5
     return raw if raw < 0 else (raw + 1)  # -6..-1 或 +1..+6（永不为 0）
 
 
-def derive_cc2500_freq_delta(key16: int) -> int:
+def derive_cc2500_freq_delta(key16: int, secret: str | None = None) -> int:
     """换算为 CC2500 FREQ2:FREQ1:FREQ0 24-bit 寄存器增量（26 MHz 晶振，1 LSB = 396.7285 Hz）。
 
     每步 = 504 LSB ≈ 199.951 kHz，±6 步 = ±3024 LSB ≈ ±1.1997 MHz。
     """
-    return derive_freq_offset_steps(key16) * 504
+    return derive_freq_offset_steps(key16, secret=secret) * 504
 
 
-def apply_cc2500_freq_offset(freq2: int, freq1: int, freq0: int, key16: int) -> tuple[int, int, int]:
+def apply_cc2500_freq_offset(
+    freq2: int,
+    freq1: int,
+    freq0: int,
+    key16: int,
+    secret: str | None = None,
+) -> tuple[int, int, int]:
     """对原厂 CC2500 (FREQ2, FREQ1, FREQ0) 施加确定性密钥微偏移。"""
     val = ((freq2 & 0xFF) << 16) | ((freq1 & 0xFF) << 8) | (freq0 & 0xFF)
-    val = (val + derive_cc2500_freq_delta(key16)) & 0xFFFFFF
+    val = (val + derive_cc2500_freq_delta(key16, secret=secret)) & 0xFFFFFF
     return (val >> 16) & 0xFF, (val >> 8) & 0xFF, val & 0xFF
 
 
@@ -317,11 +420,14 @@ class AntiReplayTransmitter:
 
 @dataclass
 class AntiReplayReceiver:
-    """闪光灯端抗重放接收状态机（4 机位独立窗口 + KeeLoq 双帧重同步 + ATK 告警）。"""
+    """闪光灯端抗重放接收状态机（4 机位独立窗口 + KeeLoq 超时双帧重同步 + 顶格防永锁 + ATK 告警）。"""
     key16: int
     window: int = REPLAY_WINDOW
+    max_safe_ctr: int = MAX_SAFE_CTR
+    resync_timeout_sec: float = RESYNC_TIMEOUT_SEC
     last_ctr: list[int] = field(default_factory=lambda: [0] * MAX_TX_SLOTS)
     cand_ctr: list[int] = field(default_factory=lambda: [-1] * MAX_TX_SLOTS)
+    cand_ts: list[float] = field(default_factory=lambda: [0.0] * MAX_TX_SLOTS)
     persisted_epoch: list[int] = field(default_factory=lambda: [0] * MAX_TX_SLOTS)
     flash_writes: int = 0
     atk_alarm: bool = False
@@ -338,13 +444,21 @@ class AntiReplayReceiver:
             ep = self.persisted_epoch[i]
             self.last_ctr[i] = (((ep + 1) << EPOCH_SHIFT) - 1) if ep > 0 else 0
             self.cand_ctr[i] = -1
+            self.cand_ts[i] = 0.0
         self.atk_alarm = False
 
     def clear_alarm(self) -> None:
         self.atk_alarm = False
 
-    def receive(self, frame12: bytes, *, channel: int = 1, rf_id: int = 0) -> dict:
-        """验签并执行滑动窗 / 双帧重同步判定。"""
+    def receive(
+        self,
+        frame12: bytes,
+        *,
+        channel: int = 1,
+        rf_id: int = 0,
+        now: float | None = None,
+    ) -> dict:
+        """验签并执行顶格防永锁 / 滑动窗 / 超时双帧重同步判定。"""
         u = unpack_secure_frame(self.key16, frame12, channel=channel, rf_id=rf_id, k128=self.k128)
         if not u["ok"]:
             self.atk_alarm = True
@@ -360,11 +474,28 @@ class AntiReplayReceiver:
         rx_ctr = u["ctr"]
         prev = self.last_ctr[slot]
 
+        # 0) 24-bit 顶格防永锁保护：拒绝 >= MAX_SAFE_CTR (0xFFFF00) 的极端大计数
+        if rx_ctr >= self.max_safe_ctr:
+            self.atk_alarm = True
+            self.atk_count += 1
+            self.cand_ctr[slot] = -1
+            self.cand_ts[slot] = 0.0
+            return {
+                "accepted": False,
+                "alarm": True,
+                "reason": "ctr_overflow_guard",
+                "ctr": rx_ctr,
+                "last_ctr": prev,
+                "tx_id": slot,
+                "atk_count": self.atk_count,
+            }
+
         # 1) 重放拦截：rx_ctr <= last_ctr 立刻丢弃并触发 ATK 告警
         if rx_ctr <= prev:
             self.atk_alarm = True
             self.atk_count += 1
             self.cand_ctr[slot] = -1
+            self.cand_ts[slot] = 0.0
             return {
                 "accepted": False,
                 "alarm": True,
@@ -379,6 +510,7 @@ class AntiReplayReceiver:
         if rx_ctr <= prev + self.window:
             self.last_ctr[slot] = rx_ctr
             self.cand_ctr[slot] = -1
+            self.cand_ts[slot] = 0.0
             self.accepted_count += 1
             ep = rx_ctr >> EPOCH_SHIFT
             if ep > self.persisted_epoch[slot]:
@@ -393,10 +525,16 @@ class AntiReplayReceiver:
                 "tx_id": slot,
             }
 
-        # 3) 超出窗口：KeeLoq 双帧自动重同步（第 1 帧挂起不闪光，紧邻第 2 帧 cand+1 立刻同步并闪光）
-        if self.cand_ctr[slot] != -1 and rx_ctr == self.cand_ctr[slot] + 1:
+        # 3) 超出窗口：KeeLoq 双帧自动重同步（带超时窗口，压缩旧对帧滞留时间）
+        cur_ts = time.monotonic() if now is None else float(now)
+        within_timeout = (
+            self.resync_timeout_sec <= 0
+            or (cur_ts - self.cand_ts[slot]) <= self.resync_timeout_sec
+        )
+        if self.cand_ctr[slot] != -1 and rx_ctr == self.cand_ctr[slot] + 1 and within_timeout:
             self.last_ctr[slot] = rx_ctr
             self.cand_ctr[slot] = -1
+            self.cand_ts[slot] = 0.0
             self.accepted_count += 1
             self.resync_count += 1
             ep = rx_ctr >> EPOCH_SHIFT
@@ -413,6 +551,7 @@ class AntiReplayReceiver:
             }
 
         self.cand_ctr[slot] = rx_ctr
+        self.cand_ts[slot] = cur_ts
         return {
             "accepted": False,
             "alarm": False,
@@ -631,9 +770,45 @@ def _selftest() -> None:
         st = derive_freq_offset_steps(k)
         assert -6 <= st <= 6 and st != 0
 
+    # 5) 独立 128-bit AR 安全密钥 / PBKDF2 口令 / 频偏解耦 / 顶格防永锁 / 重同步超时
+    k_legacy = derive_master_key_128(KEY)
+    sec128 = generate_ar_secret()
+    assert len(sec128) == 32 and classify_ar_secret(sec128)["level"] == "hex128"
+    assert classify_ar_secret("")["level"] == "legacy16"
+    assert classify_ar_secret("MyStrongPassphrase!")["level"] == "passphrase"
+
+    with ar_secret_context(sec128):
+        k_sec = derive_master_key_128(KEY)
+        assert k_sec != k_legacy
+        st_sec = derive_freq_offset_steps(KEY)
+        assert -6 <= st_sec <= 6 and st_sec != 0
+        tx_s = AntiReplayTransmitter(KEY, tx_id=0)
+        rx_s = AntiReplayReceiver(KEY)
+        fs1, _ = tx_s.next_frame(bytes([0xD5, 0x09, 0x00, 0x00]), channel=7, rf_id=5)
+        assert rx_s.receive(fs1, channel=7, rf_id=5)["accepted"]
+        # 24-bit 顶格防永锁拦截 (ctr >= 0xFFFF00)
+        f_top = pack_secure_frame(KEY, bytes([0xD5, 0x09, 0x00, 0x00]), MAX_SAFE_CTR, tx_id=0, channel=7, rf_id=5)
+        r_top = rx_s.receive(f_top, channel=7, rf_id=5)
+        assert not r_top["accepted"] and r_top["alarm"] and r_top["reason"] == "ctr_overflow_guard"
+        # 双帧重同步超时失效 (> 5.0s)，紧接着连发两帧在 1.0s 内可正常同步
+        f_t1 = pack_secure_frame(KEY, bytes([0xD5, 0x09, 0x00, 0x00]), 9000, tx_id=0, channel=7, rf_id=5)
+        f_t2 = pack_secure_frame(KEY, bytes([0xD5, 0x09, 0x00, 0x00]), 9001, tx_id=0, channel=7, rf_id=5)
+        f_t3 = pack_secure_frame(KEY, bytes([0xD5, 0x09, 0x00, 0x00]), 9002, tx_id=0, channel=7, rf_id=5)
+        assert rx_s.receive(f_t1, channel=7, rf_id=5, now=100.0)["reason"] == "resync_armed"
+        assert rx_s.receive(f_t2, channel=7, rf_id=5, now=106.5)["reason"] == "resync_armed"
+        assert rx_s.receive(f_t3, channel=7, rf_id=5, now=107.2)["reason"] == "resync_ok"
+
+    # 退出上下文后必须完全还原为兼容派生，且无法解开独立密钥帧
+    assert derive_master_key_128(KEY) == k_legacy
+    assert not rx.receive(fs1, channel=7, rf_id=5)["accepted"]
+
+    with ar_secret_context("MyStrongPassphrase!"):
+        k_pb = derive_master_key_128(KEY)
+        assert k_pb != k_legacy and k_pb != k_sec
+
     print(
         f"[PASS] keypatch/antireplay.py: NSA SPECK-64/128 + Unicorn Thumb-1 ({len(code)}B) + "
-        f"12B 滚动码/重放拦截/篡改/丢包/重启/双帧重同步/4机位/频偏 全部通过!"
+        f"128-bit独立密钥/PBKDF2/频偏解耦/顶格防永锁/超时重同步/4机位 全部通过!"
     )
 
 

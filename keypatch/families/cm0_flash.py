@@ -689,19 +689,25 @@ def build_antireplay_patches(
     tx_id = int(opts.get("tx_id", 0)) & 0x03
     speck_code = antireplay.emit_speck64_128_thumb1()
 
+    # 预先确定 Aux Cave 起始地址，以便在 Cave 1 (CC2500_Init) 中直接 BL 调用冷/热启动状态保护辅助例程
+    mx_prefix = b""
+    if ar.mx_gpio_compact is not None:
+        mx_prefix = _build_mx_gpio_compact_code(ar.mx_gpio_compact)
+        aux_base = ar.mx_gpio_compact.fn_addr + len(mx_prefix)
+        aux_cap = ar.mx_gpio_compact.fn_size - len(mx_prefix)
+    else:
+        aux_base = ar.aux_cave_addr
+        aux_cap = ar.aux_cave_size
+    ar_cc_init_state_addr = aux_base
+
     # ------------------------------------------------------------------
     # Cave 1: CC2500_Init (432 B) = 紧凑 CC2500_Init + ar_rx_hook + 字面量/k128/init_tbl + SPECK(88B)
     # ------------------------------------------------------------------
     c1 = Asm(ar.cc_init_fn)
-    # 1) CC2500_Init()
+    # 1) CC2500_Init()（通过冷启动魔数 0x41524D39 保护：冷启动清零 AR_STATE[0..39] 并写魔数；
+    #    运行中重调 CC2500_Init 保留 last_ctr/cand_ctr/tx_ctr，仅清 AR_STATE+3 以便重配 PHY）
     c1.emit(t_push(0x30, lr=True))                     # push {r4, r5, lr}
-    c1.ldr_pc(0, "c1_ar_state")
-    c1.emit(t_movs_imm(1, 0))
-    c1.emit(t_movs_imm(2, 36))
-    c1.label("c1_zlp")
-    c1.emit(t_str_reg(1, 0, 2))                        # AR_STATE[0..39] = 0
-    c1.emit(t_subs_imm8(2, 4))
-    c1.branch("bpl", "c1_zlp")
+    c1.bl(ar_cc_init_state_addr)
     c1.adr_pc(5, "c1_init_tbl")
     c1.emit(t_movs_imm(4, 0))
     c1.label("c1_rlp")
@@ -778,10 +784,15 @@ def build_antireplay_patches(
     c1.ldr_pc(5, "c1_ar_state")
     c1.emit(t_cmp_reg(0, 1))
     c1.branch("bne", "ar_atk")
-    # 4 机位独立滚动码校验 (W=4096 + KeeLoq 双帧重同步)
+    # 4 机位独立滚动码校验 (顶格防永锁 + W=4096 + KeeLoq 双帧重同步)
     c1.emit(t_lsls_imm(1, 4, 30))                      # (meta & 3) << 30
     c1.emit(t_lsrs_imm(1, 1, 28))                      # slot * 4 (0, 4, 8, 12)
     c1.emit(t_lsrs_imm(4, 4, 8))                       # rx_ctr (24-bit; 0<=last 恒被 bls 拦截)
+    # 24-bit 顶格防永锁拦截：rx_ctr >= 0xFFFF00 <-> ((rx_ctr >> 8) + 1) >> 16 != 0
+    c1.emit(t_lsrs_imm(0, 4, 8))
+    c1.emit(t_adds_imm8(0, 1))
+    c1.emit(t_lsrs_imm(0, 0, 16))
+    c1.branch("bne", "ar_atk")
     c1.emit(t_adds_reg(2, 5, 1))                       # r2 = &AR_STATE + slot*4
     c1.emit(t_ldr_imm(3, 2, 4))                        # r3 = last_ctr[slot]
     c1.emit(t_cmp_reg(4, 3))
@@ -854,18 +865,28 @@ def build_antireplay_patches(
     c1_speck_addr = c1.labels["c1_speck"]
 
     # ------------------------------------------------------------------
-    # Aux Cave (独立空闲洞 或 MX_GPIO_Init 压缩尾洞): ar_setch_body [+ 可选 ar_tx_hook]
+    # Aux Cave (独立空闲洞 或 MX_GPIO_Init 压缩尾洞): ar_cc_init_state + ar_setch_body [+ 可选 ar_tx_hook]
     # ------------------------------------------------------------------
-    mx_prefix = b""
-    if ar.mx_gpio_compact is not None:
-        mx_prefix = _build_mx_gpio_compact_code(ar.mx_gpio_compact)
-        aux_base = ar.mx_gpio_compact.fn_addr + len(mx_prefix)
-        aux_cap = ar.mx_gpio_compact.fn_size - len(mx_prefix)
-    else:
-        aux_base = ar.aux_cave_addr
-        aux_cap = ar.aux_cave_size
-
     ax = Asm(aux_base)
+    ax.label("ar_cc_init_state")
+    ax.ldr_pc(0, "ax_ar_state")
+    ax.emit(t_ldr_imm(1, 0, 40))                       # 读取冷启动魔数 AR_STATE[40..43]
+    ax.ldr_pc(2, "ax_ar_magic")                        # 0x41524D39 ("ARM9")
+    ax.emit(t_cmp_reg(1, 2))
+    ax.branch("beq", "ax_warm")                        # 热重调：保留 last_ctr/cand_ctr/tx_ctr!
+    ax.emit(t_str_imm(2, 0, 40))                       # 冷启动：写入魔数并清零 AR_STATE[0..39]
+    ax.emit(t_movs_imm(1, 0))
+    ax.emit(t_movs_imm(2, 36))
+    ax.label("ax_zlp")
+    ax.emit(t_str_reg(1, 0, 2))
+    ax.emit(t_subs_imm8(2, 4))
+    ax.branch("bpl", "ax_zlp")
+    ax.emit(t_bx_lr())
+    ax.label("ax_warm")
+    ax.emit(t_movs_imm(1, 0))
+    ax.emit(t_strb_imm(1, 0, 3))                       # 仅清 ar_phy_active，确保下次重配 AR PHY
+    ax.emit(t_bx_lr())
+
     ax.label("ar_setch_body")
     ax.emit(t_push(0xF0, lr=True))                     # push {r4..r7, lr}
     if ar.p2400_ch20_freq:
@@ -1029,6 +1050,7 @@ def build_antireplay_patches(
     ax.label("ax_freq_tbl");   ax.word(ar.freq_tbl_addr)
     ax.label("ax_key_flag");   ax.word(spec.key_flag_addr)
     ax.label("ax_ar_state");   ax.word(ar.state_addr)
+    ax.label("ax_ar_magic");   ax.word(0x41524D39)
     ax.label("ax_freq_delta"); ax.word(freq_delta & 0xFFFFFFFF)
     if ar.p2400_ch20_freq:
         ax.label("ax_ch20_freq"); ax.word(0x005F4EC4)
@@ -1848,14 +1870,14 @@ def verify_antireplay(
             if ok_mx else f"MX_GPIO_Init 不一致: orig={o_tr[0]:#x}/{len(o_tr[1])}/{len(o_tr[2])}, pat={p_tr[0]:#x}/{len(p_tr[1])}/{len(p_tr[2])}",
         ))
 
-    # 2) CC2500_Init 47 寄存器 + PATABLE + AR_STATE 开机清零
+    # 2) CC2500_Init 47 寄存器 + PATABLE + 冷启动清零与热重调保活 last_ctr
     rw_init: list[tuple[int, int]] = []
     cw_init: list[int] = []
     dl_init: list[int] = []
     mu_init = run_uc_call(
         patched,
         ar.cc_init_fn,
-        ram_init={ar.state_addr: b"\xAA" * 40},
+        ram_init={ar.state_addr: b"\xAA" * 44},
         stubs={
             spec.write_reg: lambda uc: rw_init.append((uc.reg_read(UC_ARM_REG_R0) & 0xFF, uc.reg_read(UC_ARM_REG_R1) & 0xFF)),
             spec.write_cmd: lambda uc: cw_init.append(uc.reg_read(UC_ARM_REG_R0) & 0xFF),
@@ -1866,11 +1888,45 @@ def verify_antireplay(
     init_regs_47 = ar.init_regs_47 if ar.init_regs_47 else _CC2500_INIT_REGS_47
     want_init_rw = [(i, init_regs_47[i]) for i in range(47)] + [(0x7E, 0xFE)]
     ar_zero = bytes(mu_init.mem_read(ar.state_addr, 40)) == b"\x00" * 40
-    ok_init = (rw_init == want_init_rw and cw_init == [0x33, 0x39] and dl_init == [1000, 1000] and ar_zero)
+    ar_magic = struct.unpack("<I", bytes(mu_init.mem_read(ar.state_addr + 40, 4)))[0]
+    # 二次热重调：魔数已就位时绝不清零 last_ctr/tx_ctr，但必须重置 ar_phy_active=0 以重新施加 AR 物理层
+    warm_state = bytearray(44)
+    warm_state[3] = 1
+    struct.pack_into("<I", warm_state, 4, 0x00012345)
+    struct.pack_into("<I", warm_state, 36, 0x00000077)
+    struct.pack_into("<I", warm_state, 40, 0x41524D39)
+    rw_warm: list[tuple[int, int]] = []
+    mu_warm = run_uc_call(
+        patched,
+        ar.cc_init_fn,
+        ram_init={ar.state_addr: bytes(warm_state)},
+        stubs={
+            spec.write_reg: lambda uc: rw_warm.append((uc.reg_read(UC_ARM_REG_R0) & 0xFF, uc.reg_read(UC_ARM_REG_R1) & 0xFF)),
+            spec.write_cmd: lambda uc: None,
+            spec.delay_us: lambda uc: None,
+        },
+        base=spec.base,
+    )
+    warm_after = bytes(mu_warm.mem_read(ar.state_addr, 44))
+    ok_warm = (
+        rw_warm == want_init_rw
+        and warm_after[3] == 0
+        and struct.unpack_from("<I", warm_after, 4)[0] == 0x00012345
+        and struct.unpack_from("<I", warm_after, 36)[0] == 0x00000077
+        and struct.unpack_from("<I", warm_after, 40)[0] == 0x41524D39
+    )
+    ok_init = (
+        rw_init == want_init_rw
+        and cw_init == [0x33, 0x39]
+        and dl_init == [1000, 1000]
+        and ar_zero
+        and ar_magic == 0x41524D39
+        and ok_warm
+    )
     res.append((
         ok_init,
-        f"Unicorn 抗重放 CC2500_Init (0x{ar.cc_init_fn:08X}): 47 寄存器+PATABLE 0xFE+SCAL 与原厂一致，AR_STATE[40B] 开机清零"
-        if ok_init else f"CC2500_Init 异常: len(rw)={len(rw_init)}, cw={cw_init}, dl={dl_init}, zero={ar_zero}",
+        f"Unicorn 抗重放 CC2500_Init (0x{ar.cc_init_fn:08X}): 冷启动清零+写魔数 0x41524D39，热重调保活 last_ctr 并重置 PHY 标志"
+        if ok_init else f"CC2500_Init 异常: len(rw)={len(rw_init)}, cw={cw_init}, dl={dl_init}, zero={ar_zero}, magic={ar_magic:#x}, warm={ok_warm}",
     ))
 
     # 3) PHY 切换（KEY=2 启用白化/12B/频偏 + KEY=2->0 恢复原厂）
@@ -2041,9 +2097,12 @@ def verify_antireplay(
     out8, st8, _ = _rx_step(f_tx1)
     # 5.8 KEY=1 非抗重放态直通原厂 4B ReadFIFO
     out_byp, _, n_byp = _rx_step(p_fire + b"\x00" * 8, flag_v=1)
+    # 5.9 24-bit 顶格防永锁拦截 (ctr >= 0xFFFF00 即使 MAC 合法也拒收并触发 ATK，绝不锁死计数器)
+    f_top = antireplay.pack_secure_frame(key, p_fire, antireplay.MAX_SAFE_CTR, tx_id=0, channel=ch_test + 1, rf_id=id_test)
+    out_top, st_top, _ = _rx_step(f_top)
 
-    lctr = struct.unpack_from("<4I", st8, 4)
-    cctr = struct.unpack_from("<4I", st8, 20)
+    lctr = struct.unpack_from("<4I", st_top, 4)
+    cctr = struct.unpack_from("<4I", st_top, 20)
     ok_rx = (
         n1 == 12 and out1 == p_fire and st1[0] == 0 and st1[1] == 0
         and out2[0] == 0 and st2[0] == 1 and st2[1] == 1
@@ -2054,12 +2113,13 @@ def verify_antireplay(
         and out7 == p_fire and st7[2] == 1 and struct.unpack_from("<I", st7, 20)[0] == 0
         and out8 == p_pwr and lctr[0] == 8001 and lctr[1] == 5 and cctr[0] == 0
         and n_byp == 4 and out_byp == p_fire
+        and out_top[0] == 0 and st_top[0] == 1 and st_top[1] == 4
     )
     res.append((
         ok_rx,
         f"Unicorn 抗重放 12B SPECK-64/128 RX 全场景：正常解密/重放拦截+ATK/篡改&错信道拦截/丢2000包/"
-        f"KeeLoq双帧重同步(8000->8001)/4机位隔离(slot0={lctr[0]},slot1={lctr[1]})/KEY=1直通 全部通过"
-        if ok_rx else f"RX 验签异常: o1={out1.hex()}, st2={st2[:4].hex()}, o5={out5.hex()}, o6={out6[0]}, o7={out7.hex()}, o8={out8.hex()}, lctr={lctr}, n_byp={n_byp}",
+        f"KeeLoq双帧重同步(8000->8001)/4机位隔离(slot0={lctr[0]},slot1={lctr[1]})/顶格0xFFFF00防永锁/KEY=1直通 全部通过"
+        if ok_rx else f"RX 验签异常: o1={out1.hex()}, st2={st2[:4].hex()}, o5={out5.hex()}, o6={out6[0]}, o7={out7.hex()}, o8={out8.hex()}, top=({out_top[0]},{st_top[:4].hex()}), lctr={lctr}, n_byp={n_byp}",
     ))
 
     # 6) C.Fn 3 态切换：1(ON) -> 2(抗重放) 即时激活 PHY，2(抗重放) -> 1(ON) 即时还原 PHY

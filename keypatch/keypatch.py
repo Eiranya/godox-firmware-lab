@@ -43,6 +43,7 @@ ROOT = os.path.dirname(HERE)
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
+import antireplay  # noqa: E402
 import common  # noqa: E402
 import container as container_lib  # noqa: E402
 import devices as devs  # noqa: E402
@@ -119,11 +120,22 @@ def cmd_keygen(args) -> int:
     else:
         key = common.random_key()
         print("（随机生成，请自行保存）")
+    ar_sec = antireplay.generate_ar_secret()
     print("私有密钥     : 0x%04X  (%d)" % (key, key))
     print("十进制       : %d" % key)
     print("十六进制字节 : SYNC1=0x%02X SYNC0=0x%02X" % (key >> 8, key & 0xFF))
-    print("提示：灯和引闪器必须使用同一把密钥；换密钥需重新给所有设备打补丁并刷机。")
+    print("AR 安全密钥  : %s  (128-bit 独立抗重放加密密钥，可选 --ar-secret 传入)" % ar_sec)
+    print("提示：灯和引闪器必须使用同一把密钥（及相同的 AR 安全密钥）；换密钥需重新给所有设备打补丁并刷机。")
     return 0
+
+
+def _append_ar_tag(out_name: str, ar_secret: str) -> str:
+    sec_meta = antireplay.classify_ar_secret(ar_secret)
+    fp = sec_meta.get("fingerprint") or ""
+    if not fp:
+        return out_name
+    stem, ext = os.path.splitext(out_name)
+    return "%s_s%s%s" % (stem, fp, ext or ".bin")
 
 
 def _container_name(out_name: str) -> str:
@@ -138,18 +150,22 @@ def _container_name(out_name: str) -> str:
 def _patch_one(device_id: str, key_text: str, out_dir: str,
                do_verify: bool, quiet: bool = False,
                do_container: bool = False,
-               options: dict | None = None) -> tuple[bool, str]:
+               options: dict | None = None,
+               ar_secret: str = "") -> tuple[bool, str]:
     mod = _load(device_id)
     info = mod.DEVICE
     key = common.key_from_text(key_text)
     norm_opts = common.normalize_options(info, options)
     src = _read_original(mod)
-    patched, log = common.call_with_options(mod.apply, src, key, options=norm_opts or None)
+    sec_norm = antireplay.normalize_ar_secret(ar_secret)
+    sec_meta = antireplay.classify_ar_secret(sec_norm)
+    with antireplay.ar_secret_context(sec_norm):
+        patched, log = common.call_with_options(mod.apply, src, key, options=norm_opts or None)
     if len(patched) != len(src):
         raise common.PatchError("补丁改变了固件长度（%d -> %d），G3 升级可能拒绝"
                                 % (len(src), len(patched)))
     name_tpl = info.get("out_name", "%s_key{key:04X}.bin" % device_id)
-    name = common.format_out_name(name_tpl, key, info, norm_opts)
+    name = _append_ar_tag(common.format_out_name(name_tpl, key, info, norm_opts), sec_norm)
     dst = os.path.join(out_dir, name)
     common.write_file(dst, patched)
     if not quiet:
@@ -158,6 +174,8 @@ def _patch_one(device_id: str, key_text: str, out_dir: str,
                                                        len(src), common.sha256_hex(src)[:16] + "…"))
         print("   私有密钥 : 0x%04X  ->  SYNC1=0x%02X SYNC0=0x%02X"
               % (key, key >> 8, key & 0xFF))
+        if sec_norm:
+            print("   AR 加密  : %s  (指纹 s%s)" % (sec_meta["label"], sec_meta["fingerprint"]))
         if norm_opts:
             opt_desc = ", ".join("%s=%s" % (k, v) for k, v in norm_opts.items())
             print("   选项     : %s" % opt_desc)
@@ -177,7 +195,7 @@ def _patch_one(device_id: str, key_text: str, out_dir: str,
             # 如 AD100Pro / AD200Pro / X3C，由设备模块的 container_name 模板给出）
             ctpl = info.get("container_name")
             if ctpl:
-                cname = common.format_out_name(ctpl, key, info, norm_opts)
+                cname = _append_ar_tag(common.format_out_name(ctpl, key, info, norm_opts), sec_norm)
             else:
                 cname = _container_name(name)
             cdst = os.path.join(out_dir, cname)
@@ -200,7 +218,8 @@ def _patch_one(device_id: str, key_text: str, out_dir: str,
             ok_all = all(r[0] for r in results) if results else False
             results = results or [(False, "模块未提供 verify()，也没有可静态检查的 after_bytes")]
         else:
-            results = common.call_with_options(ver, patched, key, options=norm_opts or None)
+            with antireplay.ar_secret_context(sec_norm):
+                results = common.call_with_options(ver, patched, key, options=norm_opts or None)
             ok_all = all(r[0] for r in (results or []))
         for ok, msg in results:
             print("   [%s] %s" % ("PASS" if ok else "FAIL", msg))
@@ -214,7 +233,8 @@ def cmd_patch(args) -> int:
     os.makedirs(out_dir, exist_ok=True)
     global_opts, _ = common.parse_opt_specs(args.opt, allow_device_prefix=False)
     _patch_one(args.device, args.key, out_dir, args.verify,
-               do_container=args.container, options=global_opts)
+               do_container=args.container, options=global_opts,
+               ar_secret=args.ar_secret or "")
     return 0
 
 
@@ -254,7 +274,8 @@ def cmd_patch_all(args) -> int:
         dev_opts = {k: v for k, v in global_opts.items() if k in declared}
         dev_opts.update(per_dev_opts.get(d, {}))
         ok, dst = _patch_one(d, "0x%04X" % key, out_dir, args.verify, quiet=False,
-                             do_container=args.container, options=dev_opts or None)
+                             do_container=args.container, options=dev_opts or None,
+                             ar_secret=args.ar_secret or "")
         made.append(dst)
     print("\n全部完成（%d 个，跳过 %d 个未放固件的设备）:" % (len(made), len(skipped)))
     for m in made:
@@ -269,11 +290,15 @@ def cmd_verify(args) -> int:
     key = common.key_from_text(args.key)
     global_opts, _ = common.parse_opt_specs(args.opt, allow_device_prefix=False)
     norm_opts = common.normalize_options(info, global_opts) if global_opts else None
+    sec_norm = antireplay.normalize_ar_secret(args.ar_secret or "")
     path = _resolve(args.image)
     data = common.read_file(path)
     orig = _read_original(mod)
     print("既有固件 : %s" % _rel(path))
     print("密钥     : 0x%04X" % key)
+    if sec_norm:
+        sm = antireplay.classify_ar_secret(sec_norm)
+        print("AR 加密  : %s (指纹 s%s)" % (sm["label"], sm["fingerprint"]))
     if norm_opts:
         print("选项     : %s" % ", ".join("%s=%s" % (k, v) for k, v in norm_opts.items()))
     # 1) 与原厂比较：差异必须只出现在补丁点内
@@ -283,7 +308,8 @@ def cmd_verify(args) -> int:
     if ver is None:
         print("（模块未提供 verify()）")
         return 1
-    results = common.call_with_options(ver, data, key, options=norm_opts)
+    with antireplay.ar_secret_context(sec_norm):
+        results = common.call_with_options(ver, data, key, options=norm_opts)
     ok_all = all(r[0] for r in (results or []))
     for ok, msg in results:
         print("  [%s] %s" % ("PASS" if ok else "FAIL", msg))
@@ -347,6 +373,7 @@ def main(argv=None) -> int:
     p = sub.add_parser("patch", help="给单个设备打补丁")
     p.add_argument("--device", required=True)
     p.add_argument("--key", required=True, help="16 位密钥：6B21 / 0x6B21 / 十进制 / 口令")
+    p.add_argument("--ar-secret", default="", help="可选：独立 128-bit AR 加密密钥（32位HEX或强口令，留空兼容旧版）")
     p.add_argument("--out", default="keypatch/out")
     p.add_argument("--verify", action="store_true", help="打完后做离线验证")
     p.add_argument("--container", action="store_true",
@@ -357,6 +384,7 @@ def main(argv=None) -> int:
 
     p = sub.add_parser("patch-all", help="给全部设备打同一把密钥")
     p.add_argument("--key", required=True)
+    p.add_argument("--ar-secret", default="", help="可选：独立 128-bit AR 加密密钥（32位HEX或强口令）")
     p.add_argument("--out", default="keypatch/out")
     p.add_argument("--verify", action="store_true")
     p.add_argument("--container", action="store_true",
@@ -369,6 +397,7 @@ def main(argv=None) -> int:
     p.add_argument("--device", required=True)
     p.add_argument("--image", required=True)
     p.add_argument("--key", required=True)
+    p.add_argument("--ar-secret", default="", help="与打补丁时一致的独立 AR 加密密钥")
     p.add_argument("--opt", action="append", default=[], metavar="KEY[=VAL]",
                    help="与打补丁时一致的可选开关（可重复传入）")
     p.set_defaults(fn=cmd_verify)

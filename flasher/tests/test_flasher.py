@@ -803,6 +803,66 @@ class TestCliAndStudioApi(unittest.TestCase):
                         break
                     time.sleep(0.05)
                 self.assertEqual(st["status"], "done")
+
+                # 9. 验证 T.hiery iT32 贡献署名 + /api/key/random-ar + 独立 128-bit ar_secret 直刷差异
+                with urllib.request.urlopen(f"{base}/api/devices", timeout=5) as resp:
+                    devs_res = json.loads(resp.read().decode("utf-8"))
+                it32_row = next((r for r in devs_res["devices"] if r["id"] == "it32"), None)
+                self.assertIsNotNone(it32_row)
+                assert it32_row is not None
+                self.assertEqual(it32_row.get("contributor"), "T.hiery")
+
+                rar_req = urllib.request.Request(
+                    f"{base}/api/key/random-ar",
+                    data=b"{}",
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(rar_req, timeout=5) as resp:
+                    rar_res = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(rar_res["ok"])
+                ar_sec = rar_res["ar_secret"]
+                self.assertEqual(len(ar_sec), 32)
+                self.assertEqual(rar_res["ar_security"]["level"], "hex128")
+
+                # 同一台 iT32 分别用兼容模式和独立 128-bit AR 密钥直刷演练，必须产出不同镜像且带指纹后缀
+                it_legacy_req = urllib.request.Request(
+                    f"{base}/api/flasher/direct-flash",
+                    data=json.dumps({
+                        "device_id": "it32", "mode": "patch", "key": "D798", "dry_run": True,
+                    }).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(it_legacy_req, timeout=10) as resp:
+                    it_leg = json.loads(resp.read().decode("utf-8"))
+                for _ in range(40):
+                    with urllib.request.urlopen(f"{base}/api/flasher/status/{it_leg['job']['job_id']}", timeout=5) as resp:
+                        if json.loads(resp.read().decode("utf-8"))["job"]["status"] in ("done", "error", "cancelled"):
+                            break
+                    time.sleep(0.05)
+
+                it_sec_req = urllib.request.Request(
+                    f"{base}/api/flasher/direct-flash",
+                    data=json.dumps({
+                        "device_id": "it32", "mode": "patch", "key": "D798",
+                        "ar_secret": ar_sec, "dry_run": True,
+                    }).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(it_sec_req, timeout=10) as resp:
+                    it_sec = json.loads(resp.read().decode("utf-8"))
+                for _ in range(40):
+                    with urllib.request.urlopen(f"{base}/api/flasher/status/{it_sec['job']['job_id']}", timeout=5) as resp:
+                        st_it = json.loads(resp.read().decode("utf-8"))["job"]
+                    if st_it["status"] in ("done", "error", "cancelled"):
+                        break
+                    time.sleep(0.05)
+                self.assertEqual(st_it["status"], "done")
+                self.assertEqual(it_sec["ar_security"]["level"], "hex128")
+                self.assertIn("_s" + rar_res["ar_security"]["fingerprint"], it_sec["firmware"]["filename"])
+                self.assertNotEqual(it_leg["firmware"]["sha256"], it_sec["firmware"]["sha256"])
             finally:
                 srv.shutdown()
                 srv.server_close()

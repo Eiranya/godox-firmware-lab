@@ -111,6 +111,10 @@
       catch (e) { return true; }
     })(),
     key: { text: '', hex: '', decimal: null, sync1: '', sync0: '', valid: false, checking: false },
+    arSecret: (function () {
+      try { return String(window.localStorage.getItem('godox_ar_secret') || '').trim(); }
+      catch (e) { return ''; }
+    })(),
     keySeq: 0,
     health: null,
     generating: false,
@@ -386,9 +390,16 @@
     if (!deviceSeriesMatch(dev, state.deviceFilter)) return false;
     var q = String(state.deviceQuery || '').trim().toLowerCase();
     if (!q) return true;
-    var hay = [dev.id, dev.model, dev.name, dev.firmware_version, dev.notes, dev.kind === 'trigger' ? '引闪器 trigger' : '闪光灯 flash']
+    var hay = [dev.id, dev.model, dev.name, dev.firmware_version, dev.contributor, dev.notes, dev.kind === 'trigger' ? '引闪器 trigger' : '闪光灯 flash']
       .join(' ').toLowerCase();
     return q.split(/\s+/).every(function (tok) { return hay.indexOf(tok) >= 0; });
+  }
+
+  function contribBadgeHtml(dev, compact) {
+    var c = String((dev && dev.contributor) || '').trim();
+    if (!c) return '';
+    return '<span class="dev-contrib-badge' + (compact ? ' is-xs' : '') + '" title="由 ' + esc(c) + ' 开发功能基线并融合进 Studio">' +
+      esc(c) + ' 开发</span>';
   }
 
   function deviceInGroup(dev, groupKey) {
@@ -425,6 +436,7 @@
               '<span class="kind-tag ' + kindClass + '">' + deviceKindLabel(dev.kind) + '</span>' +
               (dev.firmware_version ? '<span class="device-ver mono">' + esc(dev.firmware_version) + '</span>' : '') +
               '<span class="device-ver-patched mono" title="刷入补丁后的机内显示版本号">→ ' + esc(pVer) + '</span>' +
+              contribBadgeHtml(dev, false) +
               (devOpts.length ? '<span class="device-opt-tag" title="该设备支持 ' + devOpts.length + ' 项可选固件增强">+' + devOpts.length + ' 增强</span>' : '') +
             '</div>' +
           '</div>' +
@@ -1074,6 +1086,61 @@
     }).then(function () { els.btnRandom.disabled = false; });
   }
 
+  function classifyArSecretLocal(raw) {
+    var s = String(raw || '').trim();
+    if (!s) return { level: 'legacy16', cls: 'is-legacy', label: '兼容 16-bit', shortLabel: '16-bit' };
+    if (/^[0-9A-Fa-f]{32}$/.test(s)) {
+      return { level: 'hex128', cls: 'is-hex128', label: '128-bit 独立加密', shortLabel: '128-bit' };
+    }
+    if (s.length >= 8) {
+      return { level: 'passphrase', cls: 'is-passphrase', label: 'PBKDF2 口令加密', shortLabel: 'PBKDF2' };
+    }
+    return { level: 'weak_passphrase', cls: 'is-weak', label: '短口令 (建议 ≥8 位)', shortLabel: '短口令' };
+  }
+
+  function syncArSecretDOM() {
+    var val = String(state.arSecret || '');
+    var info = classifyArSecretLocal(val);
+    var inp1 = $('ar-secret-input');
+    var badge1 = $('ar-secret-badge');
+    var clear1 = $('btn-ar-secret-clear');
+    if (inp1 && inp1.value !== val) inp1.value = val;
+    if (badge1) {
+      badge1.className = 'ar-sec-badge ' + info.cls + ' mono';
+      badge1.textContent = info.label;
+    }
+    if (clear1) clear1.classList.toggle('hidden', !val);
+
+    var inp2 = $('fl-cfg-arsecret');
+    var badge2 = $('fl-cfg-arsecret-badge');
+    if (inp2 && inp2.value !== val) inp2.value = val;
+    if (badge2) {
+      badge2.className = 'ar-sec-badge ' + info.cls + ' mono';
+      badge2.textContent = info.shortLabel;
+    }
+  }
+
+  function setArSecret(raw) {
+    var s = String(raw || '').trim();
+    if (/^[0-9A-Fa-f]{32}$/.test(s)) s = s.toUpperCase();
+    state.arSecret = s;
+    try { window.localStorage.setItem('godox_ar_secret', s); } catch (e) {}
+    syncArSecretDOM();
+    if (typeof renderFlasherQueue === 'function') renderFlasherQueue();
+  }
+
+  function requestRandomArSecret() {
+    apiPost('/api/key/random-ar', {}).then(function (data) {
+      var sec = (data && data.ar_secret) || '';
+      if (sec) {
+        setArSecret(sec);
+        toast('success', '已生成 128-bit 独立 AR 密钥', '所有开启 AR 的灯具与引闪器需刷入同一份 AR 密钥，请妥善保存。');
+      }
+    }).catch(function (err) {
+      toast('error', '生成 AR 密钥失败', err.message || '');
+    });
+  }
+
   function openDeriveModal() {
     openModal(
       '<div class="modal-head"><h3>口令派生密钥</h3></div>' +
@@ -1379,6 +1446,7 @@
     gotoStep(3, { silent: true });
     var body = {
       key: state.key.hex,
+      ar_secret: state.arSecret || '',
       devices: Array.from(state.selected),
       verify: els.optVerify ? els.optVerify.checked : true,
       container: els.optContainer ? els.optContainer.checked : false,
@@ -1617,6 +1685,9 @@
       '<div class="build-head">' +
         '<div class="build-head-main">' +
           '<div class="build-title-row"><h3>生成完成</h3><span class="pill mono">' + esc(build.id) + '</span>' +
+            (build.ar_security && build.ar_security.fingerprint
+              ? ('<span class="badge badge-green">' + ico('shieldCheck', 12) + '<span>AR 加密 · ' + esc(build.ar_security.label) + ' (s' + esc(build.ar_security.fingerprint) + ')</span></span>')
+              : '') +
             (build.fetched && build.fetched.length ? ('<span class="badge badge-green">' + ico('cloudDownload', 12) + '<span>自动拉取 ' + esc(build.fetched.length) + ' 台原厂固件</span></span>') : '') +
           '</div>' +
           '<p class="build-meta">密钥 <b class="mono">' + esc(keyText) + '</b> · ' +
@@ -2035,6 +2106,14 @@
     }
     if (els.btnRandom) els.btnRandom.addEventListener('click', randomKey);
     if (els.btnDerive) els.btnDerive.addEventListener('click', openDeriveModal);
+    var arInp = $('ar-secret-input');
+    if (arInp) {
+      arInp.addEventListener('input', function () { setArSecret(arInp.value); });
+    }
+    var btnArRand = $('btn-ar-secret-rand');
+    if (btnArRand) btnArRand.addEventListener('click', requestRandomArSecret);
+    var btnArClear = $('btn-ar-secret-clear');
+    if (btnArClear) btnArClear.addEventListener('click', function () { setArSecret(''); });
     if (els.btnGenerate) els.btnGenerate.addEventListener('click', generate);
     if (els.btnDirectFlash) els.btnDirectFlash.addEventListener('click', directFlashFromWizard);
     if (els.optVerify) els.optVerify.addEventListener('change', updateOptionSummary);
@@ -2139,7 +2218,7 @@
       if (f === 'caveat' && fs.zero_impact) return false;
       if (!q) return true;
       var hay = [
-        d.id, d.name, d.model, d.firmware_version, d.notes,
+        d.id, d.name, d.model, d.firmware_version, d.contributor, d.notes,
         fs.original_impact, fs.toggle,
         fs.added_features.map(function (x) { return x.name + ' ' + x.effect; }).join(' ')
       ].join(' ').toLowerCase();
@@ -2169,6 +2248,7 @@
               '<span class="pill mono">' + esc(d.id) + '</span>' +
               '<span class="pill">' + esc(kindLabel) + '</span>' +
               (d.firmware_version ? '<span class="pill mono">' + esc(d.firmware_version) + ' -> V9.1.2</span>' : '') +
+              contribBadgeHtml(d, false) +
               impactBadge +
             '</div>' +
             '<button type="button" class="btn btn-soft btn-xs cat-pick-btn" data-pick-id="' + esc(d.id) + '">去定制此设备</button>' +
@@ -2583,6 +2663,10 @@
             var v = 0;
             do { v = Math.floor(Math.random() * 0xFFFE) + 1; } while (!mockValidate(('000' + v.toString(16)).slice(-4)).ok);
             resolve({ ok: true, key: mockKeyObj(v.toString(16)) });
+          } else if (p === '/api/key/random-ar') {
+            var hex32 = '';
+            for (var rbi = 0; rbi < 32; rbi++) hex32 += Math.floor(Math.random() * 16).toString(16).toUpperCase();
+            resolve({ ok: true, ar_secret: hex32, ar_security: { level: 'hex128', label: '128-bit 独立加密', fingerprint: hex32.slice(0, 4) } });
           } else if (p === '/api/key/derive') {
             var pass = body.passphrase || '';
             if (!pass) {
@@ -3562,7 +3646,11 @@
 
     // 抗重放 + TX_ID
     if (has.anti_replay && u.anti_replay !== false) {
-      caps.push({ text: has.tx_id ? ('AR·TX' + (u.tx_id || '0')) : 'AR', cls: '' });
+      var secInfo = classifyArSecretLocal(state.arSecret);
+      var arTag = has.tx_id ? ('AR·TX' + (u.tx_id || '0')) : 'AR';
+      if (secInfo.level === 'hex128') arTag += '·128b';
+      else if (secInfo.level === 'passphrase') arTag += '·口令';
+      caps.push({ text: arTag, cls: secInfo.level === 'hex128' ? 'is-pwr' : '' });
     }
     if ((has.led_mgr || has.led_prog || has.led_flash_mode) && u.led_suite !== false) {
       caps.push({ text: 'LED', cls: '' });
@@ -3579,7 +3667,7 @@
     return (state.devices || []).filter(function (d) {
       if (!q && series !== 'all' && !deviceSeriesMatch(d, series)) return false;
       if (!q) return true;
-      var hay = ((d.id || '') + ' ' + (d.model || '') + ' ' + (d.name || '') + ' ' + deviceExpectedProtocol(d)).toLowerCase();
+      var hay = ((d.id || '') + ' ' + (d.model || '') + ' ' + (d.name || '') + ' ' + (d.contributor || '') + ' ' + deviceExpectedProtocol(d)).toLowerCase();
       return q.split(/\s+/).every(function (tok) { return hay.indexOf(tok) !== -1; });
     });
   }
@@ -3624,7 +3712,7 @@
         '<button type="button" class="fl-pick-item' + (inQ ? ' is-queued' : '') + '" data-pick-dev="' + esc(d.id) + '" title="' + esc((d.name || d.model) + (inQ ? '（点击移出队列）' : '（点击加入队列）')) + '">' +
           '<span class="fl-proto-tag ' + protoCls + '">' + esc(proto) + '</span>' +
           '<span class="fl-pick-body">' +
-            '<span class="fl-pick-name">' + esc(d.model || d.name || d.id) + '</span>' +
+            '<span class="fl-pick-name-row"><span class="fl-pick-name">' + esc(d.model || d.name || d.id) + '</span>' + contribBadgeHtml(d, true) + '</span>' +
             '<span class="fl-pick-sub">' + esc((d.firmware_version || '') + (d.firmware && d.firmware.matches ? ' · 就绪' : ' · 自动拉取')) + '</span>' +
           '</span>' +
           '<span class="fl-pick-mark">' + ico(inQ ? 'check' : 'plus', 12) + '</span>' +
@@ -3686,6 +3774,7 @@
           '<div class="fl-q-info">' +
             '<div class="fl-q-head">' +
               '<span class="fl-q-name">' + esc(dev.model || dev.name || id) + '</span>' +
+              contribBadgeHtml(dev, true) +
               '<span class="fl-q-ver">' + esc(verTxt) + '</span>' +
             '</div>' +
             capsHtml +
@@ -3981,6 +4070,15 @@
           }
         }).catch(function () {});
       });
+    }
+
+    var flArInp = $('fl-cfg-arsecret');
+    if (flArInp) {
+      flArInp.addEventListener('input', function () { setArSecret(flArInp.value); });
+    }
+    var btnFlArRand = $('btn-fl-ar-rand');
+    if (btnFlArRand) {
+      btnFlArRand.addEventListener('click', requestRandomArSecret);
     }
 
     var fileInput = $('fl-file-input');
@@ -4589,6 +4687,7 @@
       device_id: devId,
       mode: state.flasher.directKind || 'patch',
       key: state.flasher.directKind === 'patch' ? ('0x' + (state.flasher.directKey || '').trim()) : '',
+      ar_secret: state.flasher.directKind === 'patch' ? (state.arSecret || '') : '',
       usb_device_id: usbId,
       unified_config: state.flasher.directKind === 'patch' ? Object.assign({}, state.flasher.unified) : undefined,
       queue: state.flasher.queue || [],
@@ -4821,6 +4920,7 @@
     bindWizard();
     bindSynergyEvents();
     bindFlasherEvents();
+    syncArSecretDOM();
     if (window.StudioIcons && typeof window.StudioIcons.hydrate === 'function') {
       window.StudioIcons.hydrate(document);
     }

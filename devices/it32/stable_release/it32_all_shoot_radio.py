@@ -239,18 +239,18 @@ def install_it32_all_shoot_radio(img, *, all_mounts=False, preset_pending=None):
             movs r1, #0
             strb r1, [r0]
         """
-        preset_sync = """
+        preset_sync = f"""
         preset_sync_now:
-            push {r4, lr}
+            push {{r4, lr}}
             bl check_state
-            cmp r0, #1
-            bne preset_sync_defer
+            cmp r0, #{0 if max_manual_power < 130 else 1}
+            {"beq" if max_manual_power < 130 else "bne"} preset_sync_defer
             bl send_all_16_groups
             movs r0, #1
-            pop {r4, pc}
+            pop {{r4, pc}}
         preset_sync_defer:
             movs r0, #0
-            pop {r4, pc}
+            pop {{r4, pc}}
         """
 
     asm = f"""

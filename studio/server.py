@@ -49,6 +49,7 @@ if HERE not in sys.path:
 if KEYPATCH_DIR not in sys.path:
     sys.path.insert(0, KEYPATCH_DIR)
 
+import antireplay  # noqa: E402  (keypatch/antireplay.py)
 import common  # noqa: E402  (keypatch/common.py)
 import devices as dev_registry  # noqa: E402  (keypatch/devices/__init__.py)
 import fw_fetcher  # noqa: E402  (studio/fw_fetcher.py)
@@ -95,6 +96,15 @@ def _key_obj(key: int) -> dict:
         "sync1": "0x%02X" % (key >> 8),
         "sync0": "0x%02X" % (key & 0xFF),
     }
+
+
+def _append_ar_tag(fname: str, ar_secret: str) -> str:
+    sec_meta = antireplay.classify_ar_secret(ar_secret)
+    fp = sec_meta.get("fingerprint") or ""
+    if not fp:
+        return fname
+    stem, ext = os.path.splitext(fname)
+    return "%s_s%s%s" % (stem, fp, ext or ".bin")
 
 
 def _suggest_key(bad: int | None) -> int:
@@ -291,6 +301,7 @@ def _device_rows() -> list[dict]:
             "kind": kind,
             "model": info.get("model") or fb.get("model", info.get("name", device_id)),
             "firmware_version": info.get("firmware_version") or fb.get("firmware_version", ""),
+            "contributor": str(info.get("contributor") or "").strip(),
             "notes": info.get("notes", ""),
             "base": ("0x%08X" % base) if isinstance(base, int) else str(base or ""),
             "out_name": info.get("out_name", "%s_key{key:04X}.bin" % device_id),
@@ -437,6 +448,8 @@ def _call_with_options(fn, *args, dev_options=None):
 
 def api_generate(payload: dict, builds_dir: str) -> dict:
     key = _parse_key(payload.get("key"))
+    ar_secret = antireplay.normalize_ar_secret(payload.get("ar_secret"))
+    ar_security = antireplay.classify_ar_secret(ar_secret)
     device_ids = payload.get("devices") or []
     if not isinstance(device_ids, list) or not device_ids:
         raise ApiError("请至少选择一台设备")
@@ -508,7 +521,8 @@ def api_generate(payload: dict, builds_dir: str) -> dict:
                     raise ApiError("%s 的原厂固件 sha256 不匹配，拒绝打补丁" % device_id)
                 dev_opts = (options_map or {}).get(device_id) if isinstance(options_map, dict) else None
                 try:
-                    patched, patch_log = _call_with_options(mod.apply, src, key, dev_options=dev_opts)
+                    with antireplay.ar_secret_context(ar_secret):
+                        patched, patch_log = _call_with_options(mod.apply, src, key, dev_options=dev_opts)
                 except (common.PatchError, ValueError) as exc:
                     raise ApiError(str(exc), status=400)
                 if len(patched) != len(src):
@@ -522,7 +536,7 @@ def api_generate(payload: dict, builds_dir: str) -> dict:
                         fname = tpl.format(key=key)
                 else:
                     fname = tpl.format(key=key)
-                fname = os.path.basename(fname)
+                fname = os.path.basename(_append_ar_tag(fname, ar_secret))
                 dst_path = os.path.join(build_dir, fname)
                 common.write_file(dst_path, patched)
 
@@ -536,7 +550,7 @@ def api_generate(payload: dict, builds_dir: str) -> dict:
                 elif want_container:
                     cname = info.get("container_name") or (
                         (fname[:-4] if fname.lower().endswith(".bin") else fname) + "_container.bin")
-                    cname = os.path.basename(cname.format(key=key))
+                    cname = os.path.basename(_append_ar_tag(cname.format(key=key), ar_secret))
                     cdata = g3_container.build(patched, cname)
                     common.write_file(os.path.join(build_dir, cname), cdata)
                     extra_files.append(cname)
@@ -547,9 +561,10 @@ def api_generate(payload: dict, builds_dir: str) -> dict:
                         warnings.append("设备模块未提供 verify()，跳过离线验证")
                     else:
                         try:
-                            verify_results = _normalize_verify(
-                                _call_with_options(verifier, patched, key, dev_options=dev_opts)
-                            )
+                            with antireplay.ar_secret_context(ar_secret):
+                                verify_results = _normalize_verify(
+                                    _call_with_options(verifier, patched, key, dev_options=dev_opts)
+                                )
                         except Exception as exc:  # noqa: BLE001
                             verify_results = [{"ok": False, "msg": "验证执行失败: %s" % exc}]
                         if verify_results and not all(v["ok"] for v in verify_results):
@@ -581,6 +596,7 @@ def api_generate(payload: dict, builds_dir: str) -> dict:
             "id": build_id,
             "created": created,
             "key": _key_obj(key),
+            "ar_security": ar_security,
             "verify": do_verify,
             "container": want_container,
             "fetched": fetched,
@@ -1166,10 +1182,17 @@ class Handler(BaseHTTPRequestHandler):
                 out_bytes = src
                 fname = os.path.basename(src_path)
                 key_meta = None
+                ar_security = None
             else:
                 key_val = _parse_key(body.get("key"))
+                raw_ar_sec = body.get("ar_secret")
+                if not raw_ar_sec and isinstance(unified_cfg, dict):
+                    raw_ar_sec = unified_cfg.get("ar_secret")
+                ar_secret = antireplay.normalize_ar_secret(raw_ar_sec)
+                ar_security = antireplay.classify_ar_secret(ar_secret)
                 try:
-                    patched, _patch_log = _call_with_options(mod.apply, src, key_val, dev_options=dev_opts)
+                    with antireplay.ar_secret_context(ar_secret):
+                        patched, _patch_log = _call_with_options(mod.apply, src, key_val, dev_options=dev_opts)
                 except (common.PatchError, ValueError) as exc:
                     raise ApiError(str(exc), status=400)
                 if len(patched) != len(src):
@@ -1184,7 +1207,7 @@ class Handler(BaseHTTPRequestHandler):
                         fname = tpl.format(key=key_val)
                 else:
                     fname = tpl.format(key=key_val)
-                fname = os.path.basename(fname)
+                fname = os.path.basename(_append_ar_tag(fname, ar_secret))
                 key_meta = _key_obj(key_val)
 
             fw = inspect_firmware(out_bytes, filename=fname)
@@ -1240,6 +1263,7 @@ class Handler(BaseHTTPRequestHandler):
                 "token": token,
                 "mode": mode,
                 "key": key_meta,
+                "ar_security": ar_security,
                 "fetched": fetched,
                 "firmware": fw.to_dict(),
                 "job": job.to_dict(),
@@ -1470,7 +1494,22 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/key/random":
             self._read_body()
             key = common.random_key()
-            self._send_json({"ok": True, "key": _key_obj(key)})
+            ar_sec = antireplay.generate_ar_secret()
+            self._send_json({
+                "ok": True,
+                "key": _key_obj(key),
+                "ar_secret": ar_sec,
+                "ar_security": antireplay.classify_ar_secret(ar_sec),
+            })
+            return
+        if path == "/api/key/random-ar":
+            self._read_body()
+            ar_sec = antireplay.generate_ar_secret()
+            self._send_json({
+                "ok": True,
+                "ar_secret": ar_sec,
+                "ar_security": antireplay.classify_ar_secret(ar_sec),
+            })
             return
         if path == "/api/key/derive":
             body = self._read_json()

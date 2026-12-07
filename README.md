@@ -211,7 +211,7 @@ V9.1.2 AR 安全 12B 帧 (640~768 us > 403.2 us ESP32-S3 IQ 缓冲硬上限):
 <br>
 <sub>³ `AD200ProII_V1.05.bin` 底层同步字代码洞架构（`ad200proii_mask`）由社区作者 **夕梦（[@PriestessVFTS](https://github.com/PriestessVFTS)）** 独立逆向与验证，V9.1.2 在保留原作者架构与署名的基础上升级为独立菜单 KEY 项与全功能增强，详见 [`devices/ad200proii/README.md`](devices/ad200proii/README.md)。</sub>
 <br>
-<sub>⁴ `iT32 V1.18` 的 `1/1024` 正式版、群拍/预设补丁与抗重放接入基线由社区贡献者 **[@ggssghatsys-beep](https://github.com/ggssghatsys-beep)**（PR #3）提供并融合。</sub>
+<sub>⁴ `iT32 V1.18` 的 `1/1024` 正式版、五卡口群拍、八槽预设修复、16 组逐组变焦与 24 mm 首格修正由社区开发者 **T.hiery（[@ggssghatsys-beep](https://github.com/ggssghatsys-beep)）**（PR #3 / PR #4）开发并融合进 Studio。</sub>
 
 > **原厂固件不随仓库分发。** 你可在 Studio 界面点击 **「拉取官方固件」** 自动从神牛官网下载并校验 SHA-256，或手动放入 `devices/<设备>/firmware/` 目录 / 网页拖拽上传。
 
@@ -271,6 +271,7 @@ python keypatch/keypatch.py info --device x3c                                   
 python keypatch/keypatch.py keygen                                                    # 随机生成合法 16 位密钥
 python keypatch/keypatch.py keygen --passphrase "我的专属口令"                          # 由口令确定性派生密钥
 python keypatch/keypatch.py patch --device x3c --key 0xD798 --verify                  # 单台生成并执行 Unicorn 验证
+python keypatch/keypatch.py patch --device x3c --key 0xD798 --ar-secret <32位HEX或强口令> --verify  # 启用独立 128-bit 高熵 AR 密钥（防离线穷举）
 python keypatch/keypatch.py patch --device ad200 --key 0xD798 --opt unlock_8192=true --verify   # 实验 1/8192 超低功率
 python keypatch/keypatch.py patch --device ad200 --key 0xD798 --opt overdrive_level=1.3 --verify # 娱乐 1.3/1（烧机自负）
 python keypatch/keypatch.py patch-all --key 0xD798 --verify                           # 全系批量生成同一把密钥
@@ -449,7 +450,7 @@ CI 会在每次推送时自动执行语法检查、设备注册、API 测试与�
 - 本项目原创代码与文档：**[GPL-3.0-or-later](LICENSE)**。厂商固件与第三方组件不在许可范围内，详见 LICENSE 末尾的「许可范围说明」。
 - **社区贡献署名**：
   - **Godox AD200 Pro II（`ad200proii_mask`，V1.05 底层同步字代码洞架构）**：由 **夕梦（[@PriestessVFTS](https://github.com/PriestessVFTS)）** 独立逆向、编写补丁模块并完成实机验证（许可：GPL-3.0-or-later，详见 [`devices/ad200proii/README.md`](devices/ad200proii/README.md)）。
-  - **Godox iT32 V1.18（`1/1024` 正式版、群拍预设与抗重放接入基线）**：由 **[@ggssghatsys-beep](https://github.com/ggssghatsys-beep)**（PR #3）贡献并融合。
+  - **Godox iT32 V1.18（`1/1024` 正式版、五卡口群拍、八槽预设修复、16 组逐组变焦与 24 mm 首格修正）**：由 **T.hiery（[@ggssghatsys-beep](https://github.com/ggssghatsys-beep)）**（PR #3 / PR #4）开发并融合进 Studio。
   - **Godox AD100 Pro II 样本与实机二分反馈**：感谢 Issue #2 社区贡献者提供的原厂固件样本与真机排查报告。
 - 相关独立项目：[**Godox-S3-Trigger**](https://github.com/YuchanHu/Godox-S3-Trigger) —— ESP32-S3 引闪器固件（GPL-3.0-or-later），本项目的协议结论与抗重放物理层实测与其净室实现互为交叉验证。
 - 技术栈：[Unicorn](https://www.unicorn-engine.org/) · [Capstone](https://www.capstone-engine.org/) · [Ghidra](https://ghidra-sre.org/)

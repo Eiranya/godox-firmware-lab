@@ -233,6 +233,28 @@
                 <div class="key-stat"><span>SYNC0</span><b id="stat-sync0">—</b></div>
                 <div class="key-stat"><span>DEC</span><b id="stat-decimal">—</b></div>
               </div>
+              <div class="ar-secret-box" id="ar-secret-box">
+                <div class="ar-secret-head">
+                  <label class="ar-secret-title" for="ar-secret-input">
+                    <span data-ico="shield" data-size="13"></span>
+                    <span>AR 独立加密密钥</span>
+                    <span class="ar-sec-badge is-legacy mono" id="ar-secret-badge">兼容 16-bit</span>
+                  </label>
+                  <div class="ar-secret-actions">
+                    <button type="button" class="btn btn-soft btn-xs" id="btn-ar-secret-rand" title="生成密码学安全 128-bit 随机 AR 密钥">
+                      <span data-ico="shuffle" data-size="12"></span>
+                      <span>随机 128-bit</span>
+                    </button>
+                    <button type="button" class="btn btn-ghost btn-xs hidden" id="btn-ar-secret-clear" title="清空并回到旧版 16-bit 兼容模式">
+                      <span data-ico="close" data-size="12"></span>
+                      <span>清空</span>
+                    </button>
+                  </div>
+                </div>
+                <input id="ar-secret-input" class="ar-secret-input mono" type="text" autocomplete="off" spellcheck="false"
+                       placeholder="可选：留空兼容旧固件；点右侧随机 128-bit 或输入强口令，彻底抵御离线穷举 SPECK 与频偏">
+                <p class="ar-secret-hint">开启 AR 抗重放时生效；同一套引闪器与闪光灯必须使用相同的 16-bit 密钥与 AR 安全密钥。</p>
+              </div>
               <details class="rules" id="key-rules">
                 <summary>
                   <span class="rules-sum-title"><span data-ico="shield" data-size="14"></span><span>屏蔽同步字表</span></span>
@@ -438,6 +460,18 @@
                 <option value="2">2</option>
                 <option value="3">3</option>
               </select>
+            </div>
+
+            <div class="fl-param-group fl-ar-secret-group">
+              <label class="fl-param-lbl" for="fl-cfg-arsecret">AR 加密</label>
+              <div class="fl-ar-secret-wrap">
+                <input type="text" id="fl-cfg-arsecret" class="fl-ar-secret-input mono" placeholder="留空兼容 / 32位HEX或口令" autocomplete="off" spellcheck="false" title="独立 128-bit AR 安全密钥（与固件定制页自动同步）">
+              </div>
+              <button type="button" class="btn btn-soft btn-xs" id="btn-fl-ar-rand" title="生成随机 128-bit AR 密钥">
+                <span data-ico="shield" data-size="12"></span>
+                <span>128-bit</span>
+              </button>
+              <span class="ar-sec-badge is-legacy mono" id="fl-cfg-arsecret-badge">16-bit</span>
             </div>
           </div>
         </div>

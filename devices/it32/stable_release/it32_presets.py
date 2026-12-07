@@ -87,19 +87,31 @@ def install_presets(img, radio_sync, store):
         it hi
         movhi r5, #70"""
     )
+    def normalize_extra(label):
+        return f"""
+        cmp r5, #{MODE_M}
+        beq {label}_power
+        cmp r5, #{MODE_OFF}
+        bne {label}_off
+    {label}_power:
+        cmp r2, #{MAX_POWER}
+        bhi {label}_off
+        cmp r2, #{max_manual_power}
+        it hi
+        movhi r2, #{max_manual_power}
+        b {label}_write
+    {label}_off:
+        movs r5, #{MODE_OFF}
+        movs r2, #70
+    {label}_write:"""
+
     save_extra_body = (
         f"""
         ldrb r5, [r1, r10]
-        strb r5, [r7], #1
         add r10, r10, #1
-        ldrb r5, [r1, r10]
-        cmp r5, #{MAX_POWER}
-        it hi
-        movhi r5, #70
-        cmp r5, #{max_manual_power}
-        it hi
-        movhi r5, #{max_manual_power}
+        ldrb r2, [r1, r10]{normalize_extra("save_extra")}
         strb r5, [r7], #1
+        strb r2, [r7], #1
         add r10, r10, #1
         cmp r10, #{NUM_EXTRA * 2}
         blt save_extra_loop"""
@@ -114,13 +126,10 @@ def install_presets(img, radio_sync, store):
     apply_extra_body = (
         f"""
         ldrb r5, [r0], #1
+        ldrb r2, [r0], #1{normalize_extra("apply_extra")}
         strb r5, [r1, r10]
         add r10, r10, #1
-        ldrb r5, [r0], #1
-        cmp r5, #{max_manual_power}
-        it hi
-        movhi r5, #{max_manual_power}
-        strb r5, [r1, r10]
+        strb r2, [r1, r10]
         add r10, r10, #1
         cmp r10, #{NUM_EXTRA * 2}
         blt apply_extra_loop"""
@@ -132,6 +141,22 @@ def install_presets(img, radio_sync, store):
         cmp r10, #{NUM_EXTRA * 2}
         blt apply_extra_loop"""
     )
+    validate_extra = """
+        @ Validate 12 extra pairs (mode 1..2, power 0..100)
+        movs r10, #0
+    val_extra_loop:
+        ldrb r1, [r0], #1
+        cmp r1, #{MODE_M}
+        blt build_status
+        cmp r1, #{MODE_OFF}
+        bgt build_status
+        ldrb r1, [r0], #1
+        cmp r1, #{MAX_POWER}
+        bgt build_status
+        add r10, r10, #1
+        cmp r10, #{NUM_EXTRA}
+        blt val_extra_loop
+    """ if max_manual_power == MAX_POWER else ""
     return img.inject(
         f"""
         @ r4 = PRESET_BASE, r5 = action, r6 = current slot, r7 = record ptr
@@ -370,20 +395,7 @@ def install_presets(img, radio_sync, store):
         bgt build_status
         add r0, r0, #1
 
-        @ Validate 12 extra pairs (mode 1..2, power 0..100)
-        movs r10, #0
-    val_extra_loop:
-        ldrb r1, [r0], #1
-        cmp r1, #{MODE_M}
-        blt build_status
-        cmp r1, #{MODE_OFF}
-        bgt build_status
-        ldrb r1, [r0], #1
-        cmp r1, #{MAX_POWER}
-        bgt build_status
-        add r10, r10, #1
-        cmp r10, #{NUM_EXTRA}
-        blt val_extra_loop
+        {validate_extra}
 
         @ Validation passed: commit native A..D
         ldr r0, ={RAM_MOUNT_IDX}
