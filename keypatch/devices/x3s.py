@@ -566,7 +566,7 @@ def _btn_patched_regions(key: int, flag_ram: int | None = None,
 # 打补丁
 # ===========================================================================
 def _original_image() -> bytes:
-    path = os.path.normpath(os.path.join(os.path.dirname(_KEYPATCH_DIR), DEVICE["image"]))
+    path = os.path.normpath(os.path.join(os.environ.get("GODOX_DATA_DIR") or os.path.dirname(_KEYPATCH_DIR), DEVICE["image"]))
     with open(path, "rb") as f:
         data = f.read()
     want = DEVICE.get("sha256")

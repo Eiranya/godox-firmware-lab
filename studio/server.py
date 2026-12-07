@@ -33,11 +33,17 @@ MAX_BODY = 32 * 1024 * 1024      # 32 MB 请求体上限
 MAX_UPLOAD = 16 * 1024 * 1024    # 16 MB 固件上传上限
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-REPO = os.path.dirname(HERE)
-KEYPATCH_DIR = os.path.join(REPO, "keypatch")
-STATIC_DIR = os.path.join(HERE, "static")
-DEFAULT_BUILDS_DIR = os.path.join(HERE, "builds")
+_FROZEN = bool(getattr(sys, "frozen", False))
+_BUNDLE_ROOT = getattr(sys, "_MEIPASS", None) or os.path.dirname(HERE)
+REPO = os.environ.get("GODOX_DATA_DIR") or (os.path.dirname(sys.executable) if _FROZEN else os.path.dirname(HERE))
+KEYPATCH_DIR = os.path.join(_BUNDLE_ROOT, "keypatch")
+STATIC_DIR = os.path.join(_BUNDLE_ROOT, "studio", "static") if _FROZEN else os.path.join(HERE, "static")
+DEFAULT_BUILDS_DIR = os.path.join(REPO, "builds") if _FROZEN else os.path.join(HERE, "builds")
 
+if _BUNDLE_ROOT not in sys.path:
+    sys.path.insert(0, _BUNDLE_ROOT)
+if REPO not in sys.path:
+    sys.path.insert(0, REPO)
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 if KEYPATCH_DIR not in sys.path:
@@ -876,6 +882,372 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(str(exc), status=exc.status, **exc.extra)
         self._send_json(payload, status)
 
+    def _dispatch_flasher(self, method: str, path: str, query: dict):
+        """统一 G1 / G2 / G3 固件刷写 API 分发。"""
+        from flasher.firmware_probe import (
+            check_compatibility,
+            inspect_firmware,
+            pack_g3_v2_container,
+        )
+        from flasher.usb_transport import DeviceInfo
+
+        mgr = self.server.get_flasher_manager()  # type: ignore[attr-defined]
+        builds_dir = self.server.builds_dir  # type: ignore[attr-defined]
+
+        if method == "GET" and path == "/api/flasher/devices":
+            probe_q = (query.get("probe") or ["1"])[0]
+            probe_g3 = probe_q not in ("0", "false", "False")
+            devs = mgr.list_devices(probe_g3=probe_g3)
+            self.server.remember_flasher_devices(devs)  # type: ignore[attr-defined]
+            self._send_json({
+                "ok": True,
+                "devices": [d.to_dict() for d in devs],
+            })
+            return
+
+        if method == "POST" and path == "/api/flasher/scan-match":
+            from flasher.auto_match import match_connected_device
+            body = self._read_json()
+            probe_g3 = bool(body.get("probe", True))
+            force_probe = bool(body.get("force_probe", False))
+            queue_ids = [str(x) for x in (body.get("queue") or []) if x]
+            done_ids = [str(x) for x in (body.get("done") or []) if x]
+
+            # 若当前已有刷写任务正在运行，直接返回缓存避免并发争抢 USB 句柄
+            active_id = getattr(mgr, "_active_job_id", None)
+            active_job = mgr.get_job(active_id) if active_id else None
+            busy = bool(active_job and active_job.status in ("queued", "running"))
+            if busy:
+                devs = self.server.get_remembered_flasher_devices()  # type: ignore[attr-defined]
+            else:
+                devs = mgr.list_devices(probe_g3=probe_g3, force_probe=force_probe)
+                self.server.remember_flasher_devices(devs)  # type: ignore[attr-defined]
+
+            catalog = _device_rows()
+            enriched = []
+            for d in devs:
+                dd = d.to_dict()
+                dd["match"] = match_connected_device(
+                    dd,
+                    catalog,
+                    queue_ids=queue_ids,
+                    done_ids=done_ids,
+                    repo_root=REPO,
+                )
+                enriched.append(dd)
+            self._send_json({
+                "ok": True,
+                "busy": busy,
+                "devices": enriched,
+            })
+            return
+
+        if method == "GET" and path.startswith("/api/flasher/status/"):
+            job_id = path[len("/api/flasher/status/"):].strip()
+            job = mgr.get_job(job_id)
+            if job is None:
+                raise ApiError(f"未找到刷写任务: {job_id}", status=404)
+            self._send_json({"ok": True, "job": job.to_dict()})
+            return
+
+        if method == "POST" and path.startswith("/api/flasher/cancel/"):
+            self._read_body()
+            job_id = path[len("/api/flasher/cancel/"):].strip()
+            cancelled = mgr.cancel_job(job_id)
+            self._send_json({"ok": True, "cancelled": cancelled})
+            return
+
+        if method == "POST" and path == "/api/flasher/inspect":
+            ctype = (self.headers.get("Content-Type") or "").lower()
+            if "application/json" in ctype:
+                body = self._read_json()
+                build_id = (body.get("build_id") or "").strip()
+                filename = (body.get("filename") or "").strip()
+                stock_dev = (body.get("device_id") or "").strip()
+                if build_id and filename:
+                    full, fname = api_build_file(builds_dir, build_id, filename)
+                    with open(full, "rb") as fh:
+                        raw = fh.read()
+                    source_label = f"build:{build_id}/{fname}"
+                elif stock_dev:
+                    mod = _load_device(stock_dev)
+                    info = dict(getattr(mod, "DEVICE", {}) or {})
+                    src_path = _resolve(info.get("image", ""))
+                    if not os.path.isfile(src_path):
+                        raise ApiError(f"{stock_dev} 原厂固件尚未就绪", status=404)
+                    with open(src_path, "rb") as fh:
+                        raw = fh.read()
+                    fname = os.path.basename(src_path)
+                    source_label = f"stock:{stock_dev}"
+                else:
+                    raise ApiError("请提供 build_id + filename、device_id，或直接上传固件字节流")
+            else:
+                raw = self._read_body()
+                if not raw:
+                    raise ApiError("上传固件内容为空")
+                if len(raw) > MAX_UPLOAD:
+                    raise ApiError("固件体积超出上限（最大 16 MB）", status=413)
+                fname = unquote(self.headers.get("X-Filename", "") or "firmware.bin")
+                fname = os.path.basename(fname) or "firmware.bin"
+                source_label = f"upload:{fname}"
+
+            try:
+                fw = inspect_firmware(raw, filename=fname)
+            except Exception as exc:  # noqa: BLE001
+                raise ApiError(f"固件解析失败: {exc}", status=400)
+
+            token = self.server.store_flasher_firmware(fw, source_label)  # type: ignore[attr-defined]
+            # 顺便评估与当前缓存 USB 设备的兼容性
+            compat_map = {}
+            for d in self.server.get_remembered_flasher_devices():  # type: ignore[attr-defined]
+                compat_map[d.id] = check_compatibility(fw, d, force=False)
+            self._send_json({
+                "ok": True,
+                "token": token,
+                "source": source_label,
+                "firmware": fw.to_dict(),
+                "compatibility": compat_map,
+            })
+            return
+
+        if method == "POST" and path == "/api/flasher/pack-v2":
+            body = self._read_json()
+            token = (body.get("token") or "").strip()
+            fw = self.server.get_flasher_firmware(token)  # type: ignore[attr-defined]
+            if fw is None:
+                raise ApiError("固件缓存已过期，请重新载入固件", status=404)
+            if fw.protocol != "G3":
+                raise ApiError(f"仅 G3 固件支持封装 V2.0 容器（当前为 {fw.protocol}）")
+            embed_name = (body.get("embed_name") or fw.filename or "firmware.bin").strip()
+            if not embed_name:
+                raise ApiError("容器内嵌文件名不能为空")
+            packed = pack_g3_v2_container(fw.payload, embed_name)
+            dl_name = os.path.splitext(os.path.basename(embed_name))[0] + "_v2_container.bin"
+            self._send_bytes(packed, "application/octet-stream", 200, dl_name)
+            return
+
+        if method == "POST" and path == "/api/flasher/start":
+            body = self._read_json()
+            token = (body.get("token") or "").strip()
+            build_id = (body.get("build_id") or "").strip()
+            filename = (body.get("filename") or "").strip()
+            if token:
+                fw = self.server.get_flasher_firmware(token)  # type: ignore[attr-defined]
+                if fw is None:
+                    raise ApiError("固件缓存已过期，请重新载入固件", status=404)
+            elif build_id and filename:
+                full, fname = api_build_file(builds_dir, build_id, filename)
+                fw = inspect_firmware(full, filename=fname)
+            else:
+                raise ApiError("缺少固件标识（token 或 build_id + filename）")
+
+            verify = bool(body.get("verify", False))
+            force = bool(body.get("force", False))
+            dry_run = bool(body.get("dry_run", False))
+            usb_dev_id = (body.get("usb_device_id") or "").strip()
+
+            devs = self.server.get_remembered_flasher_devices()  # type: ignore[attr-defined]
+            target_dev = next((d for d in devs if d.id == usb_dev_id), None) if usb_dev_id else None
+            if target_dev is None and not dry_run:
+                # 若缓存中没有，实时重扫一次
+                devs = mgr.list_devices(probe_g3=True)
+                self.server.remember_flasher_devices(devs)  # type: ignore[attr-defined]
+                if usb_dev_id:
+                    target_dev = next((d for d in devs if d.id == usb_dev_id), None)
+                else:
+                    matched = [d for d in devs if d.protocol == fw.protocol]
+                    if len(matched) == 1:
+                        target_dev = matched[0]
+            if target_dev is None:
+                if dry_run:
+                    target_dev = DeviceInfo(
+                        id="dry-run:0",
+                        protocol=fw.protocol,
+                        vid=fw.expected_vid or 0x0483,
+                        pid=fw.expected_pid or 0x572B,
+                        backend="dry_run",
+                        path="dry-run://virtual",
+                        description=f"虚拟 {fw.protocol} 演练设备",
+                        driver_status="ready",
+                        driver_message="模拟演练模式（不触碰真实硬件）",
+                        g3_v2=fw.g3_is_v2_container,
+                        g3_device_id=fw.model_hint if fw.g3_is_v2_container else "",
+                    )
+                else:
+                    raise ApiError(
+                        f"未检测到匹配的 {fw.protocol} USB 设备，请确认设备已进入升级模式并点击「扫描」",
+                        status=400,
+                    )
+
+            try:
+                job = mgr.start_job(fw, target_dev, verify=verify, force=force, dry_run=dry_run)
+            except (ValueError, RuntimeError) as exc:
+                raise ApiError(str(exc), status=400)
+            self._send_json({"ok": True, "job": job.to_dict()})
+            return
+
+        if method == "POST" and path == "/api/flasher/direct-flash":
+            # 免导出内存中一键直刷：支持统一配置自动翻译选项 + 自动按连接硬件与队列识别唯一机型
+            from flasher.auto_match import map_unified_options, match_connected_device
+
+            body = self._read_json()
+            device_id = (body.get("device_id") or "").strip()
+            mode = (body.get("mode") or "patch").strip().lower()
+            if mode not in ("patch", "stock"):
+                raise ApiError("mode 必须为 patch 或 stock")
+
+            verify = bool(body.get("verify", False))
+            force = bool(body.get("force", False))
+            dry_run = bool(body.get("dry_run", False))
+            auto_fetch = True if body.get("auto_fetch", True) is None else bool(body.get("auto_fetch", True))
+            usb_dev_id = (body.get("usb_device_id") or "").strip()
+            explicit_opts = body.get("options") if isinstance(body.get("options"), dict) else None
+            unified_cfg = body.get("unified_config") if isinstance(body.get("unified_config"), dict) else None
+            queue_ids = [str(x) for x in (body.get("queue") or []) if x]
+            done_ids = [str(x) for x in (body.get("done") or []) if x]
+
+            catalog_rows = _device_rows()
+            known = {row["id"]: row for row in catalog_rows}
+
+            # 若未显式指定 device_id，则尝试按已连接 USB 设备自动唯一匹配（后端强制防误刷校验）
+            devs_now = self.server.get_remembered_flasher_devices()  # type: ignore[attr-defined]
+            if not device_id:
+                if not devs_now and not dry_run:
+                    devs_now = mgr.list_devices(probe_g3=True)
+                    self.server.remember_flasher_devices(devs_now)  # type: ignore[attr-defined]
+                pick_usb = next((d for d in devs_now if d.id == usb_dev_id), None) if usb_dev_id else (devs_now[0] if len(devs_now) == 1 else None)
+                if pick_usb is None:
+                    raise ApiError("未指定目标机型，且当前未检测到唯一已连接的 USB 设备")
+                mres = match_connected_device(
+                    pick_usb.to_dict(), catalog_rows, queue_ids=queue_ids, done_ids=done_ids, repo_root=REPO
+                )
+                if not mres.get("matched_device_id") or not mres.get("auto_flash_safe"):
+                    raise ApiError(
+                        mres.get("reason") or "无法唯一确认设备型号，请手动确认防误刷",
+                        status=409,
+                        match=mres,
+                    )
+                device_id = str(mres["matched_device_id"])
+                usb_dev_id = pick_usb.id
+
+            if device_id not in known:
+                raise ApiError(f"未知设备型号: {device_id}", status=404)
+
+            fetched: list[str] = []
+            if not known[device_id]["firmware"]["matches"]:
+                if auto_fetch and known[device_id]["firmware"].get("fetchable"):
+                    fetch_res = fw_fetcher.fetch_devices([device_id])
+                    r = (fetch_res.get("results") or {}).get(device_id) or {}
+                    if r.get("ok") and r.get("status") == "downloaded":
+                        fetched.append(device_id)
+                        self._clear_sim_cache()
+                    known = {row["id"]: row for row in _device_rows()}
+                if not known[device_id]["firmware"]["matches"]:
+                    raise ApiError(
+                        f"{known[device_id]['name']} 原厂固件未就绪（请联网自动拉取或在界面上传原厂固件）",
+                        status=400,
+                    )
+
+            mod = _load_device(device_id)
+            info = dict(getattr(mod, "DEVICE", {}) or {})
+            # 合并统一配置（统一配置作为基底，显式 options 覆盖）
+            dev_opts: dict | None = None
+            if unified_cfg:
+                dev_opts = map_unified_options(info, unified_cfg)
+            if explicit_opts:
+                dev_opts = {**(dev_opts or {}), **explicit_opts}
+            src_path = _resolve(info.get("image", ""))
+            src = common.read_file(src_path)
+            expected = info.get("sha256")
+            if expected and _sha256(src) != expected:
+                raise ApiError(f"{device_id} 原厂固件 SHA-256 不匹配，已中止刷写")
+
+            if mode == "stock":
+                out_bytes = src
+                fname = os.path.basename(src_path)
+                key_meta = None
+            else:
+                key_val = _parse_key(body.get("key"))
+                try:
+                    patched, _patch_log = _call_with_options(mod.apply, src, key_val, dev_options=dev_opts)
+                except (common.PatchError, ValueError) as exc:
+                    raise ApiError(str(exc), status=400)
+                if len(patched) != len(src):
+                    raise ApiError(f"{device_id} 补丁异常改变了镜像长度（{len(src)} -> {len(patched)}）")
+                out_bytes = patched
+                tpl = info.get("out_name", "%s_key{key:04X}.bin" % device_id)
+                if hasattr(common, "format_out_name") and hasattr(common, "normalize_options"):
+                    try:
+                        norm_opts = common.normalize_options(info, dev_opts)
+                        fname = common.format_out_name(tpl, key_val, info, norm_opts)
+                    except (common.PatchError, ValueError):
+                        fname = tpl.format(key=key_val)
+                else:
+                    fname = tpl.format(key=key_val)
+                fname = os.path.basename(fname)
+                key_meta = _key_obj(key_val)
+
+            fw = inspect_firmware(out_bytes, filename=fname)
+            if not fw.valid:
+                raise ApiError("内存中生成的固件校验未通过: " + "；".join(fw.errors))
+
+            # 同步缓存一份 token 以便用户刷完需要打包 V2.0 容器或复刷
+            token = self.server.store_flasher_firmware(fw, f"direct:{device_id}:{mode}")  # type: ignore[attr-defined]
+
+            devs = self.server.get_remembered_flasher_devices()  # type: ignore[attr-defined]
+            target_dev = next((d for d in devs if d.id == usb_dev_id), None) if usb_dev_id else None
+            if target_dev is None and not dry_run:
+                devs = mgr.list_devices(probe_g3=True)
+                self.server.remember_flasher_devices(devs)  # type: ignore[attr-defined]
+                if usb_dev_id:
+                    target_dev = next((d for d in devs if d.id == usb_dev_id), None)
+                else:
+                    matched = [d for d in devs if d.protocol == fw.protocol]
+                    if len(matched) == 1:
+                        target_dev = matched[0]
+
+            if target_dev is None:
+                if dry_run:
+                    target_dev = DeviceInfo(
+                        id="dry-run:0",
+                        protocol=fw.protocol,
+                        vid=fw.expected_vid or 0x0483,
+                        pid=fw.expected_pid or 0x572B,
+                        backend="dry_run",
+                        path="dry-run://virtual",
+                        description=f"虚拟 {fw.protocol} 演练设备 ({known[device_id]['model']})",
+                        driver_status="ready",
+                        driver_message="模拟演练模式（不触碰真实硬件）",
+                        g3_v2=fw.g3_is_v2_container,
+                        g3_device_id=fw.model_hint if fw.g3_is_v2_container else "",
+                    )
+                else:
+                    raise ApiError(
+                        f"已生成 {known[device_id]['model']} ({fw.protocol}) 内存固件，但未检测到已连接的 {fw.protocol} USB 设备。"
+                        "请将设备进入升级模式接入电脑后再点一键直刷。",
+                        status=400,
+                    )
+
+            try:
+                job = mgr.start_job(fw, target_dev, verify=verify, force=force, dry_run=dry_run)
+            except (ValueError, RuntimeError) as exc:
+                raise ApiError(str(exc), status=400)
+            self._send_json({
+                "ok": True,
+                "device_id": device_id,
+                "usb_hardware_key": target_dev.to_dict().get("hardware_key", ""),
+                "applied_options": dev_opts or {},
+                "token": token,
+                "mode": mode,
+                "key": key_meta,
+                "fetched": fetched,
+                "firmware": fw.to_dict(),
+                "job": job.to_dict(),
+            })
+            return
+
+        raise ApiError("未知刷机接口: %s" % path, status=404)
+
     def _clear_sim_cache(self):
         mgr = getattr(self.server, "sim_manager", None)
         if mgr is not None:
@@ -908,6 +1280,9 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/api/usbc/"):
             self._dispatch_usbc("GET", path, None)
             return
+        if path.startswith("/api/flasher/"):
+            self._dispatch_flasher("GET", path, query)
+            return
 
         if path in ("/", "/index.html"):
             self._send_static("index.html")
@@ -920,6 +1295,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/health":
             self._send_json(api_health())
+            return
+        if path == "/api/app/ping":
+            self.server.touch_client_ping()  # type: ignore[attr-defined]
+            self._send_json({"ok": True})
             return
         if path == "/api/devices":
             self._send_json({
@@ -1074,7 +1453,15 @@ class Handler(BaseHTTPRequestHandler):
             body = self._read_json()
             self._dispatch_usbc("POST", path, body)
             return
+        if path.startswith("/api/flasher/"):
+            self._dispatch_flasher("POST", path, query)
+            return
 
+        if path == "/api/app/bye":
+            self._read_body()
+            self.server.mark_client_bye()  # type: ignore[attr-defined]
+            self._send_json({"ok": True})
+            return
         if path == "/api/key/validate":
             body = self._read_json()
             key = _parse_key(body.get("text"), strict=True)
@@ -1184,7 +1571,21 @@ class StudioHTTPServer(ThreadingHTTPServer):
         self._bridge_lock = threading.Lock()
         self._ble_manager = None
         self._usbc_manager = None
+        self._flasher_lock = threading.Lock()
+        self._flasher_manager = None
+        self._flasher_fw_cache = {}
+        self._flasher_devices_cache = []
+        self._desktop_started_at = time.monotonic()
+        self._last_client_ping = 0.0
+        self._client_bye_at = 0.0
         super().__init__(server_address, handler_cls)
+
+    def touch_client_ping(self) -> None:
+        self._last_client_ping = time.monotonic()
+        self._client_bye_at = 0.0
+
+    def mark_client_bye(self) -> None:
+        self._client_bye_at = time.monotonic()
 
     @property
     def sim_manager(self):
@@ -1227,6 +1628,40 @@ class StudioHTTPServer(ThreadingHTTPServer):
                     from ble_usbc_bridge import UsbCTriggerManager  # noqa: E402
                     self._usbc_manager = UsbCTriggerManager()
         return self._usbc_manager
+
+    def get_flasher_manager(self):
+        if self._flasher_manager is None:
+            with self._flasher_lock:
+                if self._flasher_manager is None:
+                    if REPO not in sys.path:
+                        sys.path.insert(0, REPO)
+                    from flasher.engine import FlasherManager  # noqa: E402
+                    self._flasher_manager = FlasherManager()
+        return self._flasher_manager
+
+    def store_flasher_firmware(self, fw, source_label: str) -> str:
+        import uuid as _uuid
+        token = _uuid.uuid4().hex[:14]
+        with self._flasher_lock:
+            self._flasher_fw_cache[token] = (time.time(), source_label, fw)
+            if len(self._flasher_fw_cache) > 8:
+                oldest = sorted(self._flasher_fw_cache.items(), key=lambda kv: kv[1][0])[:-8]
+                for k, _ in oldest:
+                    self._flasher_fw_cache.pop(k, None)
+        return token
+
+    def get_flasher_firmware(self, token: str):
+        with self._flasher_lock:
+            hit = self._flasher_fw_cache.get(token)
+            return hit[2] if hit else None
+
+    def remember_flasher_devices(self, devices: list) -> None:
+        with self._flasher_lock:
+            self._flasher_devices_cache = list(devices)
+
+    def get_remembered_flasher_devices(self) -> list:
+        with self._flasher_lock:
+            return list(self._flasher_devices_cache)
 
     def server_close(self):
         usbc = self._usbc_manager

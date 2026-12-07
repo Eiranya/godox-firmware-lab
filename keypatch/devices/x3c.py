@@ -247,7 +247,7 @@ def _ui_opts(key: int) -> dict:
 
 
 def _original_image() -> bytes:
-    root = os.path.dirname(_KEYPATCH_DIR)
+    root = os.environ.get("GODOX_DATA_DIR") or os.path.dirname(_KEYPATCH_DIR)
     return common.read_file(os.path.join(root, DEVICE["image"]))
 
 ID_KEY_MODE = 99                   # 兼容旧方案的密钥模式 ID（v3 仍保留该触发条件）

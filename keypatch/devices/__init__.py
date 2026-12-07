@@ -65,7 +65,7 @@ DEVICE_IDS = [
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 KEYPATCH_DIR = os.path.dirname(_HERE)          # <repo>/keypatch
-ROOT = os.path.dirname(KEYPATCH_DIR)           # <repo>
+ROOT = os.environ.get("GODOX_DATA_DIR") or os.path.dirname(KEYPATCH_DIR)  # 可写数据根（devices/）
 
 # 最近一次加载/列举过程中出现的错误（list[dict]：id / stage / error）。
 # 注意：这是模块级状态，`get()` 与 `list_devices()` 都可能追加；`list_devices()` 会先清空。

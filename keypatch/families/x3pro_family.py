@@ -48,7 +48,8 @@ AR_ON_FLAG_RAM = 0x20000E15        # shadow + 0xDD (1B): 抗重放开关（0/1�
 AR_EPOCH_RAM = 0x20000E16          # shadow + 0xDE (u16 LE): 抗重放 Epoch（1..65535，掉电记忆）
 FORCE_SAVE_RAM = 0x2000067D        # 写 1 触发原厂 save_shadow_to_flash（写全 224 B）
 
-# 易失暂存 RAM（5 卡口实测 0 原厂引用）
+# 易失暂存 RAM（5 卡口实测 0 原厂引用，且与 x3pro/x3pros 的 rf_dual_ram=0x2000109B 零重叠）
+KEY_DIST_ENC_REQ_RAM = 0x200010A0  # 旋钮在 KEY Mode 子页确认请求（0=无, 1=KEY ON, 2=KEY OFF, 3=抗重放切换，由 GUI tick 消费）
 KEY_PAGE_FLAG_RAM = 0x2000109C     # 0 = 原厂引闪距离(Trigger Dist), 1 = 独立锁频模式(KEY Mode)
 KEY_TICK_CACHE_RAM = 0x2000109D    # Screen1_1View::handleTickEvent 缓存上次 KEY_ON 状态
 AR_SEQ_RAM = 0x2000109E            # 抗重放 6-bit 滚动序号（0..63）
@@ -108,7 +109,7 @@ class X3ProExtras:
     sv_ctor_tail: int = 0
     sv_setup_tail: int = 0
     sv_sw_va: int = 0
-    sv_click2_va: int = 0        # 偶数地址
+    sv_click2_va: int = 0        # 偶数地址（cid=5: SetView_DistanceView，page=7, key=0x34）
     sv_spacer_lit: int = 0       # 0x05860000 -> 0x05EA0000
     sv_item_ctor: int = 0
     sv_scroll_add: int = 0
@@ -142,6 +143,25 @@ class X3ProExtras:
     fdist_wc_tid: int = 0
     font4_n: int = 3
     gl_pwr_fn: int = 0           # 主屏 4 行列表 GroupListItem 功率格式化函数（修复 0xFE 显示 1/LED?0.6 -> 1.1/1 | 10.1）
+    # SetView 第 15 项 & SetView_DistanceView 双模完整旋钮支持（顺/逆时针滚动 + 高亮 + 按下确认）
+    enc_state_ram: int = 0       # 旋钮状态结构体地址（[+0]=mode, [+1]=idx；C/S/N/F=0x20000FB8, O=0x20000FC0）
+    enc_sub_ram: int = 0         # 子菜单聚焦标志地址（C/S/N/F=0x20000FAE, O=0x20000FB6）
+    enc_inc_p1_cmp: int = 0      # Encoder_Inc page=1(SetView) `cmp r3,#0xd; it hi; movhi r3,#0xd` 地址
+    enc_inc_p7_slot: int = 0     # Encoder_Inc 跳转表 page=7(DistanceView) 表项地址
+    enc_inc_p7_orig: int = 0     # Encoder_Inc page=7 原表项（含 Thumb bit）
+    enc_inc_ret: int = 0         # Encoder_Inc epilogue 地址（pop {r3,r4,r5,pc} 或 pop {r4,pc}）
+    enc_clk_p1_slot: int = 0     # Encoder_Click 跳转表 page=1(SetView) 表项地址
+    enc_clk_p1_orig: int = 0     # Encoder_Click page=1 原表项（含 Thumb bit）
+    enc_clk_p1_tail: int = 0     # Encoder_Click page=1 公共退出尾（清旋钮索引并返回）
+    enc_clk_p7_slot: int = 0     # Encoder_Click 跳转表 page=7(DistanceView) 表项地址
+    enc_clk_p7_orig: int = 0     # Encoder_Click page=7 原表项（含 Thumb bit）
+    enc_clk_ret: int = 0         # Encoder_Click 公共返回地址（pop.w {r4..r11, pc}）
+    sv_hl_bl: int = 0            # SetView::vt+0x34 清除第 14 项高亮的 4B `bl sv_item_setsel` 地址
+    sv_item_setsel: int = 0      # SetView_Item::setSelected 地址
+    dist_tick_slot: int = 0      # SetView_DistanceView vtable+0x24 (handleTickEvent) 槽位地址
+    dist_tick_orig: int = 0      # SetView_DistanceView vtable+0x24 原值（含 Thumb bit）
+    dist_hl_bl2: int = 0         # SetView_DistanceView::vt+0x38 清除 Row 1 高亮的 4B `bl di_setsel_fn` 地址
+    di_setsel_fn: int = 0        # DistanceItem::setSelected 地址
 
 
 # ===========================================================================
@@ -327,13 +347,13 @@ def make_device_dict(spec: X3ProSpec) -> dict:
             "并无冲突集成 x3pro_led_prog 四合一常亮灯引擎（HYBRID 闪光同步/1800-10000K/16步灯光编程/三品牌 BLE）"
         ),
         "usage": {
-            "on": "触摸屏：设置 -> 滑到底部独立第 15 项「锁频模式 / KEY Mode」-> 点选 KEY ON / KEY OFF 与「抗重放:关/开」；实体键：长按 PA6 约 1.5s 同步切换；原厂「引闪距离 / Trigger Dist」100% 保留可用",
+            "on": "触摸屏/旋钮：设置 -> 滑/旋至底部独立第 15 项「锁频模式 / KEY Mode」-> 点选或旋钮确认 KEY ON / KEY OFF 与「抗重放:关/开」；原厂「引闪距离 / Trigger Dist」与开关键长按关机 100% 保留可用",
             "tip": "不占用 CH、ID 或引闪距离，支持 CH+ID 双区分（KEY ^ ID）；开启抗重放后自动切纯单发 12B 滚动码防录包重放；支持 1/1024 ~ 1/1 ~ 1.1/1（1/1024 自动缩小字号不截断）与 HYBRID 闪光同步常亮灯",
-            "toggle": "触摸屏独立「锁频模式 / KEY Mode」页点选 KEY ON / KEY OFF / 抗重放，或长按 PA6 约 1.5s 切换密钥模式",
+            "toggle": "触摸屏或侧边旋钮进入独立「锁频模式 / KEY Mode」页切换 KEY ON / KEY OFF / 抗重放（若关闭 touch_ui 选项，则回退为长按 PA6 约 1.5s 切换）",
             "on_state": "主屏左上角实时切换为金黄色 KEY 1..32，发 1 帧无闪光提示短帧 [D5 00] 让密钥灯嘀响；抗重放关闭时双发（KEY^ID + 当前ID普通SYNC），抗重放开启时严格纯单发 12B SPECK-64/128 加密帧",
             "off_state": "静默关闭、主屏恢复白色 CH 1..32 并立即将 CC2500 切回当前 ID 普通同步字与出厂寄存器状态",
             "indicator": "主屏左上角金黄色 KEY + 频道号实时指示锁定状态；设置底端新增独立「锁频模式 / KEY Mode」；版本号显示 v9.1.2；最小功率支持 1/1024 且完整居中无裁切",
-            "side_effect": "完全不占用原厂「引闪距离 / Trigger Dist」；仅重命名「闪光灯模式」为「常亮灯管理」、Min.Power 第 3 档升级为 1/1024、版本号改为 v9.1.2 并禁用原厂 PA6 长按动作，电源键关机不受影响",
+            "side_effect": "完全不占用原厂「引闪距离 / Trigger Dist」与电源键长按关机；仅重命名「闪光灯模式」为「常亮灯管理」、Min.Power 第 3 档升级为 1/1024、版本号改为 v9.1.2",
             "persistence": "是（KEY_ON / 抗重放开关 / 滚动 Epoch 均存于 0x20000D38 224B 持久化区尾部 0x20000E14..0x20000E17，经原厂 Flash 环形区掉电记忆）",
         },
         "options": [
@@ -2110,7 +2130,7 @@ def build_injection(spec: X3ProSpec, key: int, touch_ui: bool = True,
         _emit_addr(4, SHADOW_RAM)    # 精确重建被覆盖的 ldr r4, [pc, #0x14C]
         a.b_w(ex.unpack_settings + 4)
 
-        # SetView::ctor 尾部钩子：在 SetView+0x5800 构造独立第 15 项 SetView_Item (x=12, y=1422) 并加入 ScrollableContainer
+        # SetView::ctor 尾部钩子：在 SetView+0x5800 构造独立第 15 项 SetView_Item (x=10, y=1422) 并加入 ScrollableContainer
         a.label("inj_sv_ctor_tail")
         a.str_w_imm12(2, 3, 0x7B0)   # 精确重建原 str.w r2, [r3, #0x7b0]
         a.push(0x60)                 # push {r5, r6} (保持 8B 栈对齐)
@@ -2125,7 +2145,7 @@ def build_injection(spec: X3ProSpec, key: int, touch_ui: bool = True,
         a.str_w_imm12(1, 5, 0x3DC)
         a.movs(1, 1)
         a.strb_w_imm12(1, 5, 0x24)
-        _emit_addr(1, 0x058E000C)    # x=12, y=1422 (1322 + 100)
+        _emit_addr(1, 0x058E000A)    # x=10, y=1422（与原厂 14 项 x=10 精确左对齐）
         a.str_imm(1, 5, 4)
         _emit_addr(1, 0x5750)
         a.add_reg(1, 4, 1)           # 复用 SetView+0x5750 itemClicked 回调
@@ -2183,25 +2203,29 @@ def build_injection(spec: X3ProSpec, key: int, touch_ui: bool = True,
         a.add_sp(0x24)
         a.pop_w(0x8FF0)              # pop.w {r4..r11, pc}
 
-        # SetView::click 分发钩子：cid=17 -> KEY_PAGE=1 并进入 SetView_DistanceView；cid=2 -> KEY_PAGE=0 走原厂引闪距离
+        # SetView::click 分发钩子：cid=17 -> KEY_PAGE=1 并进入 SetView_DistanceView (cid=5)；cid=5 -> KEY_PAGE=0 走原厂引闪距离
         a.label("inj_sv_click")
         a.cmp_imm(3, 17)
-        a.bne("sv_clk_chk2")
+        a.bne("sv_clk_chk5")
         _emit_addr(2, KEY_PAGE_FLAG_RAM)
         a.movs(1, 1)
         a.strb(1, 2, 0)
         _emit_addr(2, KEY_UI_READY_RAM)
         a.movs(1, 0)
         a.strb(1, 2, 0)
+        _emit_addr(2, KEY_DIST_ENC_REQ_RAM)
+        a.strb(1, 2, 0)
         a.b_w(ex.sv_click2_va & ~1)
-        a.label("sv_clk_chk2")
-        a.cmp_imm(3, 2)
+        a.label("sv_clk_chk5")
+        a.cmp_imm(3, 5)
         a.bne("sv_clk_orig")
         _emit_addr(2, KEY_PAGE_FLAG_RAM)
         a.movs(1, 0)
         a.strb(1, 2, 0)
         _emit_addr(2, KEY_UI_READY_RAM)
         a.movs(1, 0)
+        a.strb(1, 2, 0)
+        _emit_addr(2, KEY_DIST_ENC_REQ_RAM)
         a.strb(1, 2, 0)
         a.label("sv_clk_orig")
         a.subs_imm3(3, 3, 1)
@@ -2270,6 +2294,9 @@ def build_injection(spec: X3ProSpec, key: int, touch_ui: bool = True,
         # SetView_DistanceView::setupScreen 尾部钩子（KEY_PAGE=1 时挂载 KEY ON / KEY OFF 与第 3 行抗重放卡片）
         a.label("inj_dist_setup")
         a.emit(ex.dist_setup_orig[:4])  # 重建原 strb.w r3, [r4, #0x7D5/#0x859]
+        _emit_addr(1, KEY_DIST_ENC_REQ_RAM)
+        a.movs(2, 0)
+        a.strb(2, 1, 0)                 # 进入子页清零旋钮确认请求，防止残留
         _emit_addr(1, KEY_PAGE_FLAG_RAM)
         a.ldrb(1, 1, 0)
         a.cmp_imm(1, 0)
@@ -2317,15 +2344,21 @@ def build_injection(spec: X3ProSpec, key: int, touch_ui: bool = True,
         _clone_ta_row(0x2690, 0x00B0001E, 0x002A00FE, ex.fdist_wc_tid, str_key_off)
 
         if eff_ar:
-            # Row 2 卡片：DistanceItem @ view+0x2700 (x=10, y=250, click_id=3, cb=view+0x25FC)
+            # Row 2 卡片：DistanceItem @ view+0x2700 (x=10, y=250, click_id=3)
             _emit_addr(5, 0x2700)
             a.add_reg(5, 4, 5)
             a.mov(0, 5)
             a.bl(ex.di_ctor_fn)
+            # 关键修复：复制 Row 0 (view+0x98) 的 ClickListener<DistanceItem> 虚表，清零 clickAction (+0x2C8)，置 touchable=1 (+0x24)！
+            a.ldr_w_imm12(3, 4, 0x98)
+            a.str_imm(3, 5, 0)
+            a.movs(3, 0)
+            a.str_w_imm12(3, 5, 0x2C8)
+            a.movs(3, 1)
+            a.strb_w_imm12(3, 5, 0x24)
             _emit_addr(3, 0x00FA000A)   # x=10, y=250
             a.str_imm(3, 5, 4)
-            _emit_addr(3, 0x25FC)
-            a.add_reg(3, 4, 3)          # 复用 Row 0 回调 view+0x25FC
+            a.ldr_w_imm12(3, 4, 0x358)  # 直接复制 Row 0 回调指针（全 5 版通用）
             a.str_w_imm12(3, 5, 0x2C0)
             a.mov(0, 5)
             a.movs(1, 3)                # click_id = 3
@@ -2458,10 +2491,247 @@ def build_injection(spec: X3ProSpec, key: int, touch_ui: bool = True,
             a.strb(0, 3, 0)
             _emit_addr(3, FORCE_SAVE_RAM)
             a.strb(2, 3, 0)
+            # 开启抗重放时自动同步开启 KEY ON（避免开了 AR 却处于 KEY OFF 导致未生效）
+            a.cmp_imm(0, 0)
+            a.beq("dclk_ar_ref")
+            a.ldr_imm(0, 4, 0x3C)
+            a.movs(1, spec.dist_off)
+            a.movs(2, 1)
+            a.ldr_imm(3, 0, 0)
+            a.ldr_imm(3, 3, 0x20)
+            a.blx(3)
+            a.label("dclk_ar_ref")
             a.mov(0, 4)
             a.bl(ex.dist_ref_fn)
         a.label("dclk_end")
         a.b_w(ex.dist_click_cmp1 + 8)
+
+        # 3e) SetView 第 15 项 & SetView_DistanceView 双模完整旋钮支持（滚动 + 高亮 + 按下确认）
+        if ex.enc_state_ram and ex.sv_hl_bl:
+            # 1) SetView::vt+0x34 尾部钩子：清第 14/15 项高亮；idx==14 时高亮第 15 项并触发原厂自动滚动
+            a.label("inj_sv_hl_tail")
+            a.bl(ex.sv_item_setsel)     # 重建原厂清第 14 项高亮 (r0=item14, r1=0)
+            _emit_addr(0, 0x5800)
+            a.add_reg(0, 5, 0)          # r0 = SetView + 0x5800 (item15)
+            a.movs(1, 0)
+            a.bl(ex.sv_item_setsel)     # 清第 15 项高亮（不破坏 r4/r5/r6/sp）
+            a.ldr_sp(2, 0x18)           # [sp, #0x18] = focused
+            a.cmp_imm(2, 0)
+            a.bne("svhl_focused")
+            a.b_w(ex.sv_hl_bl + 0x3E)   # 未聚焦 -> 原厂返回 (add sp, #0x2c; pop.w {r4..r11, pc})
+            a.label("svhl_focused")
+            a.ldr_sp(2, 0x1C)
+            a.uxtb(2, 2)                # r2 = [sp, #0x1C] (encoder idx)
+            a.cmp_imm(2, 14)
+            a.bne("svhl_orig")
+            _emit_addr(0, 0x5800)
+            a.add_reg(0, 5, 0)
+            a.movs(1, 1)
+            a.bl(ex.sv_item_setsel)     # 高亮第 15 项！
+            a.movs(2, 14)               # 供 scroll (vt+0x38) 滚动至第 15 项
+            a.b_w(ex.sv_hl_bl + 0x2E)
+            a.label("svhl_orig")
+            a.cmp_imm(2, 13)
+            a.bls("svhl_tbb")
+            a.b_w(ex.sv_hl_bl + 0x2E)
+            a.label("svhl_tbb")
+            a.b_w(ex.sv_hl_bl + 0x10)   # 原厂 tbb [pc, r2]
+
+            # 2) Encoder_Click page=1 (SetView)：idx==14 进入独立 KEY Mode (page=7)；idx==4 清标志走原厂引闪距离
+            a.label("inj_enc_clk_p1")
+            _emit_addr(2, ex.enc_state_ram)
+            a.ldrb(3, 2, 1)             # r3 = idx
+            a.cmp_imm(3, 14)
+            a.bne("ecp1_chk4")
+            _emit_addr(1, KEY_PAGE_FLAG_RAM)
+            a.movs(3, 1)
+            a.strb(3, 1, 0)
+            _emit_addr(1, KEY_UI_READY_RAM)
+            a.movs(3, 0)
+            a.strb(3, 1, 0)
+            _emit_addr(1, KEY_DIST_ENC_REQ_RAM)
+            a.strb(3, 1, 0)
+            a.movs(3, 7)
+            a.strb(3, 0, 0)             # [page_id_ram] = 7 (SetView_DistanceView)
+            a.b_w(ex.enc_clk_p1_tail)   # 清旋钮子索引并退出（r2=enc_state_ram）
+            a.label("ecp1_chk4")
+            a.cmp_imm(3, 4)             # 原厂引闪距离 idx=4 -> page=7
+            a.bne("ecp1_orig")
+            _emit_addr(1, KEY_PAGE_FLAG_RAM)
+            a.movs(3, 0)
+            a.strb(3, 1, 0)
+            _emit_addr(1, KEY_UI_READY_RAM)
+            a.strb(3, 1, 0)
+            _emit_addr(1, KEY_DIST_ENC_REQ_RAM)
+            a.strb(3, 1, 0)
+            a.label("ecp1_orig")
+            a.b_w(ex.enc_clk_p1_orig & ~1)
+
+            # 3) Encoder_Inc page=7 (SetView_DistanceView)：KEY Mode + 抗重放时上限 1 -> 2（原厂引闪距离保持上限 1）
+            if eff_ar:
+                a.label("inj_enc_inc_p7")
+                _emit_addr(1, KEY_PAGE_FLAG_RAM)
+                a.ldrb(1, 1, 0)
+                a.cmp_imm(1, 0)
+                a.beq("eip7_orig")
+                _emit_addr(2, ex.enc_sub_ram)
+                _emit_addr(3, ex.enc_state_ram)
+                a.ldrb(2, 2, 0)
+                a.ldrb(1, 3, 0)
+                a.orrs(2, 1)
+                a.bne("eip7_ret")
+                a.ldrb(2, 3, 1)
+                a.adds_imm3(2, 2, 1)
+                a.uxtb(2, 2)
+                a.cmp_imm(2, 2)
+                a.bls("eip7_store")
+                a.movs(2, 2)
+                a.label("eip7_store")
+                a.strb(2, 3, 1)
+                a.label("eip7_ret")
+                a.b_w(ex.enc_inc_ret)
+                a.label("eip7_orig")
+                a.b_w(ex.enc_inc_p7_orig & ~1)
+
+            # 4) Encoder_Click page=7 (SetView_DistanceView)：KEY Mode 写原子请求标志给 GUI tick 消费，绝不改 SETTINGS[2]
+            a.label("inj_enc_clk_p7")
+            _emit_addr(1, KEY_PAGE_FLAG_RAM)
+            a.ldrb(1, 1, 0)
+            a.cmp_imm(1, 0)
+            a.beq("ecp7_orig")
+            _emit_addr(2, ex.enc_state_ram)
+            a.ldrb(3, 2, 1)             # r3 = idx (0=KEY ON, 1=KEY OFF, 2=抗重放)
+            a.cmp_imm(3, 2 if eff_ar else 1)
+            a.bhi("ecp7_ret")
+            a.adds_imm3(3, 3, 1)        # 0->1, 1->2, 2->3
+            _emit_addr(1, KEY_DIST_ENC_REQ_RAM)
+            a.strb(3, 1, 0)
+            a.label("ecp7_ret")
+            a.b_w(ex.enc_clk_ret)
+            a.label("ecp7_orig")
+            a.b_w(ex.enc_clk_p7_orig & ~1)
+
+            # 5) SetView_DistanceView::handleTickEvent (vtable+0x24)：GUI 线程安全消费旋钮确认请求并即时刷新屏幕
+            a.label("inj_dist_tick")
+            _emit_addr(2, KEY_DIST_ENC_REQ_RAM)
+            a.ldrb(1, 2, 0)
+            a.cmp_imm(1, 0)
+            a.beq("dt_orig")
+            a.movs(3, 0)
+            a.strb(3, 2, 0)             # 立即清零请求，防止重入
+            _emit_addr(2, KEY_PAGE_FLAG_RAM)
+            a.ldrb(2, 2, 0)
+            a.cmp_imm(2, 0)
+            a.beq("dt_orig")
+            _emit_addr(2, KEY_UI_READY_RAM)
+            a.ldrb(2, 2, 0)
+            a.cmp_imm(2, 0)
+            a.beq("dt_orig")
+            a.push(0x10, lr=True)       # push {r4, lr}
+            a.mov(4, 0)                 # r4 = DistanceView this
+            a.cmp_imm(1, 1)
+            a.bne("dt_chk2")
+            a.ldr_imm(0, 4, 0x3C)
+            a.movs(1, spec.dist_off)
+            a.movs(2, 1)
+            a.ldr_imm(3, 0, 0)
+            a.ldr_imm(3, 3, 0x20)       # Presenter::setSetting -> inj_dist_set (写独立 KEY_ON + Flash + RF)
+            a.blx(3)
+            a.mov(0, 4)
+            a.bl(ex.dist_ref_fn)
+            a.pop(0x10, pc=True)
+            a.label("dt_chk2")
+            a.cmp_imm(1, 2)
+            a.bne("dt_chk3")
+            a.ldr_imm(0, 4, 0x3C)
+            a.movs(1, spec.dist_off)
+            a.movs(2, 0)
+            a.ldr_imm(3, 0, 0)
+            a.ldr_imm(3, 3, 0x20)
+            a.blx(3)
+            a.mov(0, 4)
+            a.bl(ex.dist_ref_fn)
+            a.pop(0x10, pc=True)
+            a.label("dt_chk3")
+            if eff_ar:
+                a.cmp_imm(1, 3)
+                a.bne("dt_pop")
+                _emit_addr(3, AR_ON_FLAG_RAM)
+                a.ldrb(0, 3, 0)
+                a.movs(2, 1)
+                a.eors(0, 2)
+                a.and_imm(0, 0, 1)
+                a.strb(0, 3, 0)
+                _emit_addr(3, FORCE_SAVE_RAM)
+                a.strb(2, 3, 0)
+                # 旋钮开启抗重放时自动同步开启 KEY ON
+                a.cmp_imm(0, 0)
+                a.beq("dt_ar_ref")
+                a.ldr_imm(0, 4, 0x3C)
+                a.movs(1, spec.dist_off)
+                a.movs(2, 1)
+                a.ldr_imm(3, 0, 0)
+                a.ldr_imm(3, 3, 0x20)
+                a.blx(3)
+                a.label("dt_ar_ref")
+                a.mov(0, 4)
+                a.bl(ex.dist_ref_fn)
+            a.label("dt_pop")
+            a.pop(0x10, pc=True)
+            a.label("dt_orig")
+            a.b_w(ex.dist_tick_orig & ~1)
+
+            # 6) SetView_DistanceView::vt+0x38 尾部钩子：KEY Mode + 抗重放时支持 Row 2 (view+0x2700 = r7+0x2668) 高亮
+            if eff_ar:
+                a.label("inj_dist_hl_tail")
+                a.bl(ex.di_setsel_fn)   # 重建原厂清 Row 1 高亮 (r0=r4=view+0x364, r1=0; r7=view+0x98)
+                _emit_addr(1, KEY_PAGE_FLAG_RAM)
+                a.ldrb(1, 1, 0)
+                a.cmp_imm(1, 0)
+                a.beq("dhl_focus")
+                _emit_addr(1, KEY_UI_READY_RAM)
+                a.ldrb(1, 1, 0)
+                a.cmp_imm(1, 0)
+                a.beq("dhl_focus")
+                _emit_addr(0, 0x2668)
+                a.add_reg(0, 7, 0)      # r0 = view + 0x2700 (Row 2)
+                a.movs(1, 0)
+                a.bl(ex.di_setsel_fn)   # 清 Row 2 高亮
+                a.label("dhl_focus")
+                a.cmp_imm(6, 0)         # r6 = focused
+                a.beq("dhl_ret")
+                a.and_imm(1, 5, 0xFF)   # r5 = idx
+                a.cmp_imm(1, 0)
+                a.bne("dhl_chk1")
+                a.mov(0, 7)
+                a.movs(1, 1)
+                a.pop_w(0x40F8)         # pop.w {r3, r4, r5, r6, r7, lr}
+                a.b_w(ex.di_setsel_fn)
+                a.label("dhl_chk1")
+                a.cmp_imm(1, 1)
+                a.bne("dhl_chk2")
+                a.mov(0, 4)
+                a.movs(1, 1)
+                a.pop_w(0x40F8)
+                a.b_w(ex.di_setsel_fn)
+                a.label("dhl_chk2")
+                a.cmp_imm(1, 2)
+                a.bne("dhl_ret")
+                _emit_addr(2, KEY_PAGE_FLAG_RAM)
+                a.ldrb(2, 2, 0)
+                a.cmp_imm(2, 0)
+                a.beq("dhl_ret")
+                _emit_addr(2, KEY_UI_READY_RAM)
+                a.ldrb(2, 2, 0)
+                a.cmp_imm(2, 0)
+                a.beq("dhl_ret")
+                _emit_addr(0, 0x2668)
+                a.add_reg(0, 7, 0)
+                a.movs(1, 1)
+                a.pop_w(0x40F8)
+                a.b_w(ex.di_setsel_fn)
+                a.label("dhl_ret")
+                a.pop(0xF8, pc=True)    # pop {r3, r4, r5, r6, r7, pc}
     elif touch_ui:
         # 兼容无独立 UI 规格时的回退钩子
         a.label("inj_ui_dist")
@@ -2618,6 +2888,12 @@ def build_injection(spec: X3ProSpec, key: int, touch_ui: bool = True,
             "inj_dist_setup", "inj_dist_refresh", "inj_dist_click",
         ):
             layout[k] = a.labels[k]
+        if ex.enc_state_ram and ex.sv_hl_bl:
+            for k in ("inj_sv_hl_tail", "inj_enc_clk_p1", "inj_enc_clk_p7", "inj_dist_tick"):
+                layout[k] = a.labels[k]
+            if eff_ar:
+                layout["inj_enc_inc_p7"] = a.labels["inj_enc_inc_p7"]
+                layout["inj_dist_hl_tail"] = a.labels["inj_dist_hl_tail"]
     elif touch_ui:
         layout["inj_ui_dist"] = a.labels["inj_ui_dist"]
     if touch_ui:
@@ -2683,11 +2959,11 @@ def _patched_regions(spec: X3ProSpec, key: int, touch_ui: bool = True,
             (ex.unpack_settings, ex.unpack_orig, _bw(ex.unpack_settings, layout["inj_unpack_sanitize"]),
              "unpack_settings -> inj_unpack_sanitize（清洗独立 Flash 持久化槽 + 开机推进抗重放 Epoch）"),
             (ex.sv_ctor_tail, bytes.fromhex("c3f8b02710bd"), _bw(ex.sv_ctor_tail, layout["inj_sv_ctor_tail"], 1),
-             "SetView::ctor 尾部 -> 新增独立第 15 项 SetView_Item (x=12, y=1422)"),
+             "SetView::ctor 尾部 -> 新增独立第 15 项 SetView_Item (x=10, y=1422，精确左对齐)"),
             (ex.sv_setup_tail, bytes.fromhex("09b0bde8f08f"), _bw(ex.sv_setup_tail, layout["inj_sv_setup_tail"], 1),
              "SetView::setupScreen 尾部 -> 第 15 项 '锁频模式 / KEY Mode' (cid=17)"),
             (ex.sv_sw_va, bytes.fromhex("013b0f2b"), _bw(ex.sv_sw_va, layout["inj_sv_click"]),
-             "SetView::click -> cid=17 进入独立 KEY Mode，cid=2 保持原厂 Trigger Dist"),
+             "SetView::click -> cid=17 进入独立 KEY Mode (DistanceView)，cid=5 保持原厂 Trigger Dist"),
             (ex.sv_spacer_lit, struct.pack("<I", 0x05860000), struct.pack("<I", 0x05EA0000),
              "SetView 滚动底距 y=1414 -> y=1514（保证第 15 项完整滚入可视区）"),
             (ex.dist_get_fn, bytes.fromhex("08b58068"), _bw(ex.dist_get_fn, layout["inj_dist_get"]),
@@ -2695,12 +2971,37 @@ def _patched_regions(spec: X3ProSpec, key: int, touch_ui: bool = True,
             (spec.ui_dist_set_fn, spec.ui_dist_set_orig, _bw(spec.ui_dist_set_fn, layout["inj_dist_set"], 1),
              "SetView_DistancePresenter::setSetting -> 双模写入（KEY Mode 写 0x20000E14+Flash+RF，Trigger Dist 原厂不变）"),
             (ex.dist_setup_tail, ex.dist_setup_orig, _bw(ex.dist_setup_tail, layout["inj_dist_setup"], 1),
-             "SetView_DistanceView::setupScreen 尾部 -> KEY Mode 动态挂载 KEY ON / KEY OFF / 抗重放"),
+             "SetView_DistanceView::setupScreen 尾部 -> KEY Mode 动态挂载 KEY ON / KEY OFF / 抗重放（含 ClickListener 虚表与 touchable=1）"),
             (ex.dist_ref_tail, dref_orig, _bw(ex.dist_ref_tail, layout["inj_dist_refresh"], 2),
              "SetView_DistanceView::refresh 尾部 -> 同步刷新第 3 行抗重放文案与勾选状态"),
             (ex.dist_click_cmp1, bytes.fromhex("01290cd0"), _bw(ex.dist_click_cmp1, layout["inj_dist_click"]),
              "SetView_DistanceView::handleClickEvent -> 双模点击（KEY Mode 支持 Row 0/1/2，Trigger Dist 原厂不变）"),
         ]
+        if ex.enc_state_ram and ex.sv_hl_bl:
+            def _bl_bytes(src: int, dst: int) -> bytes:
+                asm = _Asm(src)
+                asm.bl(dst)
+                return asm.build()
+
+            regions += [
+                (ex.enc_inc_p1_cmp, bytes.fromhex("0d2b88bf0d23"), bytes.fromhex("0e2b88bf0e23"),
+                 "Encoder_Inc page=1(SetView) 旋钮上限 13 -> 14（可选中底部第 15 项「锁频模式」）"),
+                (ex.sv_hl_bl, _bl_bytes(ex.sv_hl_bl, ex.sv_item_setsel), _bw(ex.sv_hl_bl, layout["inj_sv_hl_tail"]),
+                 "SetView::vt+0x34 旋钮高亮与自动滚动 -> 支持第 15 项高亮并平滑滚入可视区"),
+                (ex.enc_clk_p1_slot, struct.pack("<I", ex.enc_clk_p1_orig), struct.pack("<I", layout["inj_enc_clk_p1"] | 1),
+                 "Encoder_Click page=1 跳表 -> idx=14 确认进入独立 KEY Mode，idx=4 隔离原厂 Trigger Dist"),
+                (ex.enc_clk_p7_slot, struct.pack("<I", ex.enc_clk_p7_orig), struct.pack("<I", layout["inj_enc_clk_p7"] | 1),
+                 "Encoder_Click page=7 跳表 -> KEY Mode 旋钮确认切换 KEY ON/OFF/抗重放（绝不污染 SETTINGS[2]）"),
+                (ex.dist_tick_slot, struct.pack("<I", ex.dist_tick_orig), struct.pack("<I", layout["inj_dist_tick"] | 1),
+                 "SetView_DistanceView::handleTickEvent -> GUI 线程安全消费旋钮确认请求并即时刷新屏幕"),
+            ]
+            if eff_ar:
+                regions += [
+                    (ex.enc_inc_p7_slot, struct.pack("<I", ex.enc_inc_p7_orig), struct.pack("<I", layout["inj_enc_inc_p7"] | 1),
+                     "Encoder_Inc page=7 跳表 -> KEY Mode 下旋钮上限放宽至 2（可选中第 3 行抗重放）"),
+                    (ex.dist_hl_bl2, _bl_bytes(ex.dist_hl_bl2, ex.di_setsel_fn), _bw(ex.dist_hl_bl2, layout["inj_dist_hl_tail"]),
+                     "SetView_DistanceView::vt+0x38 旋钮高亮 -> KEY Mode 支持第 3 行抗重放卡片高亮"),
+                ]
     elif touch_ui:
         idx_on_after = struct.pack("<I", (layout["str_key_on"] - spec.tgfx_texts_base) // 2)
         idx_off_after = struct.pack("<I", (layout["str_key_off"] - spec.tgfx_texts_base) // 2)
@@ -2938,6 +3239,7 @@ def _uc_run(spec: X3ProSpec, image: bytes, entry: int, regs: dict | None = None,
     uc.mem_write(AR_EPOCH_RAM, b"\x01\x00")
     uc.mem_write(AR_SEQ_RAM, b"\x00")
     uc.mem_write(FORCE_SAVE_RAM, b"\x00")
+    uc.mem_write(KEY_DIST_ENC_REQ_RAM, b"\x00")
     uc.mem_write(KEY_PAGE_FLAG_RAM, b"\x00")
     uc.mem_write(KEY_UI_READY_RAM, b"\x00")
     uc.mem_write(flag_ram, bytes([key_on & 0xFF]))
@@ -3602,8 +3904,8 @@ def _check_dedicated_key_ui_and_dist(spec: X3ProSpec, patched: bytes, key: int,
     """Unicorn 真实执行独立第 15 项设置入口、双模 SetView_DistanceView、抗重放行与开机持久化清洗。"""
     from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_MODE_MCLASS, UC_HOOK_CODE
     from unicorn.arm_const import (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3,
-                                   UC_ARM_REG_R4, UC_ARM_REG_R5, UC_ARM_REG_LR, UC_ARM_REG_PC,
-                                   UC_ARM_REG_SP, UC_ARM_REG_CPSR)
+                                   UC_ARM_REG_R4, UC_ARM_REG_R5, UC_ARM_REG_R6, UC_ARM_REG_R7,
+                                   UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_SP, UC_ARM_REG_CPSR)
 
     ex = spec.extras
     assert ex is not None
@@ -3686,7 +3988,7 @@ def _check_dedicated_key_ui_and_dist(spec: X3ProSpec, patched: bytes, key: int,
             and item_touch == 1
             and item_ca == 0
             and tick_cache == 0xFF
-            and item_xy == 0x058E000C
+            and item_xy == 0x058E000A
             and item_cb == sv_view + 0x5750
             and ("item_ctor", sv_item) in sv_calls
             and ("scroll_add", sv_view + 0x98, sv_item) in sv_calls
@@ -3725,14 +4027,15 @@ def _check_dedicated_key_ui_and_dist(spec: X3ProSpec, patched: bytes, key: int,
     finally:
         uc.hook_del(h_sv)
 
-    # 3) SetView::click 分流：cid=17 -> KEY_PAGE=1 & 跳转 click2；cid=2 -> KEY_PAGE=0 & 走原厂引闪距离
+    # 3) SetView::click 分流：cid=17 -> KEY_PAGE=1 & 跳转 cid=5 (SetView_DistanceView)；cid=5 -> KEY_PAGE=0 & 走原厂引闪距离
     clk_ok = True
     for cid, exp_page, exp_stop in (
         (17, 1, ex.sv_click2_va & ~1),
-        (2, 0, ex.sv_sw_va + 4),
+        (5, 0, ex.sv_sw_va + 4),
     ):
         uc.mem_write(KEY_PAGE_FLAG_RAM, bytes([1 - exp_page]))
         uc.mem_write(KEY_UI_READY_RAM, b"\x01")
+        uc.mem_write(KEY_DIST_ENC_REQ_RAM, b"\x02")
         uc.reg_write(UC_ARM_REG_SP, stack_top)
         uc.reg_write(UC_ARM_REG_R3, cid)
         uc.reg_write(UC_ARM_REG_CPSR, 0x01000000)
@@ -3740,9 +4043,10 @@ def _check_dedicated_key_ui_and_dist(spec: X3ProSpec, patched: bytes, key: int,
         pc_end = uc.reg_read(UC_ARM_REG_PC) & ~1
         pg = uc.mem_read(KEY_PAGE_FLAG_RAM, 1)[0]
         rdy = uc.mem_read(KEY_UI_READY_RAM, 1)[0]
-        if pc_end != exp_stop or pg != exp_page or rdy != 0:
+        req = uc.mem_read(KEY_DIST_ENC_REQ_RAM, 1)[0]
+        if pc_end != exp_stop or pg != exp_page or rdy != 0 or req != 0:
             clk_ok = False
-    out.append((clk_ok, "SetView::click 双模分流: cid=17->KEY_PAGE=1(独立KEY页), cid=2->KEY_PAGE=0(原厂引闪距离)"))
+    out.append((clk_ok, "SetView::click 双模分流: cid=17->KEY_PAGE=1(SetView_DistanceView), cid=5->KEY_PAGE=0(原厂引闪距离)"))
 
     # 4) SetView_DistanceView::setupScreen + refresh + handleClickEvent 双模端到端实证
     d_view = 0x20020000
@@ -3753,7 +4057,9 @@ def _check_dedicated_key_ui_and_dist(spec: X3ProSpec, patched: bytes, key: int,
     uc.mem_write(d_view + 0x3C, struct.pack("<I", d_pres))
     uc.mem_write(d_pres, struct.pack("<III", spec.ui_dist_presenter_vtbl, 0, d_model))
     uc.mem_write(d_model, b"\x00" * 0x220)
-    # 初始化原型 TextAreaWithOneWildcard (ta_proto) 和 Check Image (0x678)
+    # 初始化原型 TextAreaWithOneWildcard (ta_proto)、Row 0 ClickListener 虚表/回调 与 Check Image (0x678)
+    uc.mem_write(d_view + 0x98, struct.pack("<I", 0x080B4BD0))
+    uc.mem_write(d_view + 0x358, struct.pack("<I", d_view + 0x25FC))
     uc.mem_write(d_view + ex.dist_ta_proto, struct.pack("<I", 0x080B7777))
     uc.mem_write(d_view + 0x678, struct.pack("<I", 0x080B8888))
     uc.mem_write(d_view + 0x678 + 0x28, struct.pack("<H", 0x007E))
@@ -3802,15 +4108,20 @@ def _check_dedicated_key_ui_and_dist(spec: X3ProSpec, patched: bytes, key: int,
         ok_dsu = (h0 == 0 and h1 == 0 and s_row0 == "KEY ON" and s_row1 == "KEY OFF" and rdy == 1)
         row2_info = "no_ar"
         if eff_ar:
+            r2_vt = struct.unpack("<I", uc.mem_read(d_view + 0x2700, 4))[0]
+            r2_touch = uc.mem_read(d_view + 0x2700 + 0x24, 1)[0]
+            r2_cb = struct.unpack("<I", uc.mem_read(d_view + 0x2700 + 0x2C0, 4))[0]
+            r2_ca = struct.unpack("<I", uc.mem_read(d_view + 0x2700 + 0x2C8, 4))[0]
             r2_tid_cn = struct.unpack("<H", uc.mem_read(d_view + 0x2A00 + 0x2C, 2))[0]
             r2_str_cn = _read_u16(struct.unpack("<I", uc.mem_read(d_view + 0x2A00 + 0x48, 4))[0])
             r2_chk = uc.mem_read(d_view + 0x29D0 + 0x25, 1)[0]
             ok_dsu = ok_dsu and (
                 ("di_ctor", d_view + 0x2700) in d_calls
                 and ("di_setid", d_view + 0x2700, 3) in d_calls
+                and r2_vt == 0x080B4BD0 and r2_touch == 1 and r2_ca == 0 and r2_cb == d_view + 0x25FC
                 and r2_tid_cn == ex.f43_wc_tid and r2_str_cn == "抗重放:关" and r2_chk == 0
             )
-            row2_info = "%r(tid=%d,chk=%d)" % (r2_str_cn, r2_tid_cn, r2_chk)
+            row2_info = "%r(vt=0x%08X,touch=%d,tid=%d,chk=%d)" % (r2_str_cn, r2_vt, r2_touch, r2_tid_cn, r2_chk)
         out.append((ok_dsu, "独立 KEY Mode 页面 setupScreen: 隐藏原距离=(%d,%d) Row0=%r Row1=%r Row2=%s"
                     % (h0, h1, s_row0, s_row1, row2_info)))
 
@@ -3937,6 +4248,200 @@ def _check_dedicated_key_ui_and_dist(spec: X3ProSpec, patched: bytes, key: int,
     out.append((ok_upk_a and ok_upk_b,
                 "开机 unpack_settings 持久化实证: 擦除清洗(k=%d,ar=%d,ep=%d,seq=%d,r4=0x%08X) | 重启推进(ep=5->%d,save=%d)"
                 % (a_k, a_ar, a_ep, a_seq, a_r4, b_ep, b_fs)))
+
+    # 6) SetView 第 15 项 & SetView_DistanceView 双模完整旋钮交互实证
+    if ex.enc_state_ram and ex.sv_hl_bl:
+        # 6a) Encoder_Inc page=1 上限 13 -> 14 实证
+        p1_inc_vals = []
+        for start_idx in (12, 13, 14):
+            uc.reg_write(UC_ARM_REG_SP, stack_top)
+            uc.reg_write(UC_ARM_REG_R3, start_idx + 1)
+            uc.reg_write(UC_ARM_REG_CPSR, 0x01000000)
+            uc.emu_start(ex.enc_inc_p1_cmp | 1, ex.enc_inc_p1_cmp + 6, count=20)
+            p1_inc_vals.append(uc.reg_read(UC_ARM_REG_R3))
+        out.append((p1_inc_vals == [13, 14, 14],
+                    "SetView 旋钮上限 Encoder_Inc(page=1): 12->%d, 13->%d, 14->%d（支持选中第15项）"
+                    % tuple(p1_inc_vals)))
+
+        # 6b) SetView::vt+0x34 旋钮高亮与自动滚动实证（idx=14 高亮 item15 并带 r2=14 跳 scroll；idx=3 清 item15 并走原厂 tbb）
+        hl_calls: list[tuple] = []
+
+        def _hk_svhl(_u, addr, _sz, _ud):
+            if addr == ex.sv_item_setsel:
+                hl_calls.append((_u.reg_read(UC_ARM_REG_R0), _u.reg_read(UC_ARM_REG_R1)))
+                _u.reg_write(UC_ARM_REG_PC, _u.reg_read(UC_ARM_REG_LR))
+
+        h_svhl = uc.hook_add(UC_HOOK_CODE, _hk_svhl)
+        try:
+            sp_hl = stack_top - 0x40
+            # idx=14, focused=1
+            hl_calls.clear()
+            uc.mem_write(sp_hl + 0x18, struct.pack("<II", 1, 14))
+            uc.reg_write(UC_ARM_REG_SP, sp_hl)
+            uc.reg_write(UC_ARM_REG_R0, sv_view + 0x2054)
+            uc.reg_write(UC_ARM_REG_R1, 0)
+            uc.reg_write(UC_ARM_REG_R5, sv_view)
+            uc.reg_write(UC_ARM_REG_CPSR, 0x01000000)
+            uc.emu_start(ex.sv_hl_bl | 1, ex.sv_hl_bl + 0x2E, count=200)
+            pc_14 = uc.reg_read(UC_ARM_REG_PC) & ~1
+            r2_14 = uc.reg_read(UC_ARM_REG_R2)
+            ok_hl14 = (
+                pc_14 == ex.sv_hl_bl + 0x2E and r2_14 == 14
+                and hl_calls == [(sv_view + 0x2054, 0), (sv_item, 0), (sv_item, 1)]
+            )
+            # idx=3, focused=1 -> 清 item15 后跳原厂 tbb
+            hl_calls.clear()
+            uc.mem_write(sp_hl + 0x18, struct.pack("<II", 1, 3))
+            uc.reg_write(UC_ARM_REG_SP, sp_hl)
+            uc.reg_write(UC_ARM_REG_R0, sv_view + 0x2054)
+            uc.reg_write(UC_ARM_REG_R1, 0)
+            uc.reg_write(UC_ARM_REG_R5, sv_view)
+            uc.reg_write(UC_ARM_REG_CPSR, 0x01000000)
+            uc.emu_start(ex.sv_hl_bl | 1, ex.sv_hl_bl + 0x10, count=200)
+            pc_3 = uc.reg_read(UC_ARM_REG_PC) & ~1
+            r2_3 = uc.reg_read(UC_ARM_REG_R2)
+            ok_hl3 = (pc_3 == ex.sv_hl_bl + 0x10 and r2_3 == 3
+                      and hl_calls == [(sv_view + 0x2054, 0), (sv_item, 0)])
+            out.append((ok_hl14 and ok_hl3,
+                        "SetView 旋钮高亮 vt+0x34 实证: idx=14 高亮 item15+滚动(r2=%d) | idx=3 清 item15 走原厂 tbb"
+                        % r2_14))
+        finally:
+            uc.hook_del(h_svhl)
+
+        # 6c) Encoder_Click page=1 旋钮按下确认：idx=14 -> KEY_PAGE=1 & page=7；idx=4 -> KEY_PAGE=0 走原厂引闪距离
+        p1_clk_fn = struct.unpack_from("<I", patched, _off(spec, ex.enc_clk_p1_slot))[0] & ~1
+        page_ram = 0x20000087
+        uc.mem_write(page_ram, b"\x01")
+        uc.mem_write(ex.enc_state_ram, bytes([0, 14]))
+        uc.mem_write(KEY_PAGE_FLAG_RAM, b"\x00")
+        uc.mem_write(KEY_UI_READY_RAM, b"\x01")
+        uc.reg_write(UC_ARM_REG_SP, stack_top)
+        uc.reg_write(UC_ARM_REG_R0, page_ram)
+        uc.reg_write(UC_ARM_REG_CPSR, 0x01000000)
+        uc.emu_start(p1_clk_fn | 1, ex.enc_clk_p1_tail, count=200)
+        ok_ec1_14 = (
+            (uc.reg_read(UC_ARM_REG_PC) & ~1) == ex.enc_clk_p1_tail
+            and uc.mem_read(page_ram, 1)[0] == 7
+            and uc.mem_read(KEY_PAGE_FLAG_RAM, 1)[0] == 1
+            and uc.mem_read(KEY_UI_READY_RAM, 1)[0] == 0
+            and uc.reg_read(UC_ARM_REG_R2) == ex.enc_state_ram
+        )
+        # idx=4 (原厂引闪距离)
+        uc.mem_write(ex.enc_state_ram, bytes([0, 4]))
+        uc.mem_write(KEY_PAGE_FLAG_RAM, b"\x01")
+        uc.reg_write(UC_ARM_REG_SP, stack_top)
+        uc.reg_write(UC_ARM_REG_R0, page_ram)
+        uc.reg_write(UC_ARM_REG_CPSR, 0x01000000)
+        uc.emu_start(p1_clk_fn | 1, ex.enc_clk_p1_orig & ~1, count=200)
+        ok_ec1_4 = (
+            (uc.reg_read(UC_ARM_REG_PC) & ~1) == (ex.enc_clk_p1_orig & ~1)
+            and uc.mem_read(KEY_PAGE_FLAG_RAM, 1)[0] == 0
+            and uc.reg_read(UC_ARM_REG_R0) == page_ram
+        )
+        out.append((ok_ec1_14 and ok_ec1_4,
+                    "SetView 旋钮按下确认 Encoder_Click(page=1): idx=14->KEY Mode(page=7) | idx=4->原厂引闪距离(KEY_PAGE=0)"))
+
+        # 6d) SetView_DistanceView 旋钮上限 (Encoder_Inc page=7) + Row 2 高亮 (vt+0x38) 实证
+        if eff_ar:
+            p7_inc_fn = struct.unpack_from("<I", patched, _off(spec, ex.enc_inc_p7_slot))[0] & ~1
+            uc.mem_write(ex.enc_sub_ram, b"\x00")
+            # KEY_PAGE=1: 0->1->2->2
+            uc.mem_write(KEY_PAGE_FLAG_RAM, b"\x01")
+            uc.mem_write(ex.enc_state_ram, bytes([0, 0]))
+            p7_seq = []
+            for _ in range(3):
+                uc.reg_write(UC_ARM_REG_SP, stack_top)
+                uc.reg_write(UC_ARM_REG_CPSR, 0x01000000)
+                uc.emu_start(p7_inc_fn | 1, ex.enc_inc_ret, count=200)
+                p7_seq.append(uc.mem_read(ex.enc_state_ram + 1, 1)[0])
+            # KEY_PAGE=0: 走原厂 enc_inc_p7_orig
+            uc.mem_write(KEY_PAGE_FLAG_RAM, b"\x00")
+            uc.reg_write(UC_ARM_REG_SP, stack_top)
+            uc.reg_write(UC_ARM_REG_CPSR, 0x01000000)
+            uc.emu_start(p7_inc_fn | 1, ex.enc_inc_p7_orig & ~1, count=200)
+            ok_p7_orig = (uc.reg_read(UC_ARM_REG_PC) & ~1) == (ex.enc_inc_p7_orig & ~1)
+
+            # DistanceView::vt+0x38 Row 2 高亮实证
+            dhl_calls: list[tuple] = []
+
+            def _hk_dvhl(_u, addr, _sz, _ud):
+                if addr == ex.di_setsel_fn:
+                    dhl_calls.append((_u.reg_read(UC_ARM_REG_R0), _u.reg_read(UC_ARM_REG_R1)))
+                    _u.reg_write(UC_ARM_REG_PC, _u.reg_read(UC_ARM_REG_LR))
+
+            h_dvhl = uc.hook_add(UC_HOOK_CODE, _hk_dvhl)
+            try:
+                dhl_calls.clear()
+                uc.mem_write(KEY_PAGE_FLAG_RAM, b"\x01")
+                uc.mem_write(KEY_UI_READY_RAM, b"\x01")
+                sp_dhl = stack_top - 24
+                uc.mem_write(sp_dhl, struct.pack("<IIIIII", 0, 0, 0, 0, 0, sentinel | 1))
+                uc.reg_write(UC_ARM_REG_SP, sp_dhl)
+                uc.reg_write(UC_ARM_REG_R0, d_view + 0x364)
+                uc.reg_write(UC_ARM_REG_R1, 0)
+                uc.reg_write(UC_ARM_REG_R4, d_view + 0x364)
+                uc.reg_write(UC_ARM_REG_R5, 2)
+                uc.reg_write(UC_ARM_REG_R6, 1)
+                uc.reg_write(UC_ARM_REG_R7, d_view + 0x98)
+                uc.reg_write(UC_ARM_REG_CPSR, 0x01000000)
+                uc.emu_start(ex.dist_hl_bl2 | 1, sentinel, count=200)
+                ok_dhl2 = (dhl_calls == [(d_view + 0x364, 0), (d_view + 0x2700, 0), (d_view + 0x2700, 1)])
+            finally:
+                uc.hook_del(h_dvhl)
+            out.append((p7_seq == [1, 2, 2] and ok_p7_orig and ok_dhl2,
+                        "KEY Mode 子页旋钮滚动与高亮实证: idx 0->%s(原厂隔离=%s) Row2高亮=%s"
+                        % (p7_seq, ok_p7_orig, ok_dhl2)))
+
+        # 6e) Encoder_Click page=7 + DistanceView::handleTickEvent 串联：KEY ON / KEY OFF / 抗重放切换，零污染 SETTINGS[2]！
+        p7_clk_fn = struct.unpack_from("<I", patched, _off(spec, ex.enc_clk_p7_slot))[0] & ~1
+        dv_tick_fn = struct.unpack_from("<I", patched, _off(spec, ex.dist_tick_slot))[0] & ~1
+        uc.mem_write(spec.settings, bytes([0, 5, 0, 3]))
+        uc.mem_write(DEDICATED_KEY_ON_RAM, b"\x00")
+        uc.mem_write(AR_ON_FLAG_RAM, b"\x00")
+        uc.mem_write(KEY_PAGE_FLAG_RAM, b"\x01")
+        uc.mem_write(KEY_UI_READY_RAM, b"\x01")
+        uc.mem_write(KEY_DIST_ENC_REQ_RAM, b"\x00")
+        uc.mem_write(spec.busy_flag, b"\x00")
+        h_d2 = uc.hook_add(UC_HOOK_CODE, _hk_dist)
+        try:
+            def _enc_confirm(idx_v: int) -> None:
+                uc.mem_write(ex.enc_state_ram, bytes([0, idx_v]))
+                uc.mem_write(FORCE_SAVE_RAM, b"\x00")
+                uc.reg_write(UC_ARM_REG_SP, stack_top)
+                uc.reg_write(UC_ARM_REG_CPSR, 0x01000000)
+                uc.emu_start(p7_clk_fn | 1, ex.enc_clk_ret, count=200)
+                uc.reg_write(UC_ARM_REG_SP, stack_top)
+                uc.reg_write(UC_ARM_REG_LR, sentinel | 1)
+                uc.reg_write(UC_ARM_REG_R0, d_view)
+                uc.reg_write(UC_ARM_REG_CPSR, 0x01000000)
+                uc.emu_start(dv_tick_fn | 1, sentinel, count=40000)
+
+            _enc_confirm(0)   # KEY ON
+            ek1 = uc.mem_read(DEDICATED_KEY_ON_RAM, 1)[0]
+            efs1 = uc.mem_read(FORCE_SAVE_RAM, 1)[0]
+            est2_1 = uc.mem_read(spec.settings + spec.dist_off, 1)[0]
+            _enc_confirm(1)   # KEY OFF
+            ek0 = uc.mem_read(DEDICATED_KEY_ON_RAM, 1)[0]
+            ear1 = 0
+            if eff_ar:
+                _enc_confirm(2)  # 抗重放 0 -> 1
+                ear1 = uc.mem_read(AR_ON_FLAG_RAM, 1)[0]
+            # KEY_PAGE=0 原厂 Trigger Dist 旋钮按下应跳原厂 enc_clk_p7_orig
+            uc.mem_write(KEY_PAGE_FLAG_RAM, b"\x00")
+            uc.mem_write(ex.enc_state_ram, bytes([0, 0]))
+            uc.reg_write(UC_ARM_REG_SP, stack_top)
+            uc.reg_write(UC_ARM_REG_CPSR, 0x01000000)
+            uc.emu_start(p7_clk_fn | 1, ex.enc_clk_p7_orig & ~1, count=200)
+            ok_p7c_orig = (uc.reg_read(UC_ARM_REG_PC) & ~1) == (ex.enc_clk_p7_orig & ~1)
+            ok_e7 = (ek1 == 1 and efs1 == 1 and est2_1 == 0 and ek0 == 0
+                     and (not eff_ar or ear1 == 1) and ok_p7c_orig
+                     and uc.mem_read(KEY_DIST_ENC_REQ_RAM, 1)[0] == 0)
+            out.append((ok_e7,
+                        "KEY Mode 子页旋钮确认+GUI Tick 实证: KEY_ON=%d->%d AR=%d FORCE_SAVE=%d SETTINGS[2]=%d(零污染!) 原厂隔离=%s"
+                        % (ek1, ek0, ear1, efs1, est2_1, ok_p7c_orig)))
+        finally:
+            uc.hook_del(h_d2)
+
     return out
 
 

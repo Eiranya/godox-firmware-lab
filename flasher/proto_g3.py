@@ -1,0 +1,276 @@
+# -*- coding: utf-8 -*-
+"""Godox G3（STM32 / AT32 USB HID IAP）刷写协议实现。
+
+完整复现并严格对齐官方 `Godox V2.0.exe` (`FUN_00407610` / `FUN_00407ff0` /
+`FUN_004072b0` / `FUN_004082e0`) 逐字节帧格式与状态机：
+- VID 0x0483 / PID 0x572B（100% 免驱 USB HID）
+- 65 字节输出报告：[0x00, 0xAA, 0x55, cmd, payload..., 0x00..., BE32(sum(frame[1:61]))]
+- 握手探测：发送 cmd=0xA0（空 payload）两次；收到 cmd=0xA1 即 V2.0 设备并解析前 32B device_id
+- 刷写序列：
+    1) 发送 1 包 65B 全 0 预同步报告 + 延时 20ms
+    2) 发送 cmd=0x00（准备/擦除）-> 等 ACK
+    3) 发送 cmd=0x02（启动传输）-> 等 ACK
+    4) 按 1024B 分块（尾部不足填 0xFF，累加和含 0xFF 填充）：
+       - Legacy: cmd = 0x04 if total_blocks <= 0xFF else (0x04 | ((idx >> 4) & 0xF0))
+                 payload = bytes([idx & 0xFF]) + BE32(blk_sum)
+       - V2.0:   cmd = 0x08
+                 payload = BE32(idx) + BE32(blk_sum)
+       - 紧跟 16 包 65B 数据报告：[0x00] + block_1024[k*64 : (k+1)*64]
+       - 等待设备 ACK 响应帧（校验 AA 55 头与 60B 累加和）
+"""
+from __future__ import annotations
+
+import struct
+import time
+from typing import Callable
+
+from flasher.firmware_probe import FirmwareInfo
+from flasher.usb_transport import HidTransport
+
+G3_REPORT_SIZE = 65      # 1B ReportID (0x00) + 64B HID payload
+G3_BLOCK_SIZE = 1024     # 每块 1024 字节 = 16 × 64 字节 HID 数据包
+G3_CMD_PREPARE = 0x00
+G3_CMD_START = 0x02
+G3_CMD_BLOCK_LEGACY = 0x04
+G3_CMD_BLOCK_V2 = 0x08
+G3_CMD_PROBE = 0xA0
+G3_RESP_PROBE_V2 = 0xA1
+
+
+class G3ProtocolError(RuntimeError):
+    """Godox G3 USB HID IAP 协议错误。"""
+
+
+def build_g3_frame(cmd: int, payload: bytes = b"") -> bytes:
+    """构造 65 字节 G3 HID 命令报告（与 Godox V2.0.exe @ 0x407610 逐字节一致）。"""
+    if len(payload) > 57:
+        raise ValueError(f"G3 命令 payload 长度不得超过 57 字节，实际 {len(payload)}")
+    buf = bytearray(G3_REPORT_SIZE)
+    buf[0] = 0x00
+    buf[1] = 0xAA
+    buf[2] = 0x55
+    buf[3] = cmd & 0xFF
+    if payload:
+        buf[4 : 4 + len(payload)] = payload
+    csum = sum(buf[1:61]) & 0xFFFFFFFF
+    struct.pack_into(">I", buf, 61, csum)
+    return bytes(buf)
+
+
+def parse_g3_response(raw: bytes) -> tuple[int, bytes] | None:
+    """解析并校验设备返回的 G3 HID 响应帧（兼容 64B 裸帧与 65B 带 0x00 ReportID 帧）。
+
+    校验通过返回 ``(resp_cmd, payload_57b)``；无效包或校验和不符返回 None。
+    """
+    if not raw:
+        return None
+    if len(raw) >= 65 and raw[0] == 0x00 and raw[1] == 0xAA and raw[2] == 0x55:
+        body = raw[1:65]
+    elif len(raw) >= 64 and raw[0] == 0xAA and raw[1] == 0x55:
+        body = raw[:64]
+    else:
+        return None
+
+    expected = sum(body[0:60]) & 0xFFFFFFFF
+    actual = struct.unpack_from(">I", body, 60)[0]
+    if actual != expected:
+        return None
+    return body[2], bytes(body[3:60])
+
+
+def build_g3_block_header(
+    block_idx: int,
+    total_blocks: int,
+    block_1024: bytes,
+    *,
+    v2_mode: bool,
+) -> bytes:
+    """构造单块 1024B 对应的块头 65B 报告（与 Godox V2.0.exe @ 0x40868A 逐字节一致）。"""
+    if len(block_1024) != G3_BLOCK_SIZE:
+        raise ValueError(f"block_1024 必须恰好 1024 字节，实际 {len(block_1024)}")
+    blk_sum = sum(block_1024) & 0xFFFFFFFF
+    if v2_mode:
+        cmd = G3_CMD_BLOCK_V2
+        payload = struct.pack(">II", block_idx & 0xFFFFFFFF, blk_sum)
+    else:
+        if total_blocks > 0xFF:
+            cmd = G3_CMD_BLOCK_LEGACY | ((block_idx >> 4) & 0xF0)
+        else:
+            cmd = G3_CMD_BLOCK_LEGACY
+        payload = bytes([block_idx & 0xFF]) + struct.pack(">I", blk_sum)
+    return build_g3_frame(cmd, payload)
+
+
+def pad_g3_block(chunk: bytes) -> bytes:
+    """将不足 1024B 的末尾数据块以 0xFF 补齐（与原厂 G3 EOF 填充规则完全一致）。"""
+    if len(chunk) == G3_BLOCK_SIZE:
+        return chunk
+    if len(chunk) > G3_BLOCK_SIZE:
+        raise ValueError(f"块长度超过 1024B: {len(chunk)}")
+    return chunk + b"\xFF" * (G3_BLOCK_SIZE - len(chunk))
+
+
+def probe_g3_device(transport: HidTransport, *, timeout_ms: int = 250) -> tuple[bool, str]:
+    """向已打开的 G3 HID 设备发送两次 `AA 55 A0` 探测帧，判定 Legacy vs V2.0。
+
+    返回 ``(is_v2, device_id)``。
+    """
+    frame = build_g3_frame(G3_CMD_PROBE)
+    # 与原厂 FUN_00407ff0 保持一致：连续发送 2 次 A0 探针
+    transport.write_report(frame)
+    transport.write_report(frame)
+
+    deadline = time.monotonic() + (timeout_ms / 1000.0)
+    while time.monotonic() < deadline:
+        rem_ms = max(10, int((deadline - time.monotonic()) * 1000))
+        raw = transport.read_report(timeout_ms=min(rem_ms, 80))
+        if not raw:
+            continue
+        parsed = parse_g3_response(raw)
+        if parsed is None:
+            continue
+        cmd, payload = parsed
+        if cmd == G3_RESP_PROBE_V2:
+            raw_id = payload[:32].split(b"\x00", 1)[0]
+            dev_id = raw_id.decode("utf-8", errors="replace")
+            return True, dev_id
+    return False, ""
+
+
+class G3Flasher:
+    """Godox G3 (USB HID IAP) 刷写状态机。"""
+
+    def __init__(self, transport: HidTransport):
+        self.tx = transport
+
+    def _drain_rx(self) -> None:
+        """清空开刷前 HID 缓冲中可能残留的旧帧。"""
+        for _ in range(8):
+            raw = self.tx.read_report(timeout_ms=5)
+            if not raw:
+                break
+
+    def _wait_ack(self, step_name: str, *, timeout_sec: float = 6.0) -> tuple[int, bytes]:
+        """等待并验证设备返回的 G3 ACK 帧（自动跳过残留的 0xA1 探针回包）。"""
+        deadline = time.monotonic() + timeout_sec
+        while time.monotonic() < deadline:
+            rem_ms = max(10, int((deadline - time.monotonic()) * 1000))
+            raw = self.tx.read_report(timeout_ms=min(rem_ms, 200))
+            if not raw:
+                continue
+            parsed = parse_g3_response(raw)
+            if parsed is None:
+                continue
+            resp_cmd, payload = parsed
+            if resp_cmd == G3_RESP_PROBE_V2:
+                # 忽略残留握手包
+                continue
+            return resp_cmd, payload
+        raise G3ProtocolError(f"G3 {step_name} 等待设备 ACK 超时（{timeout_sec:.1f}s）")
+
+    def flash(
+        self,
+        fw: FirmwareInfo,
+        *,
+        v2_mode: bool | None = None,
+        device_id: str = "",
+        force: bool = False,
+        progress_cb: Callable[[str, int, int, str], None] | None = None,
+        cancel_check: Callable[[], bool] | None = None,
+    ) -> dict[str, int | bool | str]:
+        """执行完整的 Godox G3 HID 刷写流程。"""
+        payload = fw.payload
+        total_bytes = len(payload)
+        if total_bytes <= 0:
+            raise G3ProtocolError("G3 固件有效 payload 为空")
+
+        def report(stage: str, done: int, tot: int, msg: str) -> None:
+            if progress_cb:
+                progress_cb(stage, done, tot, msg)
+
+        # 1. 若调用方未传入探测结果，自动执行 A0 握手
+        if v2_mode is None:
+            report("init", 0, total_bytes, "正在探测 G3 协议版本 (A0 握手)...")
+            v2_mode, detected_id = probe_g3_device(self.tx)
+            if not device_id:
+                device_id = detected_id
+
+        # 2. 再次安全复核 V2.0 设备与容器匹配（防绕过预检直接调用）
+        if v2_mode and not force:
+            if fw.g3_is_v2_container:
+                if device_id and device_id not in fw.g3_container_name:
+                    raise G3ProtocolError(
+                        f"G3 V2.0 设备 ID '{device_id}' 与容器内嵌名 '{fw.g3_container_name}' 不匹配"
+                    )
+            elif device_id and device_id not in fw.filename:
+                raise G3ProtocolError(
+                    f"G3 V2.0 设备 '{device_id}' 需要对应 V2.0 容器固件（或显式启用强制模式）"
+                )
+
+        total_blocks = (total_bytes + G3_BLOCK_SIZE - 1) // G3_BLOCK_SIZE
+        if not v2_mode and total_blocks > 4096:
+            raise G3ProtocolError(
+                f"G3 Legacy 协议块号上限 4096 块 (4 MiB)，当前文件需 {total_blocks} 块"
+            )
+
+        proto_label = f"G3 V2.0 ({device_id or 'A1'})" if v2_mode else "G3 Legacy"
+        report(
+            "init",
+            0,
+            total_bytes,
+            f"已锁定 {proto_label}，有效固件 {total_bytes} 字节（共 {total_blocks} 块）",
+        )
+
+        if cancel_check and cancel_check():
+            raise G3ProtocolError("刷写已在开始前取消")
+
+        self._drain_rx()
+
+        # 3. 预同步 65B 全 0 报告 + 20ms 延时（对应原厂 state 2 + state 3 的 10 ticks）
+        self.tx.write_report(bytes(G3_REPORT_SIZE))
+        time.sleep(0.02)
+
+        # 4. cmd=0x00 准备/擦除（state 4 & 5）
+        report("erase", 0, total_bytes, "发送准备/擦除指令 (cmd=0x00)...")
+        self.tx.write_report(build_g3_frame(G3_CMD_PREPARE))
+        self._wait_ack("准备/擦除 (cmd=0x00)", timeout_sec=12.0)
+
+        # 5. cmd=0x02 开始写入（state 6 & 7）
+        report("erase", 0, total_bytes, "设备擦除完成，发送开始传输指令 (cmd=0x02)...")
+        self.tx.write_report(build_g3_frame(G3_CMD_START))
+        self._wait_ack("启动传输 (cmd=0x02)", timeout_sec=6.0)
+
+        # 6. 逐 1024B 块发送（state 8 & 9）
+        sent_bytes = 0
+        for blk_idx in range(total_blocks):
+            if cancel_check and cancel_check():
+                raise G3ProtocolError("用户中止了 G3 刷写（注意：芯片已擦除，请重新完整刷入）")
+
+            raw_chunk = payload[blk_idx * G3_BLOCK_SIZE : (blk_idx + 1) * G3_BLOCK_SIZE]
+            block_1024 = pad_g3_block(raw_chunk)
+            hdr_frame = build_g3_block_header(blk_idx, total_blocks, block_1024, v2_mode=v2_mode)
+
+            # 发块头
+            self.tx.write_report(hdr_frame)
+            # 连发 16 包 65B 数据报告
+            for sub in range(16):
+                pkt = b"\x00" + block_1024[sub * 64 : (sub + 1) * 64]
+                self.tx.write_report(pkt)
+
+            # 等该块 ACK
+            self._wait_ack(f"第 {blk_idx + 1}/{total_blocks} 块", timeout_sec=6.0)
+            sent_bytes = min(total_bytes, (blk_idx + 1) * G3_BLOCK_SIZE)
+            report(
+                "write",
+                sent_bytes,
+                total_bytes,
+                f"正在写入 {proto_label} ({blk_idx + 1}/{total_blocks} 块 · {sent_bytes}/{total_bytes} 字节)",
+            )
+
+        report("done", total_bytes, total_bytes, f"{proto_label} 刷写成功")
+        return {
+            "bytes_written": total_bytes,
+            "blocks": total_blocks,
+            "v2_mode": v2_mode,
+            "device_id": device_id,
+        }

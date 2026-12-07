@@ -170,9 +170,14 @@ def _effective_power_mode(norm_opts: dict) -> str | None:
     return None
 
 
-def _ad600_orig_bytes(va: int, length: int) -> bytes:
+def _ad600_orig_bytes(va: int, length: int, *, allow_missing: bool = False) -> bytes:
     import dfuse
-    fw_path = os.path.join(os.path.dirname(_KEYPATCH_DIR), DEVICE["image"])
+    root = os.environ.get("GODOX_DATA_DIR") or os.path.dirname(_KEYPATCH_DIR)
+    fw_path = os.path.join(root, DEVICE["image"])
+    if not os.path.isfile(fw_path):
+        if allow_missing:
+            return b""
+        raise FileNotFoundError(f"缺少 AD600Pro 原厂固件: {fw_path}")
     with open(fw_path, "rb") as f:
         pay = dfuse.unpack_dfu(f.read())["targets"][0]["elements"][0]["data"]
     off = va - fam.BASE
@@ -2089,23 +2094,27 @@ def _ad600pro_extra_verify(spec: fam.ModelSpec, patched_pay: bytes, orig_pay: by
     return results
 
 
-AR_SPEC = fam.Cc2500ArSpec(
-    role="rx",
-    ar_ram=0x20001840,
-    cc_init_va=0x0800DED6,
-    orig_cc_init=_ad600_orig_bytes(0x0800DED6, 376),
-    set_ch_va=0x0800CA88,
-    orig_set_ch=_ad600_orig_bytes(0x0800CA88, 60),
-    freq_tbl_va=0x08013922,
-    spi_wr_va=0x0800E1E8,
-    spi_rd_va=0x0800E1A4,
-    orig_write_reg=_ad600_orig_bytes(0x0800E10E, 12),
-    cave2_va=_ERR_CAVE2_VA,
-    orig_cave2=_ad600_orig_bytes(_ERR_CAVE2_VA, _ERR_DISP_END - _ERR_CAVE2_VA),
-    rx_fifo_va=0x0800E07C,
-    arm_1a_va=0x0800C29E,
-    arm_1a_mode="r4_r3_mov1",
-)
+def _build_ar_spec(*, allow_missing: bool = False) -> fam.Cc2500ArSpec:
+    return fam.Cc2500ArSpec(
+        role="rx",
+        ar_ram=0x20001840,
+        cc_init_va=0x0800DED6,
+        orig_cc_init=_ad600_orig_bytes(0x0800DED6, 376, allow_missing=allow_missing),
+        set_ch_va=0x0800CA88,
+        orig_set_ch=_ad600_orig_bytes(0x0800CA88, 60, allow_missing=allow_missing),
+        freq_tbl_va=0x08013922,
+        spi_wr_va=0x0800E1E8,
+        spi_rd_va=0x0800E1A4,
+        orig_write_reg=_ad600_orig_bytes(0x0800E10E, 12, allow_missing=allow_missing),
+        cave2_va=_ERR_CAVE2_VA,
+        orig_cave2=_ad600_orig_bytes(_ERR_CAVE2_VA, _ERR_DISP_END - _ERR_CAVE2_VA, allow_missing=allow_missing),
+        rx_fifo_va=0x0800E07C,
+        arm_1a_va=0x0800C29E,
+        arm_1a_mode="r4_r3_mov1",
+    )
+
+
+AR_SPEC = _build_ar_spec(allow_missing=True)
 
 SPEC = fam.ModelSpec(
     device=DEVICE,
@@ -2149,9 +2158,19 @@ SPEC = fam.ModelSpec(
 )
 
 
+def _ensure_ar_spec() -> None:
+    global AR_SPEC, SPEC
+    if not AR_SPEC.orig_cc_init:
+        from dataclasses import replace
+        AR_SPEC = _build_ar_spec(allow_missing=False)
+        SPEC = replace(SPEC, ar_spec=AR_SPEC)
+
+
 def apply(data: bytes, key: int, options: dict | None = None) -> tuple[bytes, list[dict]]:
+    _ensure_ar_spec()
     return fam.apply_model(SPEC, data, key, options=options)
 
 
 def verify(patched: bytes, key: int, options: dict | None = None) -> list[tuple[bool, str]]:
+    _ensure_ar_spec()
     return fam.verify_model(SPEC, patched, key, options=options)

@@ -135,6 +135,44 @@
       scanDevices: [],
       lastPulse: null,
       brandCounter: 0
+    },
+    flasher: {
+      bound: false,
+      scanning: false,
+      watchUsb: true,
+      autoFlash: false,
+      watchTimer: null,
+      countdownTimer: null,
+      countdownTarget: null,
+      sourceMode: 'direct',
+      directKind: 'patch',
+      directDeviceId: '',
+      directSearch: '',
+      pickerOpen: false,
+      pickerSeries: 'all',
+      directKey: '',
+      unified: {
+        min_power: '1024',
+        max_power: '1.1',
+        anti_replay: true,
+        touch_ui: true,
+        led_suite: true,
+        usb_trigger: true,
+        tx_id: '0'
+      },
+      queue: [],
+      done: [],
+      flashedHwKeys: {},
+      skippedAutoHwKeys: {},
+      activeFlashTarget: null,
+      devices: [],
+      selectedDeviceId: '',
+      token: '',
+      source: '',
+      firmware: null,
+      compatibility: {},
+      job: null,
+      pollTimer: null
     }
   };
 
@@ -572,6 +610,13 @@
     }
     if (els.btnGenerate) {
       els.btnGenerate.disabled = !(n > 0 && state.key.valid) || state.generating;
+    }
+    if (els.btnDirectFlash) {
+      els.btnDirectFlash.disabled = !(n >= 1 && state.key.valid) || state.generating;
+      var dfLbl = $('direct-flash-label');
+      if (dfLbl) {
+        dfLbl.textContent = n > 1 ? ('导入自动连刷队列 (' + n + ' 台)') : '免导出 · 一键直刷';
+      }
     }
     if (els.generateHint) {
       var autoFetchCnt = 0;
@@ -1281,6 +1326,9 @@
       els.btnGenerate.disabled = on || !(state.selected.size > 0 && state.key.valid);
       els.btnGenerate.classList.toggle('spinning', on);
     }
+    if (els.btnDirectFlash) {
+      els.btnDirectFlash.disabled = on || !(state.selected.size === 1 && state.key.valid);
+    }
     if (els.generateLabel) els.generateLabel.textContent = on ? '正在生成…' : '生成并导出';
     syncWizardGates();
   }
@@ -1528,6 +1576,7 @@
               '<span class="file-toggle-hint" aria-hidden="true">展开</span>' +
             '</div>' +
             '<div class="file-actions">' +
+              '<button type="button" class="btn btn-primary btn-sm btn-file-flash" data-build-id="' + esc(build.id) + '" data-filename="' + esc(f.filename) + '" title="送入 G1-G3 刷机台直刷">' + ico('usb', 14) + '<span>直刷</span></button>' +
               '<a class="btn btn-soft btn-sm" data-testid="download-link" href="' + esc(f.download || '#') + '"' +
                 ' download title="下载固件">' + svg(ICON.download) + '<span>下载固件</span></a>' +
             '</div>' +
@@ -1601,11 +1650,19 @@
         if (hint) hint.textContent = open ? '收起' : '展开';
       }
       head.addEventListener('click', function (ev) {
-        if (ev.target.closest && ev.target.closest('a[href]')) return;
+        if (ev.target.closest && ev.target.closest('a[href], button')) return;
         toggle();
       });
       head.addEventListener('keydown', function (ev) {
         if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); toggle(); }
+      });
+    });
+    Array.prototype.forEach.call(els.resultRoot.querySelectorAll('.btn-file-flash'), function (btn) {
+      btn.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        var bid = btn.getAttribute('data-build-id') || '';
+        var fn = btn.getAttribute('data-filename') || '';
+        if (bid && fn) openFlasherWithBuild(bid, fn);
       });
     });
     // 演示模式下拦截下载
@@ -1751,8 +1808,12 @@
       var ids = {};
       state.devices.forEach(function (d) { ids[d.id] = true; });
       state.selected.forEach(function (id) { if (!ids[id]) state.selected.delete(id); });
+      state.flasher.queue = (state.flasher.queue || []).filter(function (id) { return !!ids[id]; });
+      state.flasher.done = (state.flasher.done || []).filter(function (id) { return !!ids[id]; });
       renderKeyRules(state.keyRules);
       renderDevices();
+      renderFlasherDirectOptions();
+      renderFlasherQueue();
       if (els.deviceCount) els.deviceCount.textContent = String(state.devices.length);
       updateFwSyncStatus();
       setStatus('online', '服务已连接');
@@ -1975,6 +2036,7 @@
     if (els.btnRandom) els.btnRandom.addEventListener('click', randomKey);
     if (els.btnDerive) els.btnDerive.addEventListener('click', openDeriveModal);
     if (els.btnGenerate) els.btnGenerate.addEventListener('click', generate);
+    if (els.btnDirectFlash) els.btnDirectFlash.addEventListener('click', directFlashFromWizard);
     if (els.optVerify) els.optVerify.addEventListener('change', updateOptionSummary);
     if (els.optContainer) els.optContainer.addEventListener('change', updateOptionSummary);
     if (els.btnRefreshHistory) els.btnRefreshHistory.addEventListener('click', function () {
@@ -2146,10 +2208,11 @@
   }
 
   function setView(viewName) {
-    var next = (viewName === 'catalog' || viewName === 'synergy') ? viewName : 'studio';
+    var next = (viewName === 'catalog' || viewName === 'synergy' || viewName === 'flasher') ? viewName : 'studio';
     state.activeView = next;
     var views = {
       studio: $('view-studio'),
+      flasher: $('view-flasher'),
       synergy: $('view-synergy'),
       catalog: $('view-catalog')
     };
@@ -2163,10 +2226,20 @@
         tab.setAttribute('aria-selected', on ? 'true' : 'false');
       });
     }
+    if (next !== 'flasher') {
+      stopFlasherWatch();
+      cancelFlasherCountdown();
+    }
     if (next === 'catalog') {
       renderCatalog();
     } else if (next === 'synergy') {
       loadSynergy(false);
+    } else if (next === 'flasher') {
+      renderFlasherDirectOptions();
+      renderFlasherQueue();
+      renderFlasherQuickBuilds();
+      flasherScanDevices(false, null, true);
+      startFlasherWatch();
     }
     try { window.scrollTo({ top: 0, behavior: 'smooth' }); } catch (e) { window.scrollTo(0, 0); }
   }
@@ -3120,6 +3193,1600 @@
     });
   }
 
+  /* ------------------------------------------------------ G1-G3 统一刷机台 */
+  var FL_PREFS_KEY = 'godox_flasher_cfg_v2';
+  var FL_STAGE_LABELS = {
+    idle: '待命',
+    init: '初始化',
+    erase: '擦除中',
+    write: '写入中',
+    verify: '校验中',
+    reset: '重启中',
+    done: '完成',
+    error: '失败',
+    cancelled: '已中止'
+  };
+
+  function deviceExpectedProtocol(dev) {
+    if (!dev) return 'G3';
+    var img = String((dev.firmware && dev.firmware.path) || dev.image || dev.out_name || '').toLowerCase();
+    if (img.endsWith('.fri')) return 'G1';
+    if (img.endsWith('.dfu')) return 'G2';
+    return 'G3';
+  }
+
+  function flasherIsJobActive() {
+    var j = state.flasher.job;
+    return !!(j && (j.status === 'running' || j.status === 'queued'));
+  }
+
+  function isFlasherUnifiedReady() {
+    if (state.flasher.directKind === 'stock') return true;
+    return /^[0-9A-Fa-f]{1,4}$/.test((state.flasher.directKey || '').trim());
+  }
+
+  function loadFlasherPrefs() {
+    try {
+      var raw = window.localStorage.getItem(FL_PREFS_KEY);
+      if (!raw) return;
+      var saved = JSON.parse(raw);
+      if (!saved || typeof saved !== 'object') return;
+      if (saved.directKind === 'stock' || saved.directKind === 'patch') {
+        state.flasher.directKind = saved.directKind;
+      }
+      if (typeof saved.directKey === 'string') {
+        state.flasher.directKey = saved.directKey.replace(/[^0-9a-fA-F]/g, '').toUpperCase().slice(0, 4);
+      }
+      if (typeof saved.watchUsb === 'boolean') state.flasher.watchUsb = saved.watchUsb;
+      if (typeof saved.autoFlash === 'boolean') state.flasher.autoFlash = saved.autoFlash;
+      if (saved.unified && typeof saved.unified === 'object') {
+        var legacyPwr = saved.unified.power_ext !== false;
+        var minP = String(saved.unified.min_power || (legacyPwr ? '1024' : 'stock'));
+        if (['stock', '512', '1024', '8192'].indexOf(minP) === -1) minP = '1024';
+        var maxP = String(saved.unified.max_power || (legacyPwr ? '1.1' : 'stock'));
+        if (['stock', '1.1', '1.3'].indexOf(maxP) === -1) maxP = '1.1';
+        state.flasher.unified = {
+          min_power: minP,
+          max_power: maxP,
+          anti_replay: saved.unified.anti_replay !== false,
+          touch_ui: saved.unified.touch_ui !== false,
+          led_suite: saved.unified.led_suite !== false,
+          usb_trigger: saved.unified.usb_trigger !== false,
+          tx_id: String(saved.unified.tx_id || '0')
+        };
+      }
+      if (Array.isArray(saved.queue)) {
+        var seen = {};
+        state.flasher.queue = saved.queue.filter(function (id) {
+          var s = String(id || '');
+          if (!s || seen[s]) return false;
+          seen[s] = true;
+          return true;
+        });
+      }
+    } catch (e) {}
+  }
+
+  function saveFlasherPrefs() {
+    try {
+      window.localStorage.setItem(FL_PREFS_KEY, JSON.stringify({
+        directKind: state.flasher.directKind,
+        directKey: state.flasher.directKey,
+        watchUsb: state.flasher.watchUsb,
+        autoFlash: state.flasher.autoFlash,
+        unified: state.flasher.unified,
+        queue: state.flasher.queue
+      }));
+    } catch (e) {}
+  }
+
+  function syncFlasherUnifiedDOM() {
+    var watchEl = $('fl-opt-watch');
+    var autoEl = $('fl-opt-autoflash');
+    var keyEl = $('fl-direct-key');
+    var minPwrEl = $('fl-cfg-minpwr');
+    var maxPwrEl = $('fl-cfg-maxpwr');
+    var txEl = $('fl-cfg-txid');
+    var arEl = $('fl-cfg-ar');
+    var touchEl = $('fl-cfg-touch');
+    var ledEl = $('fl-cfg-led');
+    var usbTrigEl = $('fl-cfg-usbtrig');
+    var keyRow = $('fl-direct-key-row');
+    var chips = $('fl-feature-chips');
+    var odWarn = $('fl-cfg-od-warn');
+
+    if (watchEl) watchEl.checked = !!state.flasher.watchUsb;
+    if (autoEl) autoEl.checked = !!state.flasher.autoFlash;
+    if (keyEl && keyEl.value !== (state.flasher.directKey || '')) keyEl.value = state.flasher.directKey || '';
+    var u = state.flasher.unified || {};
+    if (minPwrEl) minPwrEl.value = String(u.min_power || '1024');
+    if (maxPwrEl) {
+      maxPwrEl.value = String(u.max_power || '1.1');
+      maxPwrEl.classList.toggle('is-danger', u.max_power === '1.3');
+    }
+    if (txEl) txEl.value = String(u.tx_id || '0');
+    if (arEl) arEl.checked = u.anti_replay !== false;
+    if (touchEl) touchEl.checked = u.touch_ui !== false;
+    if (ledEl) ledEl.checked = u.led_suite !== false;
+    if (usbTrigEl) usbTrigEl.checked = u.usb_trigger !== false;
+
+    var isStock = state.flasher.directKind === 'stock';
+    if (keyRow) keyRow.classList.toggle('hidden', isStock);
+    if (chips) chips.classList.toggle('hidden', isStock);
+    if (odWarn) odWarn.classList.toggle('hidden', isStock || u.max_power !== '1.3');
+    Array.prototype.forEach.call(document.querySelectorAll('[data-fl-kind]'), function (b) {
+      b.classList.toggle('is-active', b.getAttribute('data-fl-kind') === state.flasher.directKind);
+    });
+    updateFlasherWatchPill();
+  }
+
+  function updateFlasherWatchPill() {
+    var pill = $('fl-watch-pill');
+    if (!pill) return;
+    if (state.mock) {
+      pill.textContent = '演示模式';
+    } else if (flasherIsJobActive()) {
+      pill.textContent = '刷写中暂停侦测';
+    } else if (!state.flasher.watchUsb) {
+      pill.textContent = '手动扫描';
+    } else if (state.flasher.autoFlash) {
+      pill.textContent = '自动侦测 · 识别即刷';
+    } else {
+      pill.textContent = '自动侦测中';
+    }
+  }
+
+  function startFlasherWatch() {
+    stopFlasherWatch();
+    updateFlasherWatchPill();
+    if (state.mock || !state.flasher.watchUsb || state.activeView !== 'flasher') return;
+    state.flasher.watchTimer = setInterval(function () {
+      if (state.activeView !== 'flasher' || !state.flasher.watchUsb) {
+        stopFlasherWatch();
+        return;
+      }
+      if (flasherIsJobActive() || state.flasher.scanning) return;
+      flasherScanDevices(false, null, true);
+    }, 2000);
+  }
+
+  function stopFlasherWatch() {
+    if (state.flasher.watchTimer) {
+      clearInterval(state.flasher.watchTimer);
+      state.flasher.watchTimer = null;
+    }
+    updateFlasherWatchPill();
+  }
+
+  function cancelFlasherCountdown(markSkipped) {
+    if (state.flasher.countdownTimer) {
+      clearInterval(state.flasher.countdownTimer);
+      state.flasher.countdownTimer = null;
+    }
+    var target = state.flasher.countdownTarget;
+    if (markSkipped && target && target.hwKey) {
+      if (!state.flasher.skippedAutoHwKeys) state.flasher.skippedAutoHwKeys = {};
+      state.flasher.skippedAutoHwKeys[target.hwKey] = true;
+    }
+    state.flasher.countdownTarget = null;
+    renderFlasherCountdownBanner();
+  }
+
+  function renderFlasherCountdownBanner() {
+    var el = $('fl-countdown-banner');
+    if (!el) return;
+    var t = state.flasher.countdownTarget;
+    if (!t) {
+      el.classList.add('hidden');
+      el.innerHTML = '';
+      return;
+    }
+    var modeTxt = state.flasher.directKind === 'stock'
+      ? '原厂恢复'
+      : ('0x' + (state.flasher.directKey || '').toUpperCase());
+    el.classList.remove('hidden');
+    el.innerHTML =
+      '<span>' + ico('bolt', 14) + ' 识别到 <b>' + esc(t.model) + '</b>（' + esc(t.protocol) + ' · ' + esc(modeTxt) + '），' +
+        t.remaining + ' 秒后自动刷入</span>' +
+      '<div class="fl-match-actions">' +
+        '<button type="button" class="btn btn-primary btn-xs" id="btn-fl-cd-now">立即开刷</button>' +
+        '<button type="button" class="btn btn-ghost btn-xs" id="btn-fl-cd-cancel">取消</button>' +
+      '</div>';
+    var btnNow = el.querySelector('#btn-fl-cd-now');
+    var btnCan = el.querySelector('#btn-fl-cd-cancel');
+    if (btnNow) {
+      btnNow.addEventListener('click', function () {
+        var cur = state.flasher.countdownTarget;
+        cancelFlasherCountdown(false);
+        if (cur) flasherRunDirect(cur.deviceId, cur.usbId);
+      });
+    }
+    if (btnCan) {
+      btnCan.addEventListener('click', function () {
+        cancelFlasherCountdown(true);
+        toast('info', '已取消本次自动开刷', '可点击设备卡中的按钮手动刷入，或重新插拔数据线。');
+      });
+    }
+  }
+
+  function evaluateAutoFlash() {
+    if (state.activeView !== 'flasher' || state.flasher.sourceMode !== 'direct' || !state.flasher.autoFlash || flasherIsJobActive() || !isFlasherUnifiedReady()) {
+      if (state.flasher.countdownTarget) cancelFlasherCountdown(false);
+      return;
+    }
+    var devs = state.flasher.devices || [];
+    var flashedMap = state.flasher.flashedHwKeys || {};
+    var skippedMap = state.flasher.skippedAutoHwKeys || {};
+    var candidate = null;
+    for (var i = 0; i < devs.length; i++) {
+      var d = devs[i];
+      var m = d.match;
+      var hwKey = d.hardware_key || d.id;
+      if (d.driver_status !== 'ready' || !m || !m.auto_flash_safe || !m.matched_device_id) continue;
+      if (m.already_done || flashedMap[hwKey] || skippedMap[hwKey]) continue;
+      candidate = {
+        deviceId: m.matched_device_id,
+        model: m.matched_model || m.matched_device_id,
+        protocol: d.protocol,
+        usbId: d.id,
+        hwKey: hwKey
+      };
+      break;
+    }
+    if (!candidate) {
+      if (state.flasher.countdownTarget) cancelFlasherCountdown(false);
+      return;
+    }
+    var cur = state.flasher.countdownTarget;
+    if (cur && cur.hwKey === candidate.hwKey && cur.deviceId === candidate.deviceId) {
+      return;
+    }
+    cancelFlasherCountdown(false);
+    state.flasher.countdownTarget = {
+      deviceId: candidate.deviceId,
+      model: candidate.model,
+      protocol: candidate.protocol,
+      usbId: candidate.usbId,
+      hwKey: candidate.hwKey,
+      remaining: 2
+    };
+    renderFlasherCountdownBanner();
+    state.flasher.countdownTimer = setInterval(function () {
+      var t = state.flasher.countdownTarget;
+      if (!t || state.activeView !== 'flasher' || !state.flasher.autoFlash || flasherIsJobActive()) {
+        cancelFlasherCountdown(false);
+        return;
+      }
+      t.remaining -= 1;
+      if (t.remaining <= 0) {
+        var runTarget = { deviceId: t.deviceId, usbId: t.usbId };
+        cancelFlasherCountdown(false);
+        flasherRunDirect(runTarget.deviceId, runTarget.usbId);
+      } else {
+        renderFlasherCountdownBanner();
+      }
+    }, 1000);
+  }
+
+  function setFlasherSourceMode(mode) {
+    state.flasher.sourceMode = (mode === 'file') ? 'file' : 'direct';
+    var isDirect = state.flasher.sourceMode === 'direct';
+    var dp = $('fl-direct-panel');
+    var fp = $('fl-file-panel');
+    if (dp) dp.classList.toggle('hidden', !isDirect);
+    if (fp) fp.classList.toggle('hidden', isDirect);
+    Array.prototype.forEach.call(document.querySelectorAll('[data-fl-src]'), function (b) {
+      b.classList.toggle('is-active', b.getAttribute('data-fl-src') === state.flasher.sourceMode);
+    });
+    if (!isDirect) cancelFlasherCountdown(false);
+    renderFlasherDevices();
+    renderFlasherFirmware();
+    renderFlasherCompatibility();
+  }
+
+  function setFlasherDirectKind(kind) {
+    state.flasher.directKind = (kind === 'stock') ? 'stock' : 'patch';
+    saveFlasherPrefs();
+    syncFlasherUnifiedDOM();
+    renderFlasherDevices();
+    renderFlasherQueue();
+    renderFlasherCompatibility();
+    evaluateAutoFlash();
+  }
+
+  function flasherAddToQueue(devId, quiet) {
+    if (!devId || !deviceById(devId)) return false;
+    if (state.flasher.queue.indexOf(devId) !== -1) {
+      if (!quiet) toast('info', '已在待刷队列', (deviceById(devId).model || devId) + ' 已在队列中');
+      return false;
+    }
+    state.flasher.queue.push(devId);
+    saveFlasherPrefs();
+    renderFlasherPicker();
+    renderFlasherQueue();
+    if (!quiet) flasherScanDevices(false, null, true);
+    return true;
+  }
+
+  function flasherRemoveFromQueue(devId) {
+    state.flasher.queue = state.flasher.queue.filter(function (id) { return id !== devId; });
+    state.flasher.done = state.flasher.done.filter(function (id) { return id !== devId; });
+    saveFlasherPrefs();
+    renderFlasherPicker();
+    renderFlasherQueue();
+    flasherScanDevices(false, null, true);
+  }
+
+  function flasherToggleInQueue(devId) {
+    if (!devId) return;
+    if (state.flasher.queue.indexOf(devId) !== -1) {
+      flasherRemoveFromQueue(devId);
+    } else {
+      flasherAddToQueue(devId, false);
+    }
+  }
+
+  /* 推算当前统一配置在该机型上实际生效的精简参数标（用于队列卡片实时透视） */
+  function flasherEffectiveCapsForDevice(dev) {
+    if (!dev) return [];
+    if (state.flasher.directKind === 'stock') {
+      return [{ text: '原厂恢复', cls: '' }];
+    }
+    var u = state.flasher.unified || {};
+    var opts = normalizeDeviceOptions(dev);
+    var has = {};
+    opts.forEach(function (o) { has[optionIdOf(o)] = o; });
+    var caps = [];
+
+    // 最低功率
+    var minP = u.min_power || '1024';
+    if (minP === '8192' && has.unlock_8192) {
+      caps.push({ text: '1/8192', cls: 'is-pwr' });
+    } else if ((minP === '8192' || minP === '1024') && has.unlock_1024) {
+      caps.push({ text: '1/1024', cls: 'is-pwr' });
+    } else if (minP === '512' && has.unlock_512) {
+      caps.push({ text: '1/512', cls: 'is-pwr' });
+    } else if (has.unlock_1024 || has.unlock_512 || has.unlock_8192) {
+      caps.push({ text: '原厂最低', cls: '' });
+    }
+
+    // 最高功率
+    var maxP = u.max_power || '1.1';
+    if (maxP === '1.3' && has.overdrive_level) {
+      caps.push({ text: '1.3/1', cls: 'is-hot' });
+    } else if ((maxP === '1.3' || maxP === '1.1') && has.overdrive_11) {
+      caps.push({ text: '1.1/1', cls: 'is-pwr' });
+    } else if (has.overdrive_11) {
+      caps.push({ text: '1/1', cls: '' });
+    }
+
+    // 抗重放 + TX_ID
+    if (has.anti_replay && u.anti_replay !== false) {
+      caps.push({ text: has.tx_id ? ('AR·TX' + (u.tx_id || '0')) : 'AR', cls: '' });
+    }
+    if ((has.led_mgr || has.led_prog || has.led_flash_mode) && u.led_suite !== false) {
+      caps.push({ text: 'LED', cls: '' });
+    }
+    if (has.usb_trigger && u.usb_trigger !== false) {
+      caps.push({ text: 'USB触发', cls: '' });
+    }
+    return caps;
+  }
+
+  function flasherFilteredPickerDevices() {
+    var q = (state.flasher.directSearch || '').trim().toLowerCase();
+    var series = state.flasher.pickerSeries || 'all';
+    return (state.devices || []).filter(function (d) {
+      if (!q && series !== 'all' && !deviceSeriesMatch(d, series)) return false;
+      if (!q) return true;
+      var hay = ((d.id || '') + ' ' + (d.model || '') + ' ' + (d.name || '') + ' ' + deviceExpectedProtocol(d)).toLowerCase();
+      return q.split(/\s+/).every(function (tok) { return hay.indexOf(tok) !== -1; });
+    });
+  }
+
+  function renderFlasherPicker() {
+    var drawer = $('fl-picker-drawer');
+    var grid = $('fl-picker-grid');
+    var clearBtn = $('btn-fl-search-clear');
+    var toggleBtn = $('btn-fl-picker-toggle');
+    var q = (state.flasher.directSearch || '').trim();
+    var show = !!state.flasher.pickerOpen || q.length > 0;
+
+    if (clearBtn) clearBtn.classList.toggle('hidden', q.length === 0);
+    if (toggleBtn) {
+      toggleBtn.setAttribute('aria-expanded', show ? 'true' : 'false');
+      toggleBtn.classList.toggle('is-active', !!state.flasher.pickerOpen);
+    }
+    if (!drawer || !grid) return;
+    drawer.classList.toggle('hidden', !show);
+    if (!show) return;
+
+    var seriesBar = $('fl-picker-series');
+    if (seriesBar) {
+      seriesBar.classList.toggle('hidden', q.length > 0);
+      Array.prototype.forEach.call(seriesBar.querySelectorAll('[data-fl-series]'), function (b) {
+        b.classList.toggle('is-active', b.getAttribute('data-fl-series') === state.flasher.pickerSeries);
+      });
+    }
+
+    var list = flasherFilteredPickerDevices();
+    if (!list.length) {
+      grid.innerHTML = '<div class="fl-picker-empty">未找到匹配机型，可换个关键词（如 X3 / AD200 / V1）</div>';
+      return;
+    }
+    var qSet = {};
+    (state.flasher.queue || []).forEach(function (id) { qSet[id] = true; });
+    grid.innerHTML = list.slice(0, 60).map(function (d) {
+      var proto = deviceExpectedProtocol(d);
+      var protoCls = proto === 'G2' ? 'is-g2' : proto === 'G3' ? 'is-g3' : '';
+      var inQ = !!qSet[d.id];
+      return '' +
+        '<button type="button" class="fl-pick-item' + (inQ ? ' is-queued' : '') + '" data-pick-dev="' + esc(d.id) + '" title="' + esc((d.name || d.model) + (inQ ? '（点击移出队列）' : '（点击加入队列）')) + '">' +
+          '<span class="fl-proto-tag ' + protoCls + '">' + esc(proto) + '</span>' +
+          '<span class="fl-pick-body">' +
+            '<span class="fl-pick-name">' + esc(d.model || d.name || d.id) + '</span>' +
+            '<span class="fl-pick-sub">' + esc((d.firmware_version || '') + (d.firmware && d.firmware.matches ? ' · 就绪' : ' · 自动拉取')) + '</span>' +
+          '</span>' +
+          '<span class="fl-pick-mark">' + ico(inQ ? 'check' : 'plus', 12) + '</span>' +
+        '</button>';
+    }).join('');
+  }
+
+  function renderFlasherQueue() {
+    var listEl = $('fl-queue-list');
+    var protoEl = $('fl-fw-proto');
+    var barEl = $('fl-queue-bar');
+    var barTitle = $('fl-queue-bar-title');
+    var q = state.flasher.queue || [];
+    var doneSet = {};
+    (state.flasher.done || []).forEach(function (id) { doneSet[id] = true; });
+    var matchedSet = {};
+    (state.flasher.devices || []).forEach(function (d) {
+      if (d.match && d.match.matched_device_id) matchedSet[d.match.matched_device_id] = d;
+    });
+
+    var doneCount = 0;
+    q.forEach(function (id) { if (doneSet[id]) doneCount += 1; });
+    if (state.flasher.sourceMode === 'direct' && protoEl) {
+      protoEl.textContent = q.length ? (doneCount + ' / ' + q.length) : '0 台';
+    }
+    if (barEl) barEl.classList.toggle('hidden', q.length === 0);
+    if (barTitle) barTitle.textContent = '待刷清单 · ' + q.length + ' 台（已完成 ' + doneCount + '）';
+    if (!listEl) return;
+
+    if (!q.length) {
+      listEl.innerHTML =
+        '<div class="syn-empty">' +
+          '<strong>队列为空</strong>' +
+          '<span>在上方搜索机型点击加入，或点「选机型 / 导入已选」；G3 V2.0 新机可直接插线识别</span>' +
+        '</div>';
+      return;
+    }
+
+    listEl.innerHTML = q.map(function (id) {
+      var dev = deviceById(id);
+      if (!dev) return '';
+      var proto = deviceExpectedProtocol(dev);
+      var protoCls = proto === 'G2' ? 'is-g2' : proto === 'G3' ? 'is-g3' : '';
+      var isDone = !!doneSet[id];
+      var matchUsb = matchedSet[id] || null;
+      var ready = dev.firmware && dev.firmware.matches;
+      var verTxt = (dev.firmware_version || '') + (ready ? '' : ' · 自动拉取');
+      var caps = flasherEffectiveCapsForDevice(dev);
+      var capsHtml = caps.length
+        ? ('<div class="fl-q-caps">' + caps.map(function (c) {
+            return '<span class="fl-q-cap ' + esc(c.cls) + '">' + esc(c.text) + '</span>';
+          }).join('') + '</div>')
+        : '';
+      var badgeCls = isDone ? 'is-done' : (matchUsb ? 'is-matched' : '');
+      var badgeTxt = isDone ? '已刷完' : (matchUsb ? '已识别' : '待接入');
+      return '' +
+        '<div class="fl-q-item' + (isDone ? ' is-done' : (matchUsb ? ' is-matched' : '')) + '" data-q-id="' + esc(id) + '">' +
+          '<span class="fl-proto-tag ' + protoCls + '">' + esc(proto) + '</span>' +
+          '<div class="fl-q-info">' +
+            '<div class="fl-q-head">' +
+              '<span class="fl-q-name">' + esc(dev.model || dev.name || id) + '</span>' +
+              '<span class="fl-q-ver">' + esc(verTxt) + '</span>' +
+            '</div>' +
+            capsHtml +
+          '</div>' +
+          '<span class="fl-q-badge ' + badgeCls + '">' + esc(badgeTxt) + '</span>' +
+          '<div class="fl-q-actions">' +
+            '<button type="button" class="btn btn-soft btn-xs" data-q-flash="' + esc(id) + '"' + (matchUsb ? (' data-q-usb="' + esc(matchUsb.id) + '"') : '') + ' title="按当前统一配置直刷此机型">直刷</button>' +
+            '<button type="button" class="btn btn-ghost btn-xs" data-q-remove="' + esc(id) + '" aria-label="从队列移除">' + ico('close', 12) + '</button>' +
+          '</div>' +
+        '</div>';
+    }).join('');
+  }
+
+  function renderFlasherDirectOptions() {
+    var keyInput = $('fl-direct-key');
+    if (keyInput && !state.flasher.directKey && state.key && state.key.hex) {
+      state.flasher.directKey = state.key.hex.replace(/^0x/i, '');
+      keyInput.value = state.flasher.directKey;
+    }
+    renderFlasherPicker();
+    renderFlasherQueue();
+    renderFlasherCompatibility();
+  }
+
+  function updateFlasherDirectMeta() {
+    // 队列计数与生效参数已直接内联在队列卡中呈现
+  }
+
+  function directFlashFromWizard() {
+    if (state.selected.size < 1 || !state.key.valid) return;
+    var pickedIds = Array.from(state.selected);
+    state.flasher.directKind = 'patch';
+    state.flasher.directKey = (state.key.hex || '').replace(/^0x/i, '');
+    state.flasher.directDeviceId = pickedIds[0];
+
+    // 将定制页勾选的设备同步到刷机队列
+    if (pickedIds.length > 1) {
+      state.flasher.queue = pickedIds.slice();
+      state.flasher.done = [];
+      state.flasher.flashedHwKeys = {};
+      state.flasher.skippedAutoHwKeys = {};
+    } else {
+      if (state.flasher.queue.indexOf(pickedIds[0]) === -1) {
+        state.flasher.queue.unshift(pickedIds[0]);
+      }
+      state.flasher.done = state.flasher.done.filter(function (id) { return id !== pickedIds[0]; });
+    }
+    saveFlasherPrefs();
+    syncFlasherUnifiedDOM();
+    setFlasherSourceMode('direct');
+    setView('flasher');
+    renderFlasherQueue();
+
+    if (pickedIds.length > 1) {
+      toast('success', '已导入 ' + pickedIds.length + ' 台设备到连刷队列', '统一密钥 0x' + state.flasher.directKey + ' 已同步，依次接入设备即可自动识别刷写。');
+      flasherScanDevices(false);
+      return;
+    }
+
+    var singleId = pickedIds[0];
+    flasherScanDevices(false, function () {
+      var activeOpts = collectNonDefaultOptions();
+      var devOpts = (activeOpts && activeOpts[singleId]) || undefined;
+      var devs = state.flasher.devices || [];
+      var targetProto = deviceExpectedProtocol(deviceById(singleId));
+      var matchedUsb = devs.find(function (d) {
+        return d.match && d.match.matched_device_id === singleId;
+      }) || devs.find(function (d) { return d.protocol === targetProto; });
+      if (matchedUsb) {
+        flasherRunDirect(singleId, matchedUsb.id, devOpts);
+      } else {
+        toast('info', '已就绪 · 等待接入设备', '请将 ' + (deviceById(singleId).model || singleId) + ' 进入升级模式连接 USB（自动侦测已开启）。');
+      }
+    });
+  }
+
+  function bindFlasherEvents() {
+    if (state.flasher.bound) return;
+    state.flasher.bound = true;
+
+    loadFlasherPrefs();
+    syncFlasherUnifiedDOM();
+
+    var btnScan = $('btn-fl-scan');
+    if (btnScan) btnScan.addEventListener('click', function () { flasherScanDevices(true); });
+
+    var optWatch = $('fl-opt-watch');
+    if (optWatch) {
+      optWatch.addEventListener('change', function () {
+        state.flasher.watchUsb = !!optWatch.checked;
+        saveFlasherPrefs();
+        if (state.flasher.watchUsb) startFlasherWatch();
+        else stopFlasherWatch();
+      });
+    }
+    var optAuto = $('fl-opt-autoflash');
+    if (optAuto) {
+      optAuto.addEventListener('change', function () {
+        state.flasher.autoFlash = !!optAuto.checked;
+        saveFlasherPrefs();
+        updateFlasherWatchPill();
+        if (state.flasher.autoFlash) {
+          state.flasher.skippedAutoHwKeys = {};
+          evaluateAutoFlash();
+        } else {
+          cancelFlasherCountdown(false);
+        }
+      });
+    }
+
+    var unifiedBindings = [
+      ['fl-cfg-minpwr', 'min_power', 'val'],
+      ['fl-cfg-maxpwr', 'max_power', 'val'],
+      ['fl-cfg-txid', 'tx_id', 'val'],
+      ['fl-cfg-ar', 'anti_replay', 'bool'],
+      ['fl-cfg-touch', 'touch_ui', 'bool'],
+      ['fl-cfg-led', 'led_suite', 'bool'],
+      ['fl-cfg-usbtrig', 'usb_trigger', 'bool']
+    ];
+    unifiedBindings.forEach(function (item) {
+      var el = $(item[0]);
+      if (!el) return;
+      el.addEventListener('change', function () {
+        state.flasher.unified[item[1]] = item[2] === 'bool' ? !!el.checked : String(el.value || '');
+        saveFlasherPrefs();
+        syncFlasherUnifiedDOM();
+        renderFlasherQueue();
+        renderFlasherCompatibility();
+      });
+    });
+
+    Array.prototype.forEach.call(document.querySelectorAll('[data-fl-src]'), function (btn) {
+      btn.addEventListener('click', function () {
+        setFlasherSourceMode(btn.getAttribute('data-fl-src'));
+      });
+    });
+    Array.prototype.forEach.call(document.querySelectorAll('[data-fl-kind]'), function (btn) {
+      btn.addEventListener('click', function () {
+        setFlasherDirectKind(btn.getAttribute('data-fl-kind'));
+      });
+    });
+
+    var directSearch = $('fl-direct-search');
+    if (directSearch) {
+      directSearch.addEventListener('input', function () {
+        state.flasher.directSearch = directSearch.value || '';
+        renderFlasherPicker();
+      });
+      directSearch.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Enter') {
+          ev.preventDefault();
+          var hits = flasherFilteredPickerDevices();
+          var nextHit = hits.find(function (d) { return state.flasher.queue.indexOf(d.id) === -1; }) || hits[0];
+          if (nextHit) {
+            flasherAddToQueue(nextHit.id, false);
+            state.flasher.directSearch = '';
+            directSearch.value = '';
+            renderFlasherPicker();
+          }
+        } else if (ev.key === 'Escape') {
+          state.flasher.directSearch = '';
+          state.flasher.pickerOpen = false;
+          directSearch.value = '';
+          renderFlasherPicker();
+        }
+      });
+    }
+    var btnSearchClear = $('btn-fl-search-clear');
+    if (btnSearchClear) {
+      btnSearchClear.addEventListener('click', function () {
+        state.flasher.directSearch = '';
+        if (directSearch) directSearch.value = '';
+        renderFlasherPicker();
+      });
+    }
+    var btnPickerToggle = $('btn-fl-picker-toggle');
+    if (btnPickerToggle) {
+      btnPickerToggle.addEventListener('click', function () {
+        state.flasher.pickerOpen = !state.flasher.pickerOpen;
+        renderFlasherPicker();
+      });
+    }
+    var seriesBar = $('fl-picker-series');
+    if (seriesBar) {
+      seriesBar.addEventListener('click', function (ev) {
+        var chip = ev.target.closest && ev.target.closest('[data-fl-series]');
+        if (!chip) return;
+        state.flasher.pickerSeries = chip.getAttribute('data-fl-series') || 'all';
+        renderFlasherPicker();
+      });
+    }
+    var pickerGrid = $('fl-picker-grid');
+    if (pickerGrid) {
+      pickerGrid.addEventListener('click', function (ev) {
+        var btn = ev.target.closest && ev.target.closest('[data-pick-dev]');
+        if (!btn) return;
+        var did = btn.getAttribute('data-pick-dev');
+        flasherToggleInQueue(did);
+      });
+    }
+    var btnQImport = $('btn-fl-q-import');
+    if (btnQImport) {
+      btnQImport.addEventListener('click', function () {
+        if (!state.selected || state.selected.size === 0) {
+          toast('info', '定制页未勾选设备', '请先在「固件定制」页勾选灯具或引闪器后再导入。');
+          return;
+        }
+        var added = 0;
+        Array.from(state.selected).forEach(function (id) {
+          if (flasherAddToQueue(id, true)) added += 1;
+        });
+        if (state.key && state.key.hex && !state.flasher.directKey) {
+          state.flasher.directKey = state.key.hex.replace(/^0x/i, '');
+          syncFlasherUnifiedDOM();
+          saveFlasherPrefs();
+        }
+        renderFlasherQueue();
+        flasherScanDevices(false, null, true);
+        toast('success', '已导入定制页设备', added ? ('新增 ' + added + ' 台到待刷队列') : '定制页已选设备均已在队列中');
+      });
+    }
+    var btnQReset = $('btn-fl-q-reset');
+    if (btnQReset) {
+      btnQReset.addEventListener('click', function () {
+        state.flasher.done = [];
+        state.flasher.flashedHwKeys = {};
+        state.flasher.skippedAutoHwKeys = {};
+        renderFlasherQueue();
+        flasherScanDevices(false, null, true);
+        toast('info', '队列状态已重置', '所有队列设备已恢复为待刷状态。');
+      });
+    }
+    var btnQClear = $('btn-fl-q-clear');
+    if (btnQClear) {
+      btnQClear.addEventListener('click', function () {
+        cancelFlasherCountdown(false);
+        state.flasher.queue = [];
+        state.flasher.done = [];
+        state.flasher.flashedHwKeys = {};
+        state.flasher.skippedAutoHwKeys = {};
+        saveFlasherPrefs();
+        renderFlasherPicker();
+        renderFlasherQueue();
+        flasherScanDevices(false, null, true);
+      });
+    }
+
+    var queueList = $('fl-queue-list');
+    if (queueList) {
+      queueList.addEventListener('click', function (ev) {
+        var rm = ev.target.closest && ev.target.closest('[data-q-remove]');
+        if (rm) {
+          ev.stopPropagation();
+          flasherRemoveFromQueue(rm.getAttribute('data-q-remove'));
+          return;
+        }
+        var fl = ev.target.closest && ev.target.closest('[data-q-flash]');
+        if (fl) {
+          ev.stopPropagation();
+          cancelFlasherCountdown(false);
+          var did = fl.getAttribute('data-q-flash');
+          var uid = fl.getAttribute('data-q-usb') || '';
+          state.flasher.directDeviceId = did;
+          flasherRunDirect(did, uid);
+        }
+      });
+    }
+
+    var directKey = $('fl-direct-key');
+    if (directKey) {
+      directKey.addEventListener('input', function () {
+        var clean = (directKey.value || '').replace(/[^0-9a-fA-F]/g, '').toUpperCase().slice(0, 4);
+        if (directKey.value !== clean) directKey.value = clean;
+        state.flasher.directKey = clean;
+        saveFlasherPrefs();
+        renderFlasherDevices();
+        renderFlasherCompatibility();
+        evaluateAutoFlash();
+      });
+    }
+    var btnDirectRand = $('btn-fl-direct-rand');
+    if (btnDirectRand) {
+      btnDirectRand.addEventListener('click', function () {
+        apiPost('/api/key/random', {}).then(function (res) {
+          var hx = ((res && res.key && res.key.hex) || '').replace(/^0x/i, '');
+          if (hx) {
+            state.flasher.directKey = hx;
+            if (directKey) directKey.value = hx;
+            saveFlasherPrefs();
+            renderFlasherDevices();
+            renderFlasherCompatibility();
+            evaluateAutoFlash();
+          }
+        }).catch(function () {});
+      });
+    }
+
+    var fileInput = $('fl-file-input');
+    var dropzone = $('fl-dropzone');
+    if (dropzone && fileInput) {
+      dropzone.addEventListener('click', function () { fileInput.click(); });
+      dropzone.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); fileInput.click(); }
+      });
+      dropzone.addEventListener('dragover', function (ev) {
+        ev.preventDefault();
+        dropzone.classList.add('is-dragover');
+      });
+      dropzone.addEventListener('dragleave', function () {
+        dropzone.classList.remove('is-dragover');
+      });
+      dropzone.addEventListener('drop', function (ev) {
+        ev.preventDefault();
+        dropzone.classList.remove('is-dragover');
+        var files = ev.dataTransfer && ev.dataTransfer.files;
+        if (files && files.length) flasherUploadFile(files[0]);
+      });
+    }
+    if (fileInput) {
+      fileInput.addEventListener('change', function () {
+        if (fileInput.files && fileInput.files.length) {
+          flasherUploadFile(fileInput.files[0]);
+          fileInput.value = '';
+        }
+      });
+    }
+
+    var devList = $('fl-dev-list');
+    if (devList) {
+      devList.addEventListener('click', function (ev) {
+        var qf = ev.target.closest && ev.target.closest('[data-fl-quick-flash]');
+        if (qf) {
+          ev.stopPropagation();
+          cancelFlasherCountdown(false);
+          var devId = qf.getAttribute('data-fl-quick-flash');
+          var usbId = qf.getAttribute('data-fl-usb') || '';
+          state.flasher.selectedDeviceId = usbId || state.flasher.selectedDeviceId;
+          state.flasher.directDeviceId = devId;
+          flasherRunDirect(devId, usbId);
+          return;
+        }
+        var item = ev.target.closest && ev.target.closest('.fl-dev-item[data-dev-id]');
+        if (!item) return;
+        state.flasher.selectedDeviceId = item.getAttribute('data-dev-id') || '';
+        renderFlasherDevices();
+        renderFlasherCompatibility();
+      });
+    }
+
+    var quickRoot = $('fl-quick-builds');
+    if (quickRoot) {
+      quickRoot.addEventListener('click', function (ev) {
+        var chip = ev.target.closest && ev.target.closest('.fl-quick-chip[data-build-id]');
+        if (!chip) return;
+        flasherInspectBuild(chip.getAttribute('data-build-id'), chip.getAttribute('data-filename'));
+      });
+    }
+
+    ['fl-opt-verify', 'fl-opt-dryrun', 'fl-opt-force'].forEach(function (id) {
+      var box = $(id);
+      if (box) box.addEventListener('change', renderFlasherCompatibility);
+    });
+
+    var btnStart = $('btn-fl-start');
+    if (btnStart) btnStart.addEventListener('click', flasherStartJob);
+
+    var btnCancel = $('btn-fl-cancel');
+    if (btnCancel) btnCancel.addEventListener('click', flasherCancelJob);
+
+    var btnPackV2 = $('btn-fl-pack-v2');
+    if (btnPackV2) btnPackV2.addEventListener('click', flasherPackV2);
+
+    renderFlasherDevices();
+    renderFlasherDirectOptions();
+    renderFlasherQueue();
+    renderFlasherFirmware();
+    renderFlasherJob();
+  }
+
+  function openFlasherWithBuild(buildId, filename) {
+    setFlasherSourceMode('file');
+    setView('flasher');
+    flasherInspectBuild(buildId, filename);
+  }
+
+  function flasherSelectedDevice() {
+    var id = state.flasher.selectedDeviceId;
+    var devs = state.flasher.devices || [];
+    for (var i = 0; i < devs.length; i++) {
+      if (devs[i].id === id) return devs[i];
+    }
+    return null;
+  }
+
+  function flasherTargetProtocol() {
+    if (state.flasher.sourceMode === 'direct') {
+      var d = deviceById(state.flasher.directDeviceId);
+      return d ? deviceExpectedProtocol(d) : '';
+    }
+    return (state.flasher.firmware && state.flasher.firmware.protocol) || '';
+  }
+
+  function flasherAutoSelectDevice() {
+    var devs = state.flasher.devices || [];
+    if (!devs.length) { state.flasher.selectedDeviceId = ''; return; }
+    // 优先保持已选且仍在线的设备，或者优先选已精确匹配的设备
+    var cur = flasherSelectedDevice();
+    if (cur) return;
+    for (var j = 0; j < devs.length; j++) {
+      if (devs[j].match && devs[j].match.matched_device_id) {
+        state.flasher.selectedDeviceId = devs[j].id;
+        return;
+      }
+    }
+    var wantProto = flasherTargetProtocol();
+    if (wantProto) {
+      for (var i = 0; i < devs.length; i++) {
+        if (devs[i].protocol === wantProto) {
+          state.flasher.selectedDeviceId = devs[i].id;
+          return;
+        }
+      }
+    }
+    state.flasher.selectedDeviceId = devs[0].id;
+  }
+
+  function flasherScanDevices(showToast, onDone, silent) {
+    if (state.flasher.scanning) { if (onDone) onDone(); return; }
+    if (silent && flasherIsJobActive()) { if (onDone) onDone(); return; }
+    if (state.mock) {
+      state.flasher.devices = [];
+      renderFlasherDevices();
+      renderFlasherQueue();
+      renderFlasherCompatibility();
+      if (showToast) toast('info', '演示模式', '启动本地引擎后可扫描真实 G1/G2/G3 USB 设备。');
+      if (onDone) onDone();
+      return;
+    }
+    state.flasher.scanning = true;
+    var btn = $('btn-fl-scan');
+    if (btn && !silent) btn.disabled = true;
+    apiPost('/api/flasher/scan-match', {
+      probe: true,
+      force_probe: !silent,
+      queue: state.flasher.queue || [],
+      done: state.flasher.done || []
+    }).then(function (res) {
+      var devs = (res && res.devices) || [];
+      state.flasher.devices = devs;
+
+      // 设备拔出后自动解除本次插入的防复刷/跳过锁定
+      var presentHw = {};
+      devs.forEach(function (d) { presentHw[d.hardware_key || d.id] = true; });
+      Object.keys(state.flasher.flashedHwKeys || {}).forEach(function (k) {
+        if (!presentHw[k]) delete state.flasher.flashedHwKeys[k];
+      });
+      Object.keys(state.flasher.skippedAutoHwKeys || {}).forEach(function (k) {
+        if (!presentHw[k]) delete state.flasher.skippedAutoHwKeys[k];
+      });
+
+      flasherAutoSelectDevice();
+      renderFlasherDevices();
+      renderFlasherQueue();
+      renderFlasherCompatibility();
+      evaluateAutoFlash();
+      if (showToast) {
+        toast(
+          devs.length ? 'success' : 'info',
+          'USB 扫描完成',
+          devs.length
+            ? ('检测到 ' + devs.length + ' 台神牛升级设备')
+            : '未发现处于升级模式的 G1/G2/G3 设备'
+        );
+      }
+    }).catch(function (err) {
+      if (showToast) toast('error', '扫描失败', err.message || '');
+    }).then(function () {
+      state.flasher.scanning = false;
+      if (btn) btn.disabled = false;
+      if (onDone) onDone();
+    });
+  }
+
+  function renderFlasherDevices() {
+    var listEl = $('fl-dev-list');
+    var countEl = $('fl-dev-count');
+    var devs = state.flasher.devices || [];
+    if (countEl) countEl.textContent = devs.length + ' 台';
+    if (!listEl) return;
+
+    if (!devs.length) {
+      listEl.innerHTML =
+        '<div class="syn-empty">' +
+          '<strong>等待 USB 接入</strong>' +
+          '<span>将闪光灯或引闪器进入升级模式连接电脑，将自动识别并匹配对应固件</span>' +
+        '</div>';
+      return;
+    }
+
+    var cfgReady = isFlasherUnifiedReady();
+    var running = flasherIsJobActive();
+    var flashedMap = state.flasher.flashedHwKeys || {};
+
+    listEl.innerHTML = devs.map(function (d) {
+      var sel = d.id === state.flasher.selectedDeviceId;
+      var protoCls = d.protocol === 'G2' ? 'is-g2' : d.protocol === 'G3' ? 'is-g3' : '';
+      var protoLabel = d.protocol === 'G3' ? (d.g3_v2 ? 'G3 V2.0' : 'G3 Legacy') : d.protocol;
+      var ready = d.driver_status === 'ready';
+      var drvCls = ready ? 'is-ready' : (d.driver_status === 'missing_driver' ? 'is-warn' : 'is-err');
+      var hwKey = d.hardware_key || d.id;
+      var flashedThisPlug = flashedMap[hwKey] || '';
+
+      var matchHtml = '';
+      if (state.flasher.sourceMode === 'direct' && d.match) {
+        var m = d.match;
+        if (flashedThisPlug) {
+          var fDev = deviceById(flashedThisPlug);
+          var fName = (fDev && (fDev.model || fDev.name)) || flashedThisPlug;
+          matchHtml =
+            '<div class="fl-match-box is-exact">' +
+              '<div class="fl-match-reason">' + ico('checkCircle', 13) + ' 本次接入已刷完 <b>' + esc(fName) + '</b>，请拔线换下一台设备</div>' +
+              '<div class="fl-match-actions">' +
+                '<button type="button" class="btn btn-ghost btn-xs" data-fl-quick-flash="' + esc(flashedThisPlug) + '" data-fl-usb="' + esc(d.id) + '"' + (running || !cfgReady ? ' disabled' : '') + '>再刷一次</button>' +
+              '</div>' +
+            '</div>';
+        } else if (m.confidence === 'hardware_exact' || m.confidence === 'queue_exact') {
+          var actionTxt = state.flasher.directKind === 'stock'
+            ? ('恢复原厂 ' + m.matched_model)
+            : ('立即刷入 ' + m.matched_model);
+          matchHtml =
+            '<div class="fl-match-box is-exact">' +
+              '<div class="fl-match-reason">' + ico('shieldCheck', 13) + ' ' + esc(m.reason) + '</div>' +
+              '<div class="fl-match-actions">' +
+                '<button type="button" class="btn btn-primary btn-xs" data-fl-quick-flash="' + esc(m.matched_device_id) + '" data-fl-usb="' + esc(d.id) + '"' + (running || !ready || !cfgReady ? ' disabled' : '') + '>' +
+                  ico('bolt', 12) + '<span>' + esc(cfgReady ? actionTxt : '请先在上方填写密钥') + '</span>' +
+                '</button>' +
+              '</div>' +
+            '</div>';
+        } else if (m.confidence === 'queue_ambiguous' && Array.isArray(m.candidates) && m.candidates.length) {
+          var candBtns = m.candidates.map(function (cid) {
+            var cd = deviceById(cid);
+            var cname = (cd && (cd.model || cd.name)) || cid;
+            return '<button type="button" class="btn btn-soft btn-xs" data-fl-quick-flash="' + esc(cid) + '" data-fl-usb="' + esc(d.id) + '"' + (running || !ready || !cfgReady ? ' disabled' : '') + '>确认刷入 ' + esc(cname) + '</button>';
+          }).join('');
+          matchHtml =
+            '<div class="fl-match-box is-ambiguous">' +
+              '<div class="fl-match-reason">' + ico('alert', 13) + ' ' + esc(m.reason) + '</div>' +
+              '<div class="fl-match-actions">' + candBtns + '</div>' +
+            '</div>';
+        } else {
+          matchHtml =
+            '<div class="fl-match-box">' +
+              '<div class="fl-match-reason">' + ico('info', 13) + ' ' + esc(m.reason) + '</div>' +
+            '</div>';
+        }
+      }
+
+      return '' +
+        '<div class="fl-dev-item' + (sel ? ' is-selected' : '') + '" data-dev-id="' + esc(d.id) + '" role="button" tabindex="0">' +
+          '<span class="fl-dev-state-dot ' + (ready ? 'is-ready' : 'is-err') + '" aria-hidden="true"></span>' +
+          '<div class="fl-dev-main">' +
+            '<div class="fl-dev-title">' +
+              '<span class="fl-proto-tag ' + protoCls + '">' + esc(protoLabel) + '</span>' +
+              '<span>' + esc(d.description) + '</span>' +
+            '</div>' +
+            '<div class="fl-dev-meta">' +
+              '<span>' + esc(d.vid) + ':' + esc(d.pid) + '</span>' +
+              '<span>' + esc(d.backend) + '</span>' +
+              (d.g3_device_id ? ('<span>ID: ' + esc(d.g3_device_id) + '</span>') : '') +
+              (d.product_string && d.product_string !== d.description ? ('<span>' + esc(d.product_string) + '</span>') : '') +
+              (d.mcu_hint ? ('<span>' + esc(d.mcu_hint) + '</span>') : '') +
+            '</div>' +
+            '<div class="fl-dev-drv ' + drvCls + '">' + esc(d.driver_message || d.driver_status) + '</div>' +
+            matchHtml +
+          '</div>' +
+        '</div>';
+    }).join('');
+  }
+
+  function renderFlasherQuickBuilds() {
+    var root = $('fl-quick-builds');
+    if (!root) return;
+    var items = [];
+    if (state.build && Array.isArray(state.build.files)) {
+      state.build.files.forEach(function (f) {
+        items.push({ buildId: state.build.id, filename: f.filename, label: f.filename });
+      });
+    }
+    if (!items.length && Array.isArray(state.history) && state.history.length) {
+      var latest = state.history[0];
+      if (latest && Array.isArray(latest.files)) {
+        latest.files.slice(0, 4).forEach(function (f) {
+          var fn = typeof f === 'string' ? f : f.filename;
+          if (fn) items.push({ buildId: latest.id, filename: fn, label: fn });
+        });
+      }
+    }
+    if (!items.length) {
+      root.classList.add('hidden');
+      root.innerHTML = '';
+      return;
+    }
+    root.classList.remove('hidden');
+    root.innerHTML = '<span class="fl-quick-label">最近生成</span>' + items.slice(0, 6).map(function (it) {
+      return '<button type="button" class="fl-quick-chip" data-build-id="' + esc(it.buildId) +
+        '" data-filename="' + esc(it.filename) + '">' + ico('bolt', 11) + '<span>' + esc(it.label) + '</span></button>';
+    }).join('');
+  }
+
+  function flasherApplyInspectResult(res) {
+    state.flasher.token = res.token || '';
+    state.flasher.source = res.source || '';
+    state.flasher.firmware = res.firmware || null;
+    state.flasher.compatibility = res.compatibility || {};
+    flasherAutoSelectDevice();
+    renderFlasherDevices();
+    renderFlasherFirmware();
+    renderFlasherCompatibility();
+  }
+
+  function flasherInspectBuild(buildId, filename) {
+    if (state.mock) {
+      toast('info', '演示模式', '启动本地引擎后可直接载入并刷写固件。');
+      return;
+    }
+    apiPost('/api/flasher/inspect', { build_id: buildId, filename: filename }).then(function (res) {
+      flasherApplyInspectResult(res);
+      toast('success', '已载入刷机台', (res.firmware && res.firmware.filename) || filename);
+    }).catch(function (err) {
+      toast('error', '固件解析失败', err.message || '');
+    });
+  }
+
+  function flasherUploadFile(file) {
+    if (!file) return;
+    if (state.mock) {
+      toast('info', '演示模式', '启动本地引擎后可解析并刷写本地固件。');
+      return;
+    }
+    file.arrayBuffer().then(function (buf) {
+      return fetch('/api/flasher/inspect', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'X-Filename': encodeURIComponent(file.name)
+        },
+        body: buf
+      });
+    }).then(function (res) {
+      return res.json().then(function (data) {
+        if (!res.ok || data.ok === false) throw new Error((data && data.error) || ('HTTP ' + res.status));
+        return data;
+      });
+    }).then(function (data) {
+      flasherApplyInspectResult(data);
+      toast('success', '固件校验完成', data.firmware.filename + ' · ' + data.firmware.protocol);
+    }).catch(function (err) {
+      toast('error', '固件解析失败', err.message || '');
+    });
+  }
+
+  function renderFlasherFirmware() {
+    var protoEl = $('fl-fw-proto');
+    var infoEl = $('fl-fw-info');
+    var packBtn = $('btn-fl-pack-v2');
+    if (state.flasher.sourceMode === 'direct') {
+      updateFlasherDirectMeta();
+      renderFlasherQueue();
+      if (packBtn) packBtn.classList.add('hidden');
+      return;
+    }
+    var fw = state.flasher.firmware;
+    if (!fw) {
+      if (protoEl) protoEl.textContent = '未载入';
+      if (infoEl) { infoEl.classList.add('hidden'); infoEl.innerHTML = ''; }
+      if (packBtn) packBtn.classList.add('hidden');
+      return;
+    }
+    if (protoEl) protoEl.textContent = fw.protocol + ' · ' + fw.format_id;
+    if (packBtn) packBtn.classList.toggle('hidden', fw.protocol !== 'G3' || !fw.valid);
+    if (infoEl) {
+      infoEl.classList.remove('hidden');
+      infoEl.innerHTML =
+        '<div class="fl-fw-kv"><span>文件名</span><b class="mono" title="' + esc(fw.filename) + '">' + esc(fw.filename) + '</b></div>' +
+        '<div class="fl-fw-kv"><span>协议 / 芯片</span><b class="mono">' + esc(fw.protocol + ' · ' + (fw.target_mcu || '—')) + '</b></div>' +
+        '<div class="fl-fw-kv"><span>净负载 / 文件</span><b class="mono">' + esc(fmtSize(fw.payload_size) + ' / ' + fmtSize(fw.file_size)) + '</b></div>' +
+        '<div class="fl-fw-kv"><span>期望 USB / 起始</span><b class="mono">' + esc((fw.expected_vid || '—') + ':' + (fw.expected_pid || '—') + (fw.base_addr ? (' · ' + fw.base_addr) : '')) + '</b></div>' +
+        (fw.g3_is_v2_container ? ('<div class="fl-fw-kv"><span>V2.0 嵌入名</span><b class="mono">' + esc(fw.g3_container_name) + '</b></div>') : '') +
+        '<div class="fl-fw-kv"><span>SHA-256</span><b class="mono" title="' + esc(fw.sha256) + '">' + esc(shortSha(fw.sha256, 10, 8)) + '</b></div>';
+    }
+  }
+
+  function resolveDirectPrimaryTarget() {
+    var dev = flasherSelectedDevice();
+    var dryRun = !!($('fl-opt-dryrun') && $('fl-opt-dryrun').checked);
+    // 1. 优先使用当前连接设备的精确自动匹配结果
+    if (dev && dev.match) {
+      if ((dev.match.confidence === 'hardware_exact' || dev.match.confidence === 'queue_exact') && dev.match.matched_device_id) {
+        return {
+          kind: 'matched',
+          deviceId: dev.match.matched_device_id,
+          usbDev: dev,
+          reason: dev.match.reason
+        };
+      }
+      if (dev.match.confidence === 'queue_ambiguous') {
+        return {
+          kind: 'ambiguous',
+          deviceId: '',
+          usbDev: dev,
+          reason: dev.match.reason
+        };
+      }
+    }
+    // 2. 演练模式下允许直接试跑队列第一台未刷设备（若空则默认第一台就绪机型）
+    if (!dev && dryRun) {
+      var doneSet = {};
+      (state.flasher.done || []).forEach(function (x) { doneSet[x] = true; });
+      var nextInQ = (state.flasher.queue || []).find(function (id) { return !doneSet[id]; });
+      var pick = nextInQ || (state.flasher.queue && state.flasher.queue[0]) || 'x3pro';
+      return { kind: 'dry', deviceId: pick, usbDev: null, reason: '' };
+    }
+    // 3. 已连接设备但队列未命中（需要加入待刷队列）
+    if (dev) {
+      return {
+        kind: 'need_queue',
+        deviceId: '',
+        usbDev: dev,
+        reason: (dev.match && dev.match.reason) || ('检测到 ' + dev.protocol + ' 设备，请在上方搜索并点选对应机型加入队列')
+      };
+    }
+    return {
+      kind: 'waiting',
+      deviceId: (state.flasher.queue && state.flasher.queue[0]) || '',
+      usbDev: null,
+      reason: ''
+    };
+  }
+
+  function renderFlasherCompatibility() {
+    var box = $('fl-compat-box');
+    var btnStart = $('btn-fl-start');
+    var startLbl = $('fl-start-label');
+    var dev = flasherSelectedDevice();
+    var dryRun = !!($('fl-opt-dryrun') && $('fl-opt-dryrun').checked);
+    var force = !!($('fl-opt-force') && $('fl-opt-force').checked);
+    var running = flasherIsJobActive();
+
+    if (!box || !btnStart) return;
+
+    // 模式 A：统一配置 + 自动识别直刷
+    if (state.flasher.sourceMode === 'direct') {
+      var res = resolveDirectPrimaryTarget();
+      var modelDev = res.deviceId ? deviceById(res.deviceId) : null;
+      var keyRaw = (state.flasher.directKey || '').trim();
+      var isPatch = state.flasher.directKind === 'patch';
+      var level = 'ok';
+      var lines = [];
+      var canStart = true;
+      var btnText = '一键直刷';
+
+      if (isPatch && !isFlasherUnifiedReady()) {
+        level = 'warning';
+        canStart = false;
+        lines.push('请先在顶部输入 1-4 位十六进制密钥（或点「随机」），或切换为「原厂固件恢复」');
+        btnText = '请先填写密钥';
+      } else if (res.kind === 'ambiguous') {
+        level = 'warning';
+        canStart = false;
+        lines.push(res.reason || '检测到多台同代待刷设备，请在左侧设备卡中点选对应机型确认防误刷');
+        btnText = '请在左侧点选确认防误刷';
+      } else if (res.kind === 'matched' && modelDev && res.usbDev) {
+        if (res.usbDev.driver_status !== 'ready' && !dryRun) {
+          level = 'error';
+          canStart = false;
+          lines.push(res.usbDev.driver_message || '设备 USB 驱动未就绪');
+        } else {
+          lines.push(
+            '自动匹配就绪 · ' + modelDev.model + ' (' + res.usbDev.protocol + ' · ' +
+            (isPatch ? ('密钥 0x' + keyRaw.toUpperCase()) : '原厂恢复') + ')'
+          );
+          btnText = isPatch ? ('一键直刷 ' + modelDev.model) : ('恢复原厂 ' + modelDev.model);
+        }
+      } else if (res.kind === 'dry' && modelDev) {
+        var dryProto = deviceExpectedProtocol(modelDev);
+        level = 'warning';
+        lines.push('演练模式：将按统一配置模拟 ' + modelDev.model + ' (' + dryProto + ') 内存打补丁与直刷（不触碰硬件）');
+        btnText = '演练直刷 ' + modelDev.model;
+      } else if (res.kind === 'need_queue') {
+        level = 'warning';
+        canStart = false;
+        lines.push(res.reason || '检测到 USB 设备，请先在上方搜索并点选对应机型加入队列');
+        btnText = '请先将机型加入队列';
+      } else {
+        level = 'warning';
+        canStart = false;
+        lines.push('等待 USB 设备进入升级模式接入电脑（可勾选顶部「演练模式」无硬件试跑）');
+        btnText = '等待设备接入';
+      }
+
+      box.className = 'fl-compat-box' + (level === 'ok' ? '' : (' is-' + level));
+      box.classList.remove('hidden');
+      var icA = level === 'error' ? 'alert' : (level === 'warning' ? 'info' : 'shieldCheck');
+      box.innerHTML = '<span>' + ico(icA, 15) + '</span><div>' + lines.map(esc).join('<br>') + '</div>';
+      btnStart.disabled = running || !canStart;
+      if (startLbl) {
+        startLbl.textContent = running ? '刷写进行中…' : btnText;
+      }
+      return;
+    }
+
+    // 模式 B：本地固件文件刷写
+    var fw = state.flasher.firmware;
+    if (!fw) {
+      box.classList.add('hidden');
+      btnStart.disabled = true;
+      if (startLbl) startLbl.textContent = '开始刷写';
+      return;
+    }
+
+    var level = 'ok';
+    var lines = [];
+    var canStart = true;
+
+    if (!fw.valid) {
+      level = 'error';
+      canStart = false;
+      lines = fw.errors && fw.errors.length ? fw.errors.slice() : ['固件校验未通过'];
+    } else if (!dev) {
+      if (dryRun) {
+        level = 'warning';
+        lines.push('演练模式：将使用虚拟 ' + fw.protocol + ' 设备模拟校验与写入（不操作真实硬件）');
+      } else {
+        level = 'warning';
+        canStart = false;
+        lines.push('等待连接 ' + fw.protocol + ' 设备（或勾选「演练模式」试跑）');
+      }
+    } else {
+      if (fw.protocol !== dev.protocol) {
+        level = 'error';
+        canStart = false;
+        lines.push('跨代协议冲突：固件为 ' + fw.protocol + '，当前选中设备为 ' + dev.protocol + '，禁止刷入');
+      } else if (dev.driver_status !== 'ready' && !dryRun) {
+        level = 'error';
+        canStart = false;
+        lines.push(dev.driver_message || '设备 USB 驱动未就绪');
+      } else {
+        if (fw.protocol === 'G1' && fw.expected_pid && fw.expected_pid !== dev.pid && !force) {
+          level = 'error';
+          canStart = false;
+          lines.push('G1 芯片不匹配：固件目标 ' + fw.expected_pid + '，连接设备 ' + dev.pid);
+        } else if (fw.protocol === 'G3' && dev.g3_v2 && !force) {
+          if (fw.g3_is_v2_container) {
+            if (dev.g3_device_id && fw.g3_container_name.indexOf(dev.g3_device_id) === -1) {
+              level = 'error';
+              canStart = false;
+              lines.push('G3 V2.0 ID 不匹配：设备=' + dev.g3_device_id + '，容器=' + fw.g3_container_name);
+            }
+          } else if (dev.g3_device_id && fw.filename.indexOf(dev.g3_device_id) === -1) {
+            level = 'error';
+            canStart = false;
+            lines.push('G3 V2.0 设备 (' + dev.g3_device_id + ') 需对应容器或勾选「强制同代写入」');
+          }
+        }
+        if (canStart) {
+          if ((fw.warnings && fw.warnings.length) || dryRun || force) {
+            level = 'warning';
+            if (dryRun) lines.push('演练模式已开启（不向硬件写入数据）');
+            (fw.warnings || []).forEach(function (w) { lines.push(w); });
+          } else {
+            lines.push('安全预检通过 · ' + fw.protocol + ' 协议匹配，可以开始刷写');
+          }
+        }
+      }
+    }
+
+    box.className = 'fl-compat-box' + (level === 'ok' ? '' : (' is-' + level));
+    box.classList.remove('hidden');
+    var ic = level === 'error' ? 'alert' : (level === 'warning' ? 'info' : 'shieldCheck');
+    box.innerHTML = '<span>' + ico(ic, 15) + '</span><div>' + lines.map(esc).join('<br>') + '</div>';
+
+    btnStart.disabled = running || !canStart;
+    if (startLbl) {
+      startLbl.textContent = running ? '刷写进行中…' : (dryRun ? '开始演练' : ('刷入 ' + fw.protocol + ' 设备'));
+    }
+  }
+
+  function flasherRunDirect(explicitDeviceId, explicitUsbId, devOpts) {
+    if (flasherIsJobActive()) return;
+    if (!isFlasherUnifiedReady()) {
+      toast('warning', '请先配置统一密钥', '请输入 1-4 位十六进制密钥，或切换为「原厂固件恢复」。');
+      return;
+    }
+    cancelFlasherCountdown(false);
+    var resTarget = resolveDirectPrimaryTarget();
+    var devId = explicitDeviceId || resTarget.deviceId || state.flasher.directDeviceId;
+    var usbId = explicitUsbId || (resTarget.usbDev && resTarget.usbDev.id) || (flasherSelectedDevice() && flasherSelectedDevice().id) || '';
+    if (!devId) return;
+
+    var body = {
+      device_id: devId,
+      mode: state.flasher.directKind || 'patch',
+      key: state.flasher.directKind === 'patch' ? ('0x' + (state.flasher.directKey || '').trim()) : '',
+      usb_device_id: usbId,
+      unified_config: state.flasher.directKind === 'patch' ? Object.assign({}, state.flasher.unified) : undefined,
+      queue: state.flasher.queue || [],
+      done: state.flasher.done || [],
+      verify: !!($('fl-opt-verify') && $('fl-opt-verify').checked),
+      dry_run: !!($('fl-opt-dryrun') && $('fl-opt-dryrun').checked),
+      force: !!($('fl-opt-force') && $('fl-opt-force').checked),
+      auto_fetch: true
+    };
+    if (devOpts) body.options = devOpts;
+    var btnStart = $('btn-fl-start');
+    if (btnStart) btnStart.disabled = true;
+    var startLbl = $('fl-start-label');
+    if (startLbl) startLbl.textContent = '准备内存固件…';
+    apiPost('/api/flasher/direct-flash', body).then(function (res) {
+      state.flasher.token = res.token || '';
+      state.flasher.firmware = res.firmware || null;
+      state.flasher.job = res.job;
+      state.flasher.activeFlashTarget = {
+        deviceId: res.device_id || devId,
+        usbId: usbId,
+        hwKey: res.usb_hardware_key || ''
+      };
+      updateFlasherWatchPill();
+      renderFlasherJob();
+      renderFlasherDevices();
+      renderFlasherCompatibility();
+      flasherSchedulePoll();
+      if (res.fetched && res.fetched.length) {
+        loadDevices().catch(function () {});
+      }
+    }).catch(function (err) {
+      toast('error', '无法启动一键直刷', err.message || '');
+      renderFlasherCompatibility();
+    });
+  }
+
+  function flasherStartJob() {
+    if (state.flasher.sourceMode === 'direct') {
+      var resTarget = resolveDirectPrimaryTarget();
+      if (resTarget.kind === 'ambiguous') {
+        toast('warning', '请手动确认设备型号', resTarget.reason || '请在左侧设备卡中点选对应机型。');
+        return;
+      }
+      flasherRunDirect(resTarget.deviceId, resTarget.usbDev ? resTarget.usbDev.id : '');
+      return;
+    }
+    var fw = state.flasher.firmware;
+    if (!fw || !state.flasher.token) return;
+    var dev = flasherSelectedDevice();
+    var body = {
+      token: state.flasher.token,
+      usb_device_id: dev ? dev.id : '',
+      verify: !!($('fl-opt-verify') && $('fl-opt-verify').checked),
+      dry_run: !!($('fl-opt-dryrun') && $('fl-opt-dryrun').checked),
+      force: !!($('fl-opt-force') && $('fl-opt-force').checked)
+    };
+    apiPost('/api/flasher/start', body).then(function (res) {
+      state.flasher.job = res.job;
+      state.flasher.activeFlashTarget = null;
+      updateFlasherWatchPill();
+      renderFlasherJob();
+      renderFlasherCompatibility();
+      flasherSchedulePoll();
+    }).catch(function (err) {
+      toast('error', '无法启动刷写', err.message || '');
+    });
+  }
+
+  function flasherSchedulePoll() {
+    if (state.flasher.pollTimer) clearTimeout(state.flasher.pollTimer);
+    var job = state.flasher.job;
+    if (!job || (job.status !== 'running' && job.status !== 'queued')) return;
+    state.flasher.pollTimer = setTimeout(function () {
+      apiGet('/api/flasher/status/' + encodeURIComponent(job.job_id)).then(function (res) {
+        state.flasher.job = res.job;
+        renderFlasherJob();
+        if (res.job.status === 'running' || res.job.status === 'queued') {
+          flasherSchedulePoll();
+        } else {
+          updateFlasherWatchPill();
+          var target = state.flasher.activeFlashTarget;
+          var isDry = !!(res.job.result && res.job.result.dry_run);
+          if (res.job.status === 'done') {
+            if (!isDry && target) {
+              if (target.deviceId && state.flasher.done.indexOf(target.deviceId) === -1) {
+                state.flasher.done.push(target.deviceId);
+              }
+              if (target.hwKey) {
+                state.flasher.flashedHwKeys[target.hwKey] = target.deviceId || 'done';
+              }
+              renderFlasherQueue();
+            }
+            var tDev = target && target.deviceId ? deviceById(target.deviceId) : null;
+            var tName = (tDev && (tDev.model || tDev.name)) || (target && target.deviceId) || '';
+            toast(
+              'success',
+              tName ? (tName + ' 刷写完成') : '刷写完成',
+              isDry ? '演练通过（未写入硬件）' : '请拔线重启设备，并直接接入下一台待刷设备'
+            );
+            renderFlasherDevices();
+            renderFlasherCompatibility();
+            if (!isDry) {
+              setTimeout(function () { flasherScanDevices(false, null, true); }, 650);
+            }
+          } else {
+            renderFlasherDevices();
+            renderFlasherCompatibility();
+            if (res.job.status === 'error') {
+              toast('error', '刷写失败', res.job.error || '');
+            }
+          }
+        }
+      }).catch(function () {
+        updateFlasherWatchPill();
+        renderFlasherCompatibility();
+      });
+    }, 240);
+  }
+
+  function flasherCancelJob() {
+    var job = state.flasher.job;
+    if (!job) return;
+    apiPost('/api/flasher/cancel/' + encodeURIComponent(job.job_id), {}).catch(function () {});
+  }
+
+  function flasherPackV2() {
+    var fw = state.flasher.firmware;
+    if (!fw || !state.flasher.token) return;
+    var dev = flasherSelectedDevice();
+    var suggested = (dev && dev.g3_device_id && fw.filename.indexOf(dev.g3_device_id) === -1)
+      ? (dev.g3_device_id + '_' + fw.filename)
+      : fw.filename;
+    fetch('/api/flasher/pack-v2', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: state.flasher.token, embed_name: suggested })
+    }).then(function (res) {
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      return res.blob();
+    }).then(function (blob) {
+      var a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = suggested.replace(/\.bin$/i, '') + '_v2_container.bin';
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 600);
+      toast('success', '已封装 G3 V2.0 容器', '内嵌名: ' + suggested);
+    }).catch(function (err) {
+      toast('error', '封装失败', err.message || '');
+    });
+  }
+
+  function renderFlasherJob() {
+    var stageEl = $('fl-job-stage');
+    var pctEl = $('fl-job-pct');
+    var trackEl = $('fl-progress-track');
+    var fillEl = $('fl-progress-fill');
+    var msgEl = $('fl-job-msg');
+    var bytesEl = $('fl-job-bytes');
+    var logEl = $('fl-log-terminal');
+    var cancelBtn = $('btn-fl-cancel');
+
+    var job = state.flasher.job;
+    if (!job) {
+      if (stageEl) stageEl.textContent = '待命';
+      if (pctEl) pctEl.textContent = '0.0%';
+      if (fillEl) { fillEl.style.width = '0%'; fillEl.classList.remove('is-error'); }
+      if (cancelBtn) cancelBtn.classList.add('hidden');
+      return;
+    }
+
+    var p = job.progress || {};
+    var pct = typeof p.percent === 'number' ? p.percent : 0;
+    var st = job.status === 'done' ? 'done' : job.status === 'error' ? 'error' : job.status === 'cancelled' ? 'cancelled' : (p.stage || 'init');
+    if (stageEl) stageEl.textContent = FL_STAGE_LABELS[st] || st;
+    if (pctEl) pctEl.textContent = pct.toFixed(1) + '%';
+    if (trackEl) trackEl.setAttribute('aria-valuenow', String(Math.round(pct)));
+    if (fillEl) {
+      fillEl.style.width = Math.max(0, Math.min(100, pct)) + '%';
+      fillEl.classList.toggle('is-error', job.status === 'error');
+    }
+    if (msgEl) msgEl.textContent = job.error || p.message || '—';
+    if (bytesEl) {
+      bytesEl.textContent = p.total_bytes
+        ? (fmtSize(p.done_bytes || 0) + ' / ' + fmtSize(p.total_bytes) + ' · ' + (p.elapsed_sec || 0) + 's')
+        : '—';
+    }
+    if (logEl) {
+      var lines = job.logs || [];
+      logEl.textContent = lines.length ? lines.join('\n') : '准备执行刷写…';
+      logEl.scrollTop = logEl.scrollHeight;
+    }
+    if (cancelBtn) {
+      cancelBtn.classList.toggle('hidden', job.status !== 'running' && job.status !== 'queued');
+    }
+  }
+
   /* --------------------------------------------------------------- 启动 */
   function boot() {
     els = {
@@ -3140,7 +4807,7 @@
       rulesNote: $('rules-note'), forbiddenChips: $('forbidden-chips'), publicChips: $('public-chips'),
       optVerify: $('opt-verify'), optContainer: $('opt-container'),
       sumDevices: $('sum-devices'), sumKey: $('sum-key'), sumVerify: $('sum-verify'), sumContainer: $('sum-container'),
-      btnGenerate: $('btn-generate'), generateSpinner: $('generate-spinner'),
+      btnGenerate: $('btn-generate'), btnDirectFlash: $('btn-direct-flash'), generateSpinner: $('generate-spinner'),
       generateLabel: $('generate-label'), generateHint: $('generate-hint'),
       panelResult: $('panel-result'), resultPill: $('result-pill'), resultActions: $('result-actions'),
       resultRoot: $('result-root'), historyRoot: $('history-root'), historyCount: $('history-count'),
@@ -3153,6 +4820,7 @@
     bindEvents();
     bindWizard();
     bindSynergyEvents();
+    bindFlasherEvents();
     if (window.StudioIcons && typeof window.StudioIcons.hydrate === 'function') {
       window.StudioIcons.hydrate(document);
     }
@@ -3170,6 +4838,20 @@
 
     bootData();
     updateSelectionUI();
+    var viewParam = '';
+    try { viewParam = new URLSearchParams(window.location.search).get('view') || ''; } catch (e) {}
+    if (!viewParam && window.location.hash) viewParam = window.location.hash.replace(/^#/, '');
+    if (viewParam === 'flasher' || viewParam === 'synergy' || viewParam === 'catalog') {
+      setView(viewParam);
+    }
+    if (/(?:^|[?&])desktop=1(?:&|$)/.test(window.location.search)) {
+      var pingDesktop = function () { fetch('/api/app/ping', { cache: 'no-store' }).catch(function () {}); };
+      pingDesktop();
+      setInterval(pingDesktop, 2000);
+      window.addEventListener('pagehide', function () {
+        try { navigator.sendBeacon('/api/app/bye', ''); } catch (e) {}
+      });
+    }
   }
 
   window.StudioApp = {

@@ -76,6 +76,10 @@
           <span class="nav-ico" data-ico="studio" data-size="14"></span>
           <span>固件定制</span>
         </button>
+        <button type="button" class="mode-tab" role="tab" aria-selected="false" data-view="flasher" id="tab-flasher">
+          <span class="nav-ico" data-ico="usb" data-size="14"></span>
+          <span>G1-G3 刷机</span>
+        </button>
         <button type="button" class="mode-tab" role="tab" aria-selected="false" data-view="synergy" id="tab-synergy">
           <span class="nav-ico" data-ico="layers" data-size="14"></span>
           <span>协同中控</span>
@@ -295,6 +299,10 @@
                 <span id="generate-label">生成固件</span>
                 <kbd class="kbd">Enter</kbd>
               </button>
+              <button class="btn btn-soft btn-direct-flash" id="btn-direct-flash" type="button" disabled title="不导出文件，直接在内存中生成补丁并刷入已连接的 USB 设备">
+                <span data-ico="usb" data-size="15" aria-hidden="true"></span>
+                <span id="direct-flash-label">免导出 · 一键直刷</span>
+              </button>
               <p class="generate-hint" id="generate-hint"></p>
             </section>
           </aside>
@@ -356,7 +364,255 @@
       </details>
     </div>
 
-    <!-- ==================== 工作区 2：协同中控（App + X3 固件 + 蓝牙/Type-C 联调） ==================== -->
+    <!-- ==================== 工作区 2：G1-G3 统一刷机台 ==================== -->
+    <section id="view-flasher" class="studio-view" aria-label="G1-G3 统一刷机" hidden>
+      <!-- 顶部通栏：统一刷机配置（一次设定，自动套用到每台接入设备） -->
+      <section class="hub-card fl-unified-bar" id="fl-unified-card">
+        <div class="hub-head">
+          <div class="hub-title">
+            <span class="hub-ico" data-ico="sliders" data-size="16"></span>
+            <h2>统一刷机配置</h2>
+            <span class="pill mono" id="fl-watch-pill">自动侦测中</span>
+          </div>
+          <div class="hub-actions">
+            <label class="fl-pill-switch" title="自动定时检测 USB 插入/拔出">
+              <input type="checkbox" id="fl-opt-watch" checked>
+              <span>自动侦测 USB</span>
+            </label>
+            <label class="fl-pill-switch is-accent" title="硬件直认或队列唯一锁定时，2 秒倒计时后自动开刷">
+              <input type="checkbox" id="fl-opt-autoflash">
+              <span>识别后自动开刷</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="fl-unified-row">
+          <div class="fl-direct-kind-bar fl-kind-compact" role="radiogroup" aria-label="统一刷写模式">
+            <button type="button" class="fl-kind-btn is-active" data-fl-kind="patch" id="btn-fl-kind-patch">
+              <span data-ico="key" data-size="13"></span>
+              <span>私有密钥补丁</span>
+            </button>
+            <button type="button" class="fl-kind-btn" data-fl-kind="stock" id="btn-fl-kind-stock">
+              <span data-ico="refresh" data-size="13"></span>
+              <span>原厂固件恢复</span>
+            </button>
+          </div>
+
+          <div class="fl-patch-params" id="fl-direct-key-row">
+            <div class="fl-param-group">
+              <span class="fl-param-lbl">密钥</span>
+              <div class="fl-key-box">
+                <span class="fl-key-prefix mono">0x</span>
+                <input type="text" id="fl-direct-key" class="fl-key-input mono" maxlength="4" placeholder="D798" autocomplete="off" autocapitalize="characters" spellcheck="false">
+              </div>
+              <button type="button" class="btn btn-soft btn-xs" id="btn-fl-direct-rand" title="生成随机密钥">
+                <span data-ico="shuffle" data-size="13"></span>
+                <span>随机</span>
+              </button>
+            </div>
+
+            <div class="fl-param-group">
+              <label class="fl-param-lbl" for="fl-cfg-minpwr">最低功率</label>
+              <select id="fl-cfg-minpwr" class="fl-select fl-select-compact mono" title="最低输出功率档位（不支持更低档的机型自动回落到支持档位）">
+                <option value="stock">原厂</option>
+                <option value="512">1/512</option>
+                <option value="1024" selected>1/1024</option>
+                <option value="8192">1/8192 实验</option>
+              </select>
+            </div>
+
+            <div class="fl-param-group">
+              <label class="fl-param-lbl" for="fl-cfg-maxpwr">最高功率</label>
+              <select id="fl-cfg-maxpwr" class="fl-select fl-select-compact mono" title="最高输出功率上限（1.3/1 仅部分机型支持，严禁高频连闪）">
+                <option value="stock">1/1 原厂</option>
+                <option value="1.1" selected>1.1/1</option>
+                <option value="1.3">1.3/1 极限</option>
+              </select>
+            </div>
+
+            <div class="fl-param-group">
+              <label class="fl-param-lbl" for="fl-cfg-txid">TX_ID</label>
+              <select id="fl-cfg-txid" class="fl-select fl-select-xs mono" title="多机位抗重放发射端 TX_ID">
+                <option value="0">0</option>
+                <option value="1">1</option>
+                <option value="2">2</option>
+                <option value="3">3</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <div class="fl-unified-foot">
+          <div class="fl-feature-chips" id="fl-feature-chips">
+            <label class="fl-feat-chip"><input type="checkbox" id="fl-cfg-ar" checked><span>抗重放</span></label>
+            <label class="fl-feat-chip"><input type="checkbox" id="fl-cfg-touch" checked><span>独立/触摸 KEY</span></label>
+            <label class="fl-feat-chip"><input type="checkbox" id="fl-cfg-led" checked><span>常亮灯/造型灯</span></label>
+            <label class="fl-feat-chip"><input type="checkbox" id="fl-cfg-usbtrig" checked><span>Type-C 触发</span></label>
+          </div>
+          <div class="fl-opts-bar">
+            <label class="fl-opt-toggle">
+              <input type="checkbox" id="fl-opt-verify">
+              <span>回读校验 (G1/G2)</span>
+            </label>
+            <label class="fl-opt-toggle">
+              <input type="checkbox" id="fl-opt-dryrun">
+              <span>演练模式</span>
+            </label>
+            <label class="fl-opt-toggle">
+              <input type="checkbox" id="fl-opt-force">
+              <span>强制同代写入</span>
+            </label>
+          </div>
+        </div>
+        <div class="fl-od-warn hidden" id="fl-cfg-od-warn">
+          <span data-ico="alert" data-size="13"></span>
+          <span>1.3/1 极限超频仅对支持该档位的机型生效（其余自动保持 1.1/1）；严禁高频连闪，注意散热。</span>
+        </div>
+      </section>
+
+      <div class="flasher-grid">
+        <!-- 左卡 01：已连接 USB 硬件与自动识别结果 -->
+        <section class="hub-card flasher-card" id="flasher-devices-card">
+          <div class="hub-head">
+            <div class="hub-title">
+              <span class="step-no" aria-hidden="true">01</span>
+              <h2>连接设备与自动识别</h2>
+              <span class="pill mono" id="fl-dev-count">0 台</span>
+            </div>
+            <div class="hub-actions">
+              <button type="button" class="btn btn-soft btn-sm" id="btn-fl-scan">
+                <span data-ico="refresh" data-size="14"></span>
+                <span>立即扫描</span>
+              </button>
+            </div>
+          </div>
+          <div class="fl-countdown-banner hidden" id="fl-countdown-banner"></div>
+          <div class="fl-dev-list" id="fl-dev-list" aria-live="polite"></div>
+        </section>
+
+        <!-- 右卡 02：待刷设备队列（跨 G1/G2/G3 自动匹配） / 本地文件 -->
+        <section class="hub-card flasher-card" id="flasher-fw-card">
+          <div class="hub-head">
+            <div class="hub-title">
+              <span class="step-no" aria-hidden="true">02</span>
+              <h2>待刷设备队列</h2>
+              <span class="pill mono" id="fl-fw-proto">0 台</span>
+            </div>
+            <div class="hub-actions">
+              <div class="fl-mode-tabs" role="tablist" aria-label="刷写来源">
+                <button type="button" class="fl-mode-btn is-active" data-fl-src="direct" id="btn-fl-src-direct">自动队列</button>
+                <button type="button" class="fl-mode-btn" data-fl-src="file" id="btn-fl-src-file">本地文件</button>
+              </div>
+              <button type="button" class="btn btn-ghost btn-xs hidden" id="btn-fl-pack-v2" title="封装为标准 G3 V2.0 容器并下载">
+                <span data-ico="zip" data-size="13"></span>
+                <span>打包 V2.0</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- 模式 A：搜索即点选入队 + 队列主体 -->
+          <div class="fl-direct-panel" id="fl-direct-panel">
+            <div class="fl-picker-bar">
+              <div class="fl-search-box">
+                <span class="fl-search-ico" data-ico="search" data-size="14"></span>
+                <input type="text" id="fl-direct-search" class="fl-search-input" placeholder="输入机型快速加入（如 X3 / AD200 / V1…），回车添加" autocomplete="off" spellcheck="false">
+                <button type="button" class="fl-search-clear hidden" id="btn-fl-search-clear" aria-label="清空搜索">
+                  <span data-ico="close" data-size="12"></span>
+                </button>
+              </div>
+              <button type="button" class="btn btn-soft btn-sm" id="btn-fl-picker-toggle" aria-expanded="false">
+                <span data-ico="plus" data-size="13"></span>
+                <span>选机型</span>
+              </button>
+              <button type="button" class="btn btn-ghost btn-sm" id="btn-fl-q-import" title="将「固件定制」页已勾选的设备一键导入队列">
+                <span data-ico="studio" data-size="13"></span>
+                <span>导入已选</span>
+              </button>
+            </div>
+
+            <!-- 实时候选机型快选抽屉（有搜索词或点击「选机型」时展开，点一下直接入队/移出） -->
+            <div class="fl-picker-drawer hidden" id="fl-picker-drawer">
+              <div class="fl-picker-series" id="fl-picker-series">
+                <button type="button" class="fl-series-chip is-active" data-fl-series="all">全部</button>
+                <button type="button" class="fl-series-chip" data-fl-series="x3">X3</button>
+                <button type="button" class="fl-series-chip" data-fl-series="xpro">XPro</button>
+                <button type="button" class="fl-series-chip" data-fl-series="x2t">X2T/X1T</button>
+                <button type="button" class="fl-series-chip" data-fl-series="ad">AD/外拍灯</button>
+                <button type="button" class="fl-series-chip" data-fl-series="v1">V1/V100</button>
+                <button type="button" class="fl-series-chip" data-fl-series="v860">V860</button>
+                <button type="button" class="fl-series-chip" data-fl-series="tt">TT/iT/V350</button>
+              </div>
+              <div class="fl-picker-grid" id="fl-picker-grid" aria-live="polite"></div>
+            </div>
+
+            <div class="fl-queue-bar hidden" id="fl-queue-bar">
+              <span class="fl-queue-bar-title" id="fl-queue-bar-title">待刷清单</span>
+              <div class="fl-queue-bar-actions">
+                <button type="button" class="btn btn-ghost btn-xs" id="btn-fl-q-reset">
+                  <span data-ico="refresh" data-size="12"></span>
+                  <span>重置状态</span>
+                </button>
+                <button type="button" class="btn btn-ghost btn-xs" id="btn-fl-q-clear">
+                  <span data-ico="trash" data-size="12"></span>
+                  <span>清空</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="fl-queue-list" id="fl-queue-list" aria-live="polite"></div>
+          </div>
+
+          <!-- 模式 B：本地固件文件刷写 -->
+          <div class="fl-file-panel hidden" id="fl-file-panel">
+            <input type="file" id="fl-file-input" class="hidden" accept=".bin,.dfu,.fri,.zip">
+            <div class="fl-dropzone" id="fl-dropzone" role="button" tabindex="0" aria-label="拖入或选择固件文件">
+              <span class="fl-drop-ico" data-ico="upload" data-size="22"></span>
+              <strong>点击或拖入 .fri / .dfu / .bin / .zip</strong>
+              <span class="mono">自动识别 G1 · G2 · G3 协议并校验 MD5 / CRC32</span>
+            </div>
+            <div class="fl-quick-builds hidden" id="fl-quick-builds"></div>
+            <div class="fl-fw-info hidden" id="fl-fw-info"></div>
+          </div>
+
+          <div class="fl-compat-box hidden" id="fl-compat-box" role="status" aria-live="polite"></div>
+
+          <div class="fl-start-row">
+            <button type="button" class="btn btn-primary fl-start-btn" id="btn-fl-start" disabled>
+              <span data-ico="bolt" data-size="15"></span>
+              <span id="fl-start-label">一键直刷</span>
+            </button>
+            <button type="button" class="btn btn-ghost btn-sm hidden" id="btn-fl-cancel">
+              <span data-ico="close" data-size="14"></span>
+              <span>中止</span>
+            </button>
+          </div>
+        </section>
+      </div>
+
+      <!-- 下栏 03：实时进度与刷机终端 -->
+      <section class="hub-card flasher-console-card" id="flasher-console-card">
+        <div class="hub-head">
+          <div class="hub-title">
+            <span class="step-no" aria-hidden="true">03</span>
+            <h2>刷写监控</h2>
+            <span class="pill mono" id="fl-job-stage">待命</span>
+          </div>
+          <div class="hub-actions">
+            <span class="fl-job-pct mono" id="fl-job-pct">0.0%</span>
+          </div>
+        </div>
+        <div class="fl-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="fl-progress-track">
+          <div class="fl-progress-fill" id="fl-progress-fill" style="width:0%"></div>
+        </div>
+        <div class="fl-progress-meta">
+          <span id="fl-job-msg">配置统一密钥与待刷队列后，插入处于升级模式的设备即可自动匹配刷写</span>
+          <span class="mono" id="fl-job-bytes">—</span>
+        </div>
+        <pre class="fl-log-terminal mono" id="fl-log-terminal">等待刷写任务…</pre>
+      </section>
+    </section>
+
+    <!-- ==================== 工作区 3：协同中控（App + X3 固件 + 蓝牙/Type-C 联调） ==================== -->
     <section id="view-synergy" class="studio-view" aria-label="协同中控" hidden>
       <div class="synergy-grid-top">
         <!-- 左卡：Android 手机端 v3.0.0 -->

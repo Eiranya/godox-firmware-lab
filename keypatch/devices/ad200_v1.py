@@ -167,9 +167,14 @@ def _pad4(code: bytearray) -> None:
         code += fam.t_nop()
 
 
-def _ad200_orig_bytes(offset_va: int, length: int) -> bytes:
+def _ad200_orig_bytes(offset_va: int, length: int, *, allow_missing: bool = False) -> bytes:
     import dfuse
-    fw_path = os.path.join(os.path.dirname(_KEYPATCH_DIR), DEVICE["image"])
+    root = os.environ.get("GODOX_DATA_DIR") or os.path.dirname(_KEYPATCH_DIR)
+    fw_path = os.path.join(root, DEVICE["image"])
+    if not os.path.isfile(fw_path):
+        if allow_missing:
+            return b""
+        raise FileNotFoundError(f"缺少 AD200 原厂固件: {fw_path}")
     with open(fw_path, "rb") as f:
         pay = dfuse.unpack_dfu(f.read())["targets"][0]["elements"][0]["data"]
     off = offset_va - fam.BASE
@@ -1571,25 +1576,29 @@ def _ad200_extra_verify(spec: fam.ModelSpec, patched_pay: bytes, orig_pay: bytes
     return results
 
 
-AR_SPEC = fam.Cc2500ArSpec(
-    role="rx",
-    ar_ram=_AR_RAM_ADDR,
-    cc_init_va=0x0800BE2E,
-    orig_cc_init=_ad200_orig_bytes(0x0800BE2E, 376),
-    set_ch_va=0x0800B12C,
-    orig_set_ch=_ad200_orig_bytes(0x0800B12C, 60),
-    freq_tbl_va=0x0800CD04,
-    spi_wr_va=0x0800C138,
-    spi_rd_va=0x0800C0F4,
-    orig_write_reg=_ad200_orig_bytes(0x0800C06E, 12),
-    cave2_va=_AR_CAVE2_VA,
-    orig_cave2=_ad200_orig_bytes(_AR_CAVE2_VA, 0x0800A354 - _AR_CAVE2_VA),
-    cave3_va=_AR_CAVE3_VA,
-    orig_cave3=_ad200_orig_bytes(_AR_CAVE3_VA, _DRAW_AR_VA - _AR_CAVE3_VA),
-    rx_fifo_va=0x0800BFD4,
-    arm_1a_va=0x0800A93E,
-    arm_1a_mode="r4_0x1a",
-)
+def _build_ar_spec(*, allow_missing: bool = False) -> fam.Cc2500ArSpec:
+    return fam.Cc2500ArSpec(
+        role="rx",
+        ar_ram=_AR_RAM_ADDR,
+        cc_init_va=0x0800BE2E,
+        orig_cc_init=_ad200_orig_bytes(0x0800BE2E, 376, allow_missing=allow_missing),
+        set_ch_va=0x0800B12C,
+        orig_set_ch=_ad200_orig_bytes(0x0800B12C, 60, allow_missing=allow_missing),
+        freq_tbl_va=0x0800CD04,
+        spi_wr_va=0x0800C138,
+        spi_rd_va=0x0800C0F4,
+        orig_write_reg=_ad200_orig_bytes(0x0800C06E, 12, allow_missing=allow_missing),
+        cave2_va=_AR_CAVE2_VA,
+        orig_cave2=_ad200_orig_bytes(_AR_CAVE2_VA, 0x0800A354 - _AR_CAVE2_VA, allow_missing=allow_missing),
+        cave3_va=_AR_CAVE3_VA,
+        orig_cave3=_ad200_orig_bytes(_AR_CAVE3_VA, _DRAW_AR_VA - _AR_CAVE3_VA, allow_missing=allow_missing),
+        rx_fifo_va=0x0800BFD4,
+        arm_1a_va=0x0800A93E,
+        arm_1a_mode="r4_0x1a",
+    )
+
+
+AR_SPEC = _build_ar_spec(allow_missing=True)
 
 SPEC = fam.ModelSpec(
     device=DEVICE,
@@ -1631,7 +1640,16 @@ SPEC = fam.ModelSpec(
 )
 
 
+def _ensure_ar_spec() -> None:
+    global AR_SPEC, SPEC
+    if not AR_SPEC.orig_cc_init:
+        from dataclasses import replace
+        AR_SPEC = _build_ar_spec(allow_missing=False)
+        SPEC = replace(SPEC, ar_spec=AR_SPEC)
+
+
 def apply(data: bytes, key: int, options: dict | None = None) -> tuple[bytes, list[dict]]:
+    _ensure_ar_spec()
     norm = common.normalize_options(DEVICE, options)
     if norm.get("unlock_8192"):
         base_opts = {**norm, "unlock_1024": True, "overdrive_11": True,
@@ -1653,6 +1671,7 @@ def apply(data: bytes, key: int, options: dict | None = None) -> tuple[bytes, li
 
 
 def verify(patched: bytes, key: int, options: dict | None = None) -> list[tuple[bool, str]]:
+    _ensure_ar_spec()
     if options is not None:
         unlock_8192 = bool(common.normalize_options(DEVICE, options).get("unlock_8192", False))
     else:
