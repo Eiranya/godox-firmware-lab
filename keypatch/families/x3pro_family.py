@@ -5070,11 +5070,27 @@ def check_led_prog_joint_common(patched: bytes, orig: bytes, base: int, key: int
 
     ext = _led_prog.EXT_RAM_BASE
     uc.mem_write(ext, b"\x00" * _led_prog.EXT_RAM_CLEAR_SIZE)
-    # 冷启动初始化 EXT_RAM（验证 MAGIC='X3LP'）
+    # 冷启动初始化 EXT_RAM（验证 MAGIC='X3LP' 且默认 OFF_FLASH_SYNC_MODE==0 防常规拍摄误闪 A 组造型灯！）
     _run_fn(lsyms["Hook_Main5msTick"])
     magic = struct.unpack("<I", uc.mem_read(ext + _led_prog.OFF_MAGIC, 4))[0]
-    out.append((magic == _led_prog.EXT_RAM_MAGIC,
-                "led_prog 冷启动 Hook_Main5msTick: EXT_RAM MAGIC=0x%08X（期望 'X3LP'=0x58334C50）" % magic))
+    boot_sm = uc.mem_read(ext + _led_prog.OFF_FLASH_SYNC_MODE, 1)[0]
+    out.append((magic == _led_prog.EXT_RAM_MAGIC and boot_sm == 0,
+                "led_prog 冷启动 Hook_Main5msTick: MAGIC=0x%08X sync_mode=%d（默认OFF，零误闪A组造型灯）" % (magic, boot_sm)))
+
+    # 回归实证：冷启动默认 sync_mode=0 时按下试闪/快门 RF_Send2B(0x09) + 5ms tick，严禁发出任何 0xA9 造型灯/常亮灯脉冲！
+    uc.mem_write(rf_head_ram, b"\x00\x00\x00\x00")
+    uc.mem_write(rf_fifo, b"\x00" * (150 * 4))
+    uc.mem_write(busy_flag, b"\x00")
+    uc.mem_write(rf_dual_ram, b"\x00")
+    uart_frames.clear()
+    _run_fn(lspec.rf_send2b, 0x09)
+    _run_fn(lsyms["Hook_Main5msTick"])
+    q_head_off = uc.mem_read(rf_head_ram, 1)[0]
+    rem_off = struct.unpack("<H", uc.mem_read(ext + _led_prog.OFF_SYNC_ACTIVE_REM, 2))[0]
+    fc_off = uc.mem_read(ext + _led_prog.OFF_FIRE_COUNT, 1)[0]
+    out.append((q_head_off == 0 and rem_off == 0 and fc_off == 0 and len(uart_frames) == 0,
+                "回归实证 sync_mode=OFF 快门不误触常亮灯: RF_FIFO=%d帧 rem=%d fire_cnt=%d uart=%d"
+                % (q_head_off, rem_off, fc_off, len(uart_frames))))
 
     # 开启 HYBRID 闪光同步模式（mode=1）+ 脉宽 2 ticks
     uc.mem_write(ext + _led_prog.OFF_FLASH_SYNC_MODE, bytes([1]))

@@ -1302,8 +1302,9 @@ def build_engine_injection(spec: X3ProLedSpec) -> Tuple[bytes, Dict[str, int]]:
     a.strb(0, 4, OFF_BRAND_MASK)
     a.strb(0, 4, OFF_SYNC_BRAND_MASK)
     a.strb(0, 4, OFF_CUR_BRAND_ID)
-    a.movs(0, 1)                        # flash_sync_mode = 1 (HYBRID), sync_flags = 1 (屏蔽预闪)
+    a.movs(0, 0)                        # flash_sync_mode = 0 (OFF，默认关闭！防止常规闪光拍摄时误闪 A 组造型灯/常亮灯)
     a.strb(0, 4, OFF_FLASH_SYNC_MODE)
+    a.movs(0, 1)                        # sync_flags = 1 (屏蔽预闪), cur_mode = 1 (CCT)
     a.strb(0, 4, OFF_SYNC_FLAGS)
     a.strb(0, 4, OFF_CUR_MODE)          # cur_mode = 1 (CCT)
     a.movs(0, 0x0A)                     # Group A
