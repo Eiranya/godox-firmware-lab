@@ -279,6 +279,67 @@ X3P_API size_t nor_encode_frame(
     size_t cap
 );
 
+/* ========================================================================= */
+/* 4. 爱图仕 / Amaran (Pano 60c 等全系) Telink BLE SIG Mesh 0x26 编码器       */
+/* ========================================================================= */
+
+#define AMARAN_TELINK_OPCODE          0x26U
+#define AMARAN_LOCAL_SRC              0x0001U
+#define AMARAN_GROUP_ALL              0xC000U
+#define AMARAN_CMD_STATUS_REQ         0x0EU
+#define AMARAN_CMD_HSI                0x81U
+#define AMARAN_CMD_CCT                0x82U
+#define AMARAN_CMD_ONOFF              0x8CU
+#define AMARAN_CMD_BRIGHTNESS         0x8FU
+
+X3P_API size_t amaran_encode_status_req(uint8_t *out, size_t cap);
+X3P_API size_t amaran_encode_power(bool on, uint8_t *out, size_t cap);
+X3P_API size_t amaran_encode_brightness(
+    uint16_t intensity_0_1000,
+    uint8_t *out,
+    size_t cap
+);
+X3P_API size_t amaran_encode_cct(
+    uint16_t intensity_0_1000,
+    uint16_t kelvin,
+    int8_t gm,
+    uint8_t *out,
+    size_t cap
+);
+X3P_API size_t amaran_encode_hsi(
+    uint16_t intensity_0_1000,
+    uint16_t hue,
+    uint8_t sat,
+    uint8_t *out,
+    size_t cap
+);
+
+/**
+ * @brief 将 10 字节 Amaran Telink 载荷打包加密为单条 30 字节 Mesh Proxy PDU (0x00 + 29B NetPDU)
+ * @return 生成字节数 (30)，失败返回 0
+ */
+X3P_API size_t amaran_mesh_pack_proxy_pdu(
+    const godox_mesh_ctx_t *ctx,
+    const uint8_t telink_10b[10],
+    uint32_t seq,
+    uint8_t *out_pdu,
+    size_t cap
+);
+
+/**
+ * @brief 构造 Telink 专用 4-byte MIC Proxy Configuration PDU (Type=0x02, Whitelist / Add Addresses)
+ * @return 生成字节数，失败返回 0
+ */
+X3P_API size_t amaran_mesh_pack_proxy_config_pdu(
+    const godox_mesh_ctx_t *ctx,
+    uint8_t opcode,
+    const uint8_t *params,
+    size_t params_len,
+    uint32_t seq,
+    uint8_t *out_pdu,
+    size_t cap
+);
+
 #ifdef __cplusplus
 }
 #endif

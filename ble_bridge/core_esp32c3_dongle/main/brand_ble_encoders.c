@@ -878,3 +878,203 @@ X3P_API size_t nor_encode_frame(
     out[5] = x3p_xor8(out, 5U);
     return 6U;
 }
+
+/* ========================================================================= */
+/* 4. 爱图仕 / Amaran (Pano 60c 等全系) Telink BLE SIG Mesh 0x26 实现        */
+/* ========================================================================= */
+
+static size_t amaran_finalize_10b(uint8_t p[10], uint8_t *out, size_t cap) {
+    if (!out || cap < 10U) {
+        return 0;
+    }
+    uint32_t s = 0U;
+    for (size_t i = 1U; i < 10U; ++i) {
+        s += p[i];
+    }
+    p[0] = (uint8_t)(s & 0xFFU);
+    memcpy(out, p, 10U);
+    return 10U;
+}
+
+X3P_API size_t amaran_encode_status_req(uint8_t *out, size_t cap) {
+    uint8_t p[10] = {0};
+    p[9] = AMARAN_CMD_STATUS_REQ;
+    return amaran_finalize_10b(p, out, cap);
+}
+
+X3P_API size_t amaran_encode_power(bool on, uint8_t *out, size_t cap) {
+    uint8_t p[10] = {0};
+    p[8] = on ? 0x01U : 0x00U;
+    p[9] = AMARAN_CMD_ONOFF;
+    return amaran_finalize_10b(p, out, cap);
+}
+
+X3P_API size_t amaran_encode_brightness(
+    uint16_t intensity_0_1000,
+    uint8_t *out,
+    size_t cap
+) {
+    uint16_t v = (intensity_0_1000 > 1000U) ? 1000U : intensity_0_1000;
+    uint8_t p[10] = {0};
+    p[7] = (uint8_t)((v & 0x03U) << 6);
+    p[8] = (uint8_t)((v >> 2) & 0xFFU);
+    p[9] = AMARAN_CMD_BRIGHTNESS;
+    return amaran_finalize_10b(p, out, cap);
+}
+
+X3P_API size_t amaran_encode_cct(
+    uint16_t intensity_0_1000,
+    uint16_t kelvin,
+    int8_t gm,
+    uint8_t *out,
+    size_t cap
+) {
+    uint16_t v = (intensity_0_1000 > 1000U) ? 1000U : intensity_0_1000;
+    uint16_t tcct = (uint16_t)(((uint32_t)kelvin + 5U) / 10U);
+    if (tcct < 80U) {
+        tcct = 80U;
+    }
+    if (tcct > 2000U) {
+        tcct = 2000U;
+    }
+    int g_int = (int)gm + 10;
+    if (g_int < 0) {
+        g_int = 0;
+    }
+    if (g_int > 20) {
+        g_int = 20;
+    }
+    uint8_t g = (uint8_t)g_int;
+
+    uint64_t low = ((uint64_t)(v & 0x03U)) << 62;
+    uint16_t high = (uint16_t)(((uint16_t)AMARAN_CMD_CCT << 8) | ((v >> 2) & 0xFFU));
+    if (tcct < 1001U) {
+        low |= ((uint64_t)(tcct & 0x3FFU)) << 52;
+        high |= (uint16_t)((tcct >> 12) & 0xFFU);
+    } else {
+        low |= ((uint64_t)((tcct + 0x18U) & 0x3FFU)) << 52;
+        low |= ((uint64_t)1U) << 42;
+    }
+    low |= ((uint64_t)(g & 0x7FU)) << 45;
+
+    uint8_t p[10];
+    for (size_t i = 0U; i < 8U; ++i) {
+        p[i] = (uint8_t)((low >> (i * 8U)) & 0xFFU);
+    }
+    p[8] = (uint8_t)(high & 0xFFU);
+    p[9] = (uint8_t)((high >> 8) & 0xFFU);
+    return amaran_finalize_10b(p, out, cap);
+}
+
+X3P_API size_t amaran_encode_hsi(
+    uint16_t intensity_0_1000,
+    uint16_t hue,
+    uint8_t sat,
+    uint8_t *out,
+    size_t cap
+) {
+    uint16_t v = (intensity_0_1000 > 1000U) ? 1000U : intensity_0_1000;
+    uint16_t h = (hue > 360U) ? 360U : hue;
+    uint8_t s = (sat > 100U) ? 100U : sat;
+
+    uint8_t p[10] = {0};
+    p[5] = (uint8_t)((s & 0x03U) << 6);
+    p[6] = (uint8_t)(((h & 0x07U) << 5) | ((s >> 2) & 0x1FU));
+    p[7] = (uint8_t)(((h >> 3) & 0x3FU) | ((v & 0x03U) << 6));
+    p[8] = (uint8_t)((v >> 2) & 0xFFU);
+    p[9] = AMARAN_CMD_HSI;
+    return amaran_finalize_10b(p, out, cap);
+}
+
+X3P_API size_t amaran_mesh_pack_proxy_pdu(
+    const godox_mesh_ctx_t *ctx,
+    const uint8_t telink_10b[10],
+    uint32_t seq,
+    uint8_t *out_pdu,
+    size_t cap
+) {
+    if (!ctx || !telink_10b || !out_pdu || cap < 30U) {
+        return 0;
+    }
+    uint8_t access[11];
+    access[0] = AMARAN_TELINK_OPCODE;
+    memcpy(&access[1], telink_10b, 10U);
+
+    uint8_t app_nonce[13];
+    app_nonce[0] = 0x01U; /* Application Nonce */
+    app_nonce[1] = 0x00U;
+    put_u24_be(&app_nonce[2], seq);
+    put_u16_be(&app_nonce[5], ctx->src_addr);
+    put_u16_be(&app_nonce[7], ctx->dst_addr);
+    put_u32_be(&app_nonce[9], ctx->iv_index);
+
+    uint8_t upper[15];
+    aes_ccm_encrypt_mesh(ctx->app_key, app_nonce, access, 11U, 4U, upper);
+
+    uint8_t lower[16];
+    lower[0] = (uint8_t)(0x40U | (ctx->aid & 0x3FU));
+    memcpy(&lower[1], upper, 15U);
+
+    out_pdu[0] = 0x00U; /* Proxy SAR=Complete, Type=Network PDU */
+    size_t nlen = pack_single_net_pdu(ctx, lower, 16U, seq, &out_pdu[1]);
+    return (nlen == 0U) ? 0U : (1U + nlen);
+}
+
+X3P_API size_t amaran_mesh_pack_proxy_config_pdu(
+    const godox_mesh_ctx_t *ctx,
+    uint8_t opcode,
+    const uint8_t *params,
+    size_t params_len,
+    uint32_t seq,
+    uint8_t *out_pdu,
+    size_t cap
+) {
+    if (!ctx || !out_pdu || (params_len > 0U && !params) || params_len > 12U) {
+        return 0;
+    }
+    size_t plain_len = 3U + params_len; /* DST=0x0000 (2B) + opcode (1B) + params */
+    size_t enc_len = plain_len + 4U;    /* Telink 4-byte MIC */
+    size_t net_len = 7U + enc_len;
+    size_t total_len = 1U + net_len;
+    if (cap < total_len) {
+        return 0;
+    }
+
+    uint8_t nonce[13];
+    nonce[0] = 0x03U; /* Proxy Nonce */
+    nonce[1] = 0x00U;
+    put_u24_be(&nonce[2], seq);
+    put_u16_be(&nonce[5], ctx->src_addr);
+    nonce[7] = 0x00U;
+    nonce[8] = 0x00U;
+    put_u32_be(&nonce[9], ctx->iv_index);
+
+    uint8_t plain[16];
+    plain[0] = 0x00U;
+    plain[1] = 0x00U;
+    plain[2] = (uint8_t)(opcode & 0x7FU);
+    if (params_len > 0U) {
+        memcpy(&plain[3], params, params_len);
+    }
+
+    uint8_t raw[32];
+    raw[0] = (uint8_t)(((ctx->iv_index & 1U) << 7) | (ctx->nid & 0x7FU));
+    raw[1] = 0x80U; /* CTL=1, TTL=0 */
+    put_u24_be(&raw[2], seq);
+    put_u16_be(&raw[5], ctx->src_addr);
+
+    aes_ccm_encrypt_mesh(ctx->enc_key, nonce, plain, plain_len, 4U, &raw[7]);
+
+    uint8_t priv_in[16] = {0};
+    put_u32_be(&priv_in[5], ctx->iv_index);
+    memcpy(&priv_in[9], &raw[7], 7U);
+    uint8_t pecb[16];
+    aes128_ecb_encrypt(ctx->priv_key, priv_in, pecb);
+    for (int i = 0; i < 6; ++i) {
+        raw[1 + i] ^= pecb[i];
+    }
+
+    out_pdu[0] = 0x02U; /* Proxy SAR=Complete, Type=Mesh Proxy Configuration */
+    memcpy(&out_pdu[1], raw, net_len);
+    return total_len;
+}

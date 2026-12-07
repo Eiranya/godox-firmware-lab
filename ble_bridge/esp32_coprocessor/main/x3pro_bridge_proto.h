@@ -89,6 +89,7 @@ extern "C" {
 #define X3P_BRAND_MASK_ZHIYUN_ZYBL    0x04U
 #define X3P_BRAND_MASK_SIDANDE_SIS    0x08U
 #define X3P_BRAND_MASK_SIDANDE_NOR    0x10U
+#define X3P_BRAND_MASK_AMARAN_MESH    0x20U
 
 /* 灯光模式枚举 */
 #define X3P_MODE_OFF                  0U

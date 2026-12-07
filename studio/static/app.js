@@ -2868,12 +2868,19 @@
               devices: [
                 { name: 'Godox UL60Bi (Mesh)', address: 'FA:11:22:33:44:01', brand: 'godox_mesh', rssi: -46, recommended_group: 'A' },
                 { name: 'Zhiyun MOLUS G60', address: 'FA:11:22:33:44:02', brand: 'zhiyun_zybl', rssi: -51, recommended_group: 'B' },
-                { name: 'Sidande RGB-Pro (SIS)', address: 'FA:11:22:33:44:03', brand: 'sidande_sis', rssi: -56, recommended_group: 'C' }
+                { name: 'Sidande RGB-Pro (SIS)', address: 'FA:11:22:33:44:03', brand: 'sidande_sis', rssi: -56, recommended_group: 'C' },
+                { name: 'amaran Pano 60c', address: 'A4:C1:38:60:C0:01', brand: 'amaran_mesh', rssi: -49, recommended_group: 'E' }
               ]
             });
           } else if (p === '/api/ble/lights') {
             state.mockLights = state.mockLights || [];
-            var brandNames = { godox_mesh: 'Godox UL60Bi (Mesh)', zhiyun_zybl: 'Zhiyun MOLUS G60', sidande_sis: 'Sidande RGB-Pro (SIS)', sidande_nor: 'Nor_Photo RGB' };
+            var brandNames = {
+              godox_mesh: 'Godox UL60Bi (Mesh)',
+              zhiyun_zybl: 'Zhiyun MOLUS G60',
+              sidande_sis: 'Sidande RGB-Pro (SIS)',
+              sidande_nor: 'Nor_Photo RGB',
+              amaran_mesh: 'amaran Pano 60c'
+            };
             var lid = (body.brand || 'godox_mesh') + '-' + (state.mockLights.length + 1);
             var item = {
               id: lid, name: body.name || brandNames[body.brand] || 'BLE Light',
@@ -2942,7 +2949,8 @@
     godox_24g: 'Godox 2.4G',
     zhiyun_zybl: 'Zhiyun ZYBL',
     sidande_sis: 'Sidande SIS',
-    sidande_nor: 'Sidande Nor'
+    sidande_nor: 'Sidande Nor',
+    amaran_mesh: 'Amaran Mesh'
   };
   var synSliderTimers = {};
 

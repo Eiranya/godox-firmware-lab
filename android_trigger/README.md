@@ -6,10 +6,11 @@
   - **手机 → X3**：亚毫秒级触发引闪、调 A–F 组功率/色温、开关造型灯、切 CH/ID；
   - **X3 → 手机（反向协同）**：X3 物理机身屏幕/拨轮调参及相机热靴快门经 EP1 IN 毫秒级反推手机，实时联动对应组别的蓝牙常亮灯同步调参或爆闪；默认静默 100% 保留官方 G3 升级。
 - **Godox X3 Pro 全系（C/S/N/F/O）**：原生 BLE 双向直连（`0xFFF1` 触发硬件 `PA1` 极速引闪、`0xFEC7` 下发 `0xF0 A0/A1` 参数、`0xFEC8` 订阅 `0xF0 0xBB / 0xB8 / 0xA1` 机身状态回传）。
-- **三品牌原生 BLE 常亮灯中控（Aurora Studio 极简无 Emoji SVG 界面）**：
+- **四品牌原生 BLE 常亮灯中控（Aurora Studio 极简无 Emoji SVG 界面）**：
   - **神牛 Godox BLE Mesh**：完整 SIG Mesh AES-CCM 加密 Proxy `0x1828`（支持 V3 `0xF7` 硬件单次触发闪光）；
   - **智云 Zhiyun ZYBL**：`0xFEE9` 免配对明文直连（PL103 G60 / X100 / M20C 自动识别 Profile）；
   - **斯丹德 Sidande**：SIS `0xA002`（5B/LCP 13B，已修复 `hue=256` 边界 Bug）与旧协议 Nor_Photo `6E400001`；
+  - **爱图仕 / Amaran Telink BLE SIG Mesh（含 Pano 60c 等全系）**：`0x1828/0x2ADD/0x2ADE` 加密 Proxy + Telink 4-byte MIC Whitelist 握手 + Beacon IV Index 自动同步，支持 `2300–10000K` CCT/G-M、HSI 全彩与 `0x8F` 单包爆闪脉冲（在灯具设置中填入所属 Mesh 网络的 NetKey / AppKey / 节点地址或群组 `C000` 即可直连控制）；
   - 支持将多盏灯**固定绑定至引闪器 Group A–F**，独立切换 **常亮 / 闪光 / 协同** 策略，内置 **16 步灯光编程时间轴**（含 4 套影棚预设与快门步进触发）。
 
 > [!TIP]

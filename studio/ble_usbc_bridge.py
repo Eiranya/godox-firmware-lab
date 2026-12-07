@@ -27,15 +27,17 @@ from typing import Any
 
 HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parent
-BLE_BRIDGE_DIR = REPO_ROOT / "ble_bridge"
-KEYPATCH_DIR = REPO_ROOT / "keypatch"
+_MEIPASS = getattr(sys, "_MEIPASS", None)
+_CANDIDATE_ROOTS = [Path(_MEIPASS)] if _MEIPASS else []
+_CANDIDATE_ROOTS.extend([REPO_ROOT, HERE])
+BLE_BRIDGE_DIR = next((r / "ble_bridge" for r in _CANDIDATE_ROOTS if (r / "ble_bridge").is_dir()), REPO_ROOT / "ble_bridge")
+KEYPATCH_DIR = next((r / "keypatch" for r in _CANDIDATE_ROOTS if (r / "keypatch").is_dir()), REPO_ROOT / "keypatch")
 
-if str(BLE_BRIDGE_DIR) not in sys.path:
-    sys.path.insert(0, str(BLE_BRIDGE_DIR))
-if str(KEYPATCH_DIR) not in sys.path:
-    sys.path.insert(0, str(KEYPATCH_DIR))
+for _p in (BLE_BRIDGE_DIR, KEYPATCH_DIR):
+    if _p.is_dir() and str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 
-from protocols import godox_mesh, sidande_sis, x3pro_uart, zhiyun_zybl  # noqa: E402
+from protocols import amaran_mesh, godox_mesh, sidande_sis, x3pro_uart, zhiyun_zybl  # noqa: E402
 from protocols.x3pro_uart import (  # noqa: E402
     B0GlobalConfig,
     B2RealtimeHsiFxFlash,
@@ -205,6 +207,29 @@ BRAND_CATALOG: dict[str, dict[str, Any]] = {
         "default_name": "Sidande Nor_Photo RGB",
         "description": "斯丹德 Nor_Photo 旧协议 (Nordic UART 6E400001/6E400002)，6 字节小端定长帧 + XOR 校验。",
     },
+    "amaran_mesh": {
+        "id": "amaran_mesh",
+        "label": "爱图仕 / Amaran Mesh (Pano 60c)",
+        "short_label": "Amaran Mesh",
+        "vendor": "Amaran",
+        "protocol": "TELINK_SIG_MESH_0x26",
+        "transport": "MESH_PROXY_0x2ADD",
+        "default_transport": "gateway_ble",
+        "brand_mask": int(BrandMask.AMARAN_MESH),
+        "frame_format": "Mesh Proxy 0x1828/0x2ADD + ADV 0x2A + Telink Opcode 0x26 (10B, AES-CCM)",
+        "gatt_service": amaran_mesh.AMARAN_MESH_PROXY_SERVICE,
+        "gatt_write": amaran_mesh.AMARAN_MESH_PROXY_DATA_IN,
+        "gatt_notify": amaran_mesh.AMARAN_MESH_PROXY_DATA_OUT,
+        "cct_min": amaran_mesh.PANO60C_CCT_MIN,
+        "cct_max": amaran_mesh.PANO60C_CCT_MAX,
+        "supports_hsi": True,
+        "supports_fx": False,
+        "supports_flash_pulse": True,
+        "requires_mesh_keys": True,
+        "models": ["amaran Pano 60c", "amaran Pano 120c", "amaran 150c / 300c", "amaran 60x / 200x", "amaran T2c / T4c", "amaran Ace 25c"],
+        "default_name": "amaran Pano 60c",
+        "description": "爱图仕 / Amaran Sidus Link Telink BLE SIG Mesh 协议（GATT Proxy 0x1828/0x2ADD，Telink Opcode 0x26 单包控 CCT 2300–10000K / G-M / HSI 全彩 / 闪光同步脉冲；支持从本机 Amaran Desktop amaran.db 一键读取 Mesh 密钥与节点地址）。",
+    },
 }
 
 _BRAND_ALIASES: dict[str, str] = {
@@ -217,6 +242,12 @@ _BRAND_ALIASES: dict[str, str] = {
     "sidande_nor": "sidande_nor",
     "nor_photo": "sidande_nor",
     "sidande_nor_photo": "sidande_nor",
+    "amaran_mesh": "amaran_mesh",
+    "amaran": "amaran_mesh",
+    "pano60c": "amaran_mesh",
+    "pano 60c": "amaran_mesh",
+    "aputure": "amaran_mesh",
+    "sidus": "amaran_mesh",
 }
 
 # 标准神牛 16 分组识别色表（A..F / 0..9 / ALL）
@@ -418,6 +449,12 @@ class BleLightNode:
     last_frame_hex: str = ""
     godox_seq: int = 0x0100
     zhiyun_seq: int = 1
+    amaran_seq: int = 0x00C00000
+    gm: int = 0
+    mesh_net_key: str = ""
+    mesh_app_key: str = ""
+    mesh_dst: int = amaran_mesh.AMARAN_GROUP_ALL
+    mesh_iv_index: int = 0
     _lock: threading.RLock = field(default_factory=threading.RLock, repr=False, compare=False)
 
     def live_dim(self) -> int:
@@ -434,6 +471,22 @@ class BleLightNode:
         s = self.zhiyun_seq
         self.zhiyun_seq = (self.zhiyun_seq + 1) & 0xFFFF
         return s
+
+    def next_amaran_seq(self, count: int = 1) -> int:
+        s = self.amaran_seq
+        self.amaran_seq = (self.amaran_seq + max(1, count)) & 0xFFFFFF
+        return s
+
+    def resolve_amaran_keys(self) -> tuple[bytes, bytes, bool]:
+        """返回 (net_key_16b, app_key_16b, is_custom_keys)。"""
+        try:
+            nk = bytes.fromhex(self.mesh_net_key.strip()) if self.mesh_net_key else b""
+            ak = bytes.fromhex(self.mesh_app_key.strip()) if self.mesh_app_key else b""
+            if len(nk) == 16 and len(ak) == 16:
+                return nk, ak, True
+        except ValueError:
+            pass
+        return amaran_mesh.AMARAN_DEMO_NET_KEY, amaran_mesh.AMARAN_DEMO_APP_KEY, False
 
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
@@ -461,6 +514,10 @@ class BleLightNode:
                 "mode": self.mode,
                 "hue": self.hue,
                 "sat": self.sat,
+                "gm": self.gm,
+                "mesh_dst": f"0x{self.mesh_dst:04X}",
+                "mesh_iv_index": self.mesh_iv_index,
+                "mesh_keys_configured": self.resolve_amaran_keys()[2],
                 "profile": self.profile,
                 "is_lcp": self.is_lcp,
                 "pulse_count": self.pulse_count,
@@ -518,6 +575,50 @@ def _pack_godox_mesh_packets(light: BleLightNode, app_frames: list[bytes], desc:
             "frames_hex": [f.hex(" ").upper() for f in adv_all],
             "raw_hex": "".join(f.hex().upper() for f in adv_all),
             "decoded_check": f"ADV 0x2A AES-CCM OK | dst=0x{_GODOX_DEFAULT_DST:04X}",
+        },
+    ]
+
+
+def _pack_amaran_mesh_packets(light: BleLightNode, telink_frames: list[bytes], desc: str) -> list[dict[str, Any]]:
+    net_key, app_key, custom = light.resolve_amaran_keys()
+    iv_idx = int(light.mesh_iv_index) & 0xFFFFFFFF
+    dst = int(light.mesh_dst) & 0xFFFF
+    proxy_all: list[bytes] = []
+    adv_all: list[bytes] = []
+    for t10 in telink_frames:
+        seq = light.next_amaran_seq(1)
+        p_pdu = amaran_mesh.amaran_pack_proxy_pdu(
+            t10, net_key, app_key, iv_idx, seq, amaran_mesh.AMARAN_LOCAL_SRC, dst,
+            ttl=amaran_mesh.AMARAN_DEFAULT_TTL,
+        )
+        a_pdu = godox_mesh.mesh_pack_adv_bearer_pdu(p_pdu[1:])
+        dec, raw_10b = amaran_mesh.amaran_decrypt_proxy_pdu(p_pdu, net_key, app_key, iv_idx)
+        if raw_10b != t10 or dec.dst != dst:
+            raise BridgeError("Amaran Mesh AES-CCM 反向解密核验失败", status=500)
+        proxy_all.append(p_pdu)
+        adv_all.append(a_pdu)
+
+    key_tag = "实机Mesh密钥" if custom else "示例密钥(请导入amaran.db)"
+    return [
+        {
+            "brand": "amaran_mesh",
+            "transport": "MESH_PROXY_0x2ADD",
+            "gatt_service": amaran_mesh.AMARAN_MESH_PROXY_SERVICE,
+            "gatt_write": amaran_mesh.AMARAN_MESH_PROXY_DATA_IN,
+            "description": f"{desc} (Telink 0x26 Proxy {len(proxy_all)}包, dst=0x{dst:04X}, {key_tag})",
+            "frames_hex": [f.hex(" ").upper() for f in proxy_all],
+            "raw_hex": "".join(f.hex().upper() for f in proxy_all),
+            "decoded_check": f"AES-CCM OK | 0x26={' | '.join(t.hex().upper() for t in telink_frames)}",
+        },
+        {
+            "brand": "amaran_mesh",
+            "transport": "MESH_ADV_0x2A",
+            "gatt_service": None,
+            "gatt_write": None,
+            "description": f"{desc} (ADV 0x2A 无连接广播 {len(adv_all)}包)",
+            "frames_hex": [f.hex(" ").upper() for f in adv_all],
+            "raw_hex": "".join(f.hex().upper() for f in adv_all),
+            "decoded_check": f"ADV 0x2A AES-CCM OK | dst=0x{dst:04X}",
         },
     ]
 
@@ -700,6 +801,34 @@ def _encode_light_state(light: BleLightNode, *, reason: str = "state") -> list[d
             "decoded_check": f"XOR OK | {checks}",
         })
 
+    elif brand == "amaran_mesh":
+        ak = amaran_mesh.amaran_clamp_kelvin(cct)
+        if not light.on:
+            t_frames = [amaran_mesh.amaran_cmd_power(False)]
+            desc = "Amaran Mesh (Pano 60c) 关灯 (0x8C=0)"
+        elif light.flash_mode:
+            t_frames = [
+                amaran_mesh.amaran_cmd_power(True),
+                amaran_mesh.amaran_cmd_cct(0.0, ak, gm=light.gm),
+            ]
+            desc = f"Amaran Mesh (Pano 60c) 闪光模式待命压暗至 0% ({ak}K, GM={light.gm:+d})"
+        elif light.mode.upper() == "HSI":
+            t_frames = [
+                amaran_mesh.amaran_cmd_power(True),
+                amaran_mesh.amaran_cmd_hsi(float(eff_dim), light.hue, light.sat),
+            ]
+            desc = f"Amaran Mesh (Pano 60c) HSI ({eff_dim}%, H={light.hue}°, S={light.sat}%)"
+        else:
+            t_frames = [
+                amaran_mesh.amaran_cmd_power(True),
+                amaran_mesh.amaran_cmd_cct(float(eff_dim), ak, gm=light.gm),
+            ]
+            desc = f"Amaran Mesh (Pano 60c) CCT ({eff_dim}%, {ak}K, GM={light.gm:+d})"
+        pkts = _pack_amaran_mesh_packets(light, t_frames, desc)
+        for p in pkts:
+            p["phase"] = reason
+        packets.extend(pkts)
+
     if packets:
         last_list = packets[0]["frames_hex"]
         light.last_frame_hex = last_list[-1] if last_list else packets[0]["raw_hex"]
@@ -841,6 +970,21 @@ def _encode_light_flash_pulse(light: BleLightNode) -> tuple[list[dict[str, Any]]
             "decoded_check": f"XOR OK | {f_chk}",
         })
 
+    elif brand == "amaran_mesh":
+        ak = amaran_mesh.amaran_clamp_kelvin(cct)
+        r_frame = (
+            amaran_mesh.amaran_cmd_hsi(float(peak), light.hue, light.sat)
+            if light.mode.upper() == "HSI"
+            else amaran_mesh.amaran_cmd_cct(float(peak), ak, gm=light.gm)
+        )
+        f_frame = amaran_mesh.amaran_cmd_brightness(0.0)
+        rising = _pack_amaran_mesh_packets(light, [r_frame], f"Amaran Mesh (Pano 60c) 上升沿峰值 -> {peak}% ({ak}K)")
+        falling = _pack_amaran_mesh_packets(light, [f_frame], "Amaran Mesh (Pano 60c) 下降沿极速回 0% (0x8F)")
+        for p in rising:
+            p["phase"] = "rising"
+        for p in falling:
+            p["phase"] = "falling"
+
     if rising and rising[0]["frames_hex"]:
         light.last_frame_hex = rising[0]["frames_hex"][-1]
     return rising, falling
@@ -898,6 +1042,18 @@ _SIMULATED_SCAN_DEVICES: list[dict[str, Any]] = [
         "transport": "x3pro_bridge",
         "simulated": True,
     },
+    {
+        "name": "amaran Pano 60c",
+        "address": "A4:C1:38:60:C0:01",
+        "brand": "amaran_mesh",
+        "brand_label": BRAND_CATALOG["amaran_mesh"]["label"],
+        "rssi": -49,
+        "service_uuids": [amaran_mesh.AMARAN_MESH_PROXY_SERVICE],
+        "recommended_group": "E",
+        "recommended_position": "fill",
+        "transport": "gateway_ble",
+        "simulated": True,
+    },
 ]
 
 _SIMULATED_NOR_DEVICE: dict[str, Any] = {
@@ -918,7 +1074,13 @@ def _classify_ble_advertisement(name: str, adv: Any) -> tuple[str | None, dict[s
     uuids = [str(u).lower() for u in (getattr(adv, "service_uuids", None) or [])]
     mdata = getattr(adv, "manufacturer_data", None) or {}
 
-    if name == godox_mesh.GODOX_ADV_LOCAL_NAME or godox_mesh.GODOX_MESH_PROXY_SERVICE in uuids:
+    # 优先区分显式 Godox 名称、Amaran (Pano 60c 等) 与通用 0x1828 Mesh Proxy，避免二者混淆
+    low_name = (name or "").strip().lower()
+    if name == godox_mesh.GODOX_ADV_LOCAL_NAME or low_name.startswith("gd_led") or low_name.startswith("godox"):
+        return "godox_mesh", {"service_uuids": uuids}
+    if amaran_mesh.is_amaran_adv_name(name):
+        return "amaran_mesh", {"service_uuids": uuids}
+    if godox_mesh.GODOX_MESH_PROXY_SERVICE in uuids:
         return "godox_mesh", {"service_uuids": uuids}
     if name.startswith("PL") or zhiyun_zybl.ZHIYUN_COMPANY_ID in mdata or zhiyun_zybl.ZHIYUN_SERVICE_UUID in uuids:
         return "zhiyun_zybl", {"service_uuids": uuids}
@@ -1090,6 +1252,16 @@ class BleLightManager:
                         existing.profile = cfg["profile"]
                     if "is_lcp" in cfg:
                         existing.is_lcp = bool(cfg["is_lcp"])
+                    if "gm" in cfg and cfg["gm"] is not None:
+                        existing.gm = _clamp_int(cfg["gm"], -10, 10, "gm")
+                    if cfg.get("mesh_net_key"):
+                        existing.mesh_net_key = str(cfg["mesh_net_key"]).strip().upper()
+                    if cfg.get("mesh_app_key"):
+                        existing.mesh_app_key = str(cfg["mesh_app_key"]).strip().upper()
+                    if cfg.get("mesh_dst") is not None:
+                        existing.mesh_dst = int(str(cfg["mesh_dst"]), 0) & 0xFFFF
+                    if cfg.get("mesh_iv_index") is not None:
+                        existing.mesh_iv_index = int(cfg["mesh_iv_index"]) & 0xFFFFFFFF
                     light = existing
             else:
                 default_addr = (
@@ -1097,6 +1269,9 @@ class BleLightManager:
                     if brand == "godox_24g"
                     else f"FA:11:22:33:{len(self._lights) + 1:02X}:{(len(self._lights) + 10):02X}"
                 )
+                mesh_dst_val = amaran_mesh.AMARAN_GROUP_ALL
+                if cfg.get("mesh_dst") is not None:
+                    mesh_dst_val = int(str(cfg["mesh_dst"]), 0) & 0xFFFF
                 light = BleLightNode(
                     id=light_id,
                     name=str(cfg.get("name") or BRAND_CATALOG[brand]["default_name"]),
@@ -1115,6 +1290,11 @@ class BleLightManager:
                     mode=mode_str,
                     hue=hue,
                     sat=sat,
+                    gm=_clamp_int(cfg.get("gm", 0), -10, 10, "gm"),
+                    mesh_net_key=str(cfg.get("mesh_net_key") or "").strip().upper(),
+                    mesh_app_key=str(cfg.get("mesh_app_key") or "").strip().upper(),
+                    mesh_dst=mesh_dst_val,
+                    mesh_iv_index=int(cfg.get("mesh_iv_index") or 0) & 0xFFFFFFFF,
                     profile=cfg.get("profile"),
                     is_lcp=bool(cfg.get("is_lcp", False)),
                 )
@@ -1175,6 +1355,16 @@ class BleLightManager:
                 light.profile = patch["profile"]
             if "is_lcp" in patch and patch["is_lcp"] is not None:
                 light.is_lcp = bool(patch["is_lcp"])
+            if "gm" in patch and patch["gm"] is not None:
+                light.gm = _clamp_int(patch["gm"], -10, 10, "gm")
+            if "mesh_net_key" in patch and patch["mesh_net_key"] is not None:
+                light.mesh_net_key = str(patch["mesh_net_key"]).strip().upper()
+            if "mesh_app_key" in patch and patch["mesh_app_key"] is not None:
+                light.mesh_app_key = str(patch["mesh_app_key"]).strip().upper()
+            if "mesh_dst" in patch and patch["mesh_dst"] is not None:
+                light.mesh_dst = int(str(patch["mesh_dst"]), 0) & 0xFFFF
+            if "mesh_iv_index" in patch and patch["mesh_iv_index"] is not None:
+                light.mesh_iv_index = int(patch["mesh_iv_index"]) & 0xFFFFFFFF
             if "saved_dim" in patch and patch["saved_dim"] is not None:
                 light.saved_dim = _clamp_int(patch["saved_dim"], 1, 100, "saved_dim")
 
@@ -1728,6 +1918,14 @@ def handle_ble_request(
     if m == "GET":
         if rel == "status":
             return 200, manager.get_status()
+        if rel == "amaran/import-db":
+            try:
+                info = amaran_mesh.load_amaran_db()
+                return 200, {"ok": True, "available": True, **info}
+            except FileNotFoundError as exc:
+                return 200, {"ok": True, "available": False, "message": str(exc), "lights": []}
+            except Exception as exc:  # noqa: BLE001
+                raise BridgeError(f"读取 amaran.db 失败: {exc}", status=400) from exc
         raise BridgeError(f"未知 BLE GET 接口: {path}", status=404)
 
     if m == "POST":

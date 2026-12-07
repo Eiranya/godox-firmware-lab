@@ -305,6 +305,7 @@ def _device_rows() -> list[dict]:
             "notes": info.get("notes", ""),
             "base": ("0x%08X" % base) if isinstance(base, int) else str(base or ""),
             "out_name": info.get("out_name", "%s_key{key:04X}.bin" % device_id),
+            "out_size": info.get("out_size"),
             "original_sha256": expected,
             "firmware": {
                 "present": present,

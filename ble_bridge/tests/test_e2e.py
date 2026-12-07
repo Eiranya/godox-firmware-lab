@@ -12,6 +12,7 @@ from __future__ import annotations
 import ctypes
 import os
 import shutil
+import sqlite3
 import struct
 import subprocess
 import sys
@@ -25,7 +26,7 @@ PROJECT_ROOT = BRIDGE_ROOT.parent
 if str(BRIDGE_ROOT) not in sys.path:
     sys.path.insert(0, str(BRIDGE_ROOT))
 
-from protocols import crc_utils, godox_mesh, sidande_sis, x3pro_uart, zhiyun_zybl
+from protocols import amaran_mesh, crc_utils, godox_mesh, sidande_sis, x3pro_uart, zhiyun_zybl
 import gateway
 
 
@@ -233,8 +234,9 @@ def _compile_and_load_c99_dll(td_path: Path) -> Tuple[ctypes.CDLL, Callable[[], 
         if proc.returncode != 0:
             raise AssertionError(f"MSVC 编译失败:\n{proc.stdout}\n{proc.stderr}")
     else:
+        pic_flag = ["-fPIC"] if os.name != "nt" else []
         proc = subprocess.run(
-            [str(gcc_host), "-std=c99", "-Wall", "-Wextra", "-Werror", "-DX3P_BUILD_DLL", "-shared",
+            [str(gcc_host), "-std=c99", "-Wall", "-Wextra", "-Werror", *pic_flag, "-DX3P_BUILD_DLL", "-shared",
              f"-I{c_dir}", str(proto_c), str(enc_c), "-o", str(dll_path)],
             capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
@@ -332,6 +334,27 @@ def _compile_and_load_c99_dll(td_path: Path) -> Tuple[ctypes.CDLL, Callable[[], 
     lib.sis_encode_custom_flow.restype = ctypes.c_size_t
     lib.nor_encode_frame.argtypes = [ctypes.c_uint8, ctypes.c_uint32, ctypes.c_char_p, ctypes.c_size_t]
     lib.nor_encode_frame.restype = ctypes.c_size_t
+
+    # 爱图仕 / Amaran Telink Mesh (Pano 60c 等)
+    lib.amaran_encode_status_req.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
+    lib.amaran_encode_status_req.restype = ctypes.c_size_t
+    lib.amaran_encode_power.argtypes = [ctypes.c_bool, ctypes.c_char_p, ctypes.c_size_t]
+    lib.amaran_encode_power.restype = ctypes.c_size_t
+    lib.amaran_encode_brightness.argtypes = [ctypes.c_uint16, ctypes.c_char_p, ctypes.c_size_t]
+    lib.amaran_encode_brightness.restype = ctypes.c_size_t
+    lib.amaran_encode_cct.argtypes = [ctypes.c_uint16, ctypes.c_uint16, ctypes.c_int8, ctypes.c_char_p, ctypes.c_size_t]
+    lib.amaran_encode_cct.restype = ctypes.c_size_t
+    lib.amaran_encode_hsi.argtypes = [ctypes.c_uint16, ctypes.c_uint16, ctypes.c_uint8, ctypes.c_char_p, ctypes.c_size_t]
+    lib.amaran_encode_hsi.restype = ctypes.c_size_t
+    lib.amaran_mesh_pack_proxy_pdu.argtypes = [
+        ctypes.POINTER(_GodoxMeshCtxC), ctypes.c_char_p, ctypes.c_uint32, ctypes.c_char_p, ctypes.c_size_t,
+    ]
+    lib.amaran_mesh_pack_proxy_pdu.restype = ctypes.c_size_t
+    lib.amaran_mesh_pack_proxy_config_pdu.argtypes = [
+        ctypes.POINTER(_GodoxMeshCtxC), ctypes.c_uint8, ctypes.c_char_p, ctypes.c_size_t,
+        ctypes.c_uint32, ctypes.c_char_p, ctypes.c_size_t,
+    ]
+    lib.amaran_mesh_pack_proxy_config_pdu.restype = ctypes.c_size_t
 
     def cleanup() -> None:
         if os.name == "nt":
@@ -1567,6 +1590,263 @@ class Test08UnicornTriEndLoopback(unittest.TestCase):
 
                 self.assertEqual((verified_b8, verified_b9, verified_ba), (2, 1, 5))
                 self.assertEqual(verified_hue256_sis, 2)  # B2 实时 HSI + Step1 时间轴 HSI 两次 hue=256 修复全覆盖！
+            finally:
+                cleanup()
+
+
+# =============================================================================
+# 9. 爱图仕 / Amaran Pano 60c Telink BLE SIG Mesh 协议、amaran.db 导入与 C99 对拍
+# =============================================================================
+
+class Test09AmaranMeshPano60cAndC99CrossCheck(unittest.TestCase):
+    def test_telink_0x26_commands_and_decode_roundtrip(self) -> None:
+        # 1) 状态查询 & 开关
+        st_req = amaran_mesh.amaran_cmd_status_request()
+        self.assertEqual(len(st_req), 10)
+        self.assertEqual(st_req.hex(), "0e00000000000000000e")
+
+        pwr_on = amaran_mesh.amaran_cmd_power(True)
+        pwr_off = amaran_mesh.amaran_cmd_power(False)
+        self.assertEqual(pwr_on.hex(), "8d00000000000000018c")
+        self.assertEqual(pwr_off.hex(), "8c00000000000000008c")
+        self.assertTrue(amaran_mesh.amaran_decode_status(pwr_on).on)
+        self.assertFalse(amaran_mesh.amaran_decode_status(pwr_off).on)
+
+        # 2) 纯亮度 0..1000 (0.1% 精度)
+        for pct, raw_v in [(0.0, 0), (33.3, 333), (50.0, 500), (100.0, 1000)]:
+            p = amaran_mesh.amaran_cmd_brightness(pct)
+            self.assertEqual(len(p), 10)
+            self.assertEqual(p[0], amaran_mesh.amaran_checksum(p))
+            dec = amaran_mesh.amaran_decode_status(p)
+            self.assertIsNotNone(dec)
+            assert dec is not None
+            self.assertEqual(dec.intensity, raw_v)
+            self.assertEqual(dec.command_type, 0x0F)
+
+        # 3) CCT + G/M 覆盖 Pano 60c 原生 2300K..10000K 及高位扩展 >10000K (12000K/20000K)
+        cct_cases = [
+            (0.0, 2300, 0),
+            (50.0, 3200, -10),
+            (75.5, 5600, 0),
+            (100.0, 10000, 10),
+            (80.0, 12000, -5),
+            (60.0, 20000, 5),
+        ]
+        for pct, kelvin, gm in cct_cases:
+            p = amaran_mesh.amaran_cmd_cct(pct, kelvin, gm=gm)
+            self.assertEqual(len(p), 10)
+            self.assertEqual(p[0], amaran_mesh.amaran_checksum(p))
+            dec = amaran_mesh.amaran_decode_status(p)
+            self.assertIsNotNone(dec)
+            assert dec is not None
+            self.assertFalse(dec.is_hsi)
+            self.assertEqual(dec.intensity, amaran_mesh.amaran_pct_to_intensity(pct))
+            self.assertEqual(dec.cct_kelvin, kelvin)
+            self.assertEqual(dec.gm, gm)
+
+        # 4) HSI 全彩（含 hue=240 / 256 / 360 边界）
+        hsi_cases = [
+            (0.0, 0, 0),
+            (80.0, 240, 100),
+            (25.5, 256, 75),
+            (100.0, 360, 100),
+        ]
+        for pct, hue, sat in hsi_cases:
+            p = amaran_mesh.amaran_cmd_hsi(pct, hue, sat)
+            self.assertEqual(len(p), 10)
+            self.assertEqual(p[0], amaran_mesh.amaran_checksum(p))
+            dec = amaran_mesh.amaran_decode_status(p)
+            self.assertIsNotNone(dec)
+            assert dec is not None
+            self.assertTrue(dec.is_hsi)
+            self.assertEqual(dec.intensity, amaran_mesh.amaran_pct_to_intensity(pct))
+            self.assertEqual(dec.hue, hue)
+            self.assertEqual(dec.sat, sat)
+
+    def test_proxy_pdu_adv_bearer_4b_mic_handshake_and_beacon_iv(self) -> None:
+        net_key = amaran_mesh.AMARAN_DEMO_NET_KEY
+        app_key = amaran_mesh.AMARAN_DEMO_APP_KEY
+        iv_index = 0x0000002A
+
+        for seq, payload in [
+            (1, amaran_mesh.amaran_cmd_cct(80.0, 5600, gm=2)),
+            (2, amaran_mesh.amaran_cmd_hsi(65.0, 240, 95)),
+            (3, amaran_mesh.amaran_cmd_brightness(100.0)),
+            (4, amaran_mesh.amaran_cmd_power(False)),
+        ]:
+            proxy = amaran_mesh.amaran_pack_proxy_pdu(payload, net_key, app_key, iv_index, seq, dst=0xC000)
+            adv = amaran_mesh.amaran_pack_adv_bearer_pdu(payload, net_key, app_key, iv_index, seq, dst=0xC000)
+            self.assertEqual(len(proxy), 30)
+            self.assertEqual(len(adv), 31)
+            self.assertEqual(adv[0], 30)
+            self.assertEqual(adv[1], 0x2A)
+            self.assertEqual(adv[2:], proxy[1:])
+
+            dec, inner = amaran_mesh.amaran_decrypt_proxy_pdu(proxy, net_key, app_key, iv_index)
+            self.assertEqual(inner, payload)
+            self.assertEqual(dec.src, amaran_mesh.AMARAN_LOCAL_SRC)
+            self.assertEqual(dec.dst, 0xC000)
+            self.assertEqual(dec.seq, seq)
+
+        # Telink 4-byte MIC Proxy Config 握手 (Set Filter Whitelist + Add Addresses [0x0001])
+        hs = amaran_mesh.amaran_build_proxy_handshake_pdus(net_key, iv_index, seq_start=10)
+        self.assertEqual(len(hs), 2)
+        self.assertEqual(hs[0][0], 0x02)
+        self.assertEqual(len(hs[0]), 16)  # 1(ProxyHdr)+7(NetHdr)+4(Plain)+4(MIC)
+        self.assertEqual(hs[1][0], 0x02)
+        self.assertEqual(len(hs[1]), 17)  # 1(ProxyHdr)+7(NetHdr)+5(Plain)+4(MIC)
+
+        # Secure Network Beacon IV Index 解析
+        beacon = bytearray(23)
+        beacon[0] = 0x01  # Proxy Type = Mesh Beacon
+        beacon[1] = 0x01  # Secure Network Beacon
+        beacon[11:15] = iv_index.to_bytes(4, "big")
+        self.assertEqual(amaran_mesh.amaran_parse_iv_index_from_proxy(bytes(beacon)), iv_index)
+        self.assertIsNone(amaran_mesh.amaran_parse_iv_index_from_proxy(b"\x00" * 23))
+        self.assertIsNone(amaran_mesh.amaran_parse_iv_index_from_proxy(bytes(beacon[:22])))
+
+        # BLE 广播名识别
+        for yes_name in ("amaran Pano 60c", "Pano 120c", "amaran 150c", "Aputure MC Pro", "SLCK-9A2B"):
+            self.assertTrue(amaran_mesh.is_amaran_adv_name(yes_name))
+        for no_name in ("", "Godox UL60Bi", "GD_LED_001", "PL103", "SIS-RGB", "Nor_Photo"):
+            self.assertFalse(amaran_mesh.is_amaran_adv_name(no_name))
+
+    def test_amaran_db_sqlite_importer(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            db_path = Path(td) / "amaran.db"
+            conn = sqlite3.connect(str(db_path))
+            try:
+                conn.execute("CREATE TABLE mesh (net_key TEXT, app_key TEXT)")
+                conn.execute("CREATE TABLE fixtures (mac_address TEXT, node_address INTEGER, name TEXT)")
+                conn.execute(
+                    "INSERT INTO mesh VALUES (?, ?)",
+                    (amaran_mesh.AMARAN_DEMO_NET_KEY.hex(), amaran_mesh.AMARAN_DEMO_APP_KEY.hex()),
+                )
+                conn.execute("INSERT INTO fixtures VALUES (?, ?, ?)", ("AA:BB:CC:DD:EE:01", 1, "Controller"))
+                conn.execute("INSERT INTO fixtures VALUES (?, ?, ?)", ("AA:BB:CC:DD:EE:60", 2, "amaran Pano 60c"))
+                conn.execute("INSERT INTO fixtures VALUES (?, ?, ?)", ("AA:BB:CC:DD:EE:61", 5, "amaran 150c"))
+                conn.commit()
+            finally:
+                conn.close()
+
+            loaded = amaran_mesh.load_amaran_db(db_path)
+            self.assertEqual(loaded["net_key"].lower(), amaran_mesh.AMARAN_DEMO_NET_KEY.hex())
+            self.assertEqual(loaded["app_key"].lower(), amaran_mesh.AMARAN_DEMO_APP_KEY.hex())
+            self.assertEqual(len(loaded["lights"]), 2)
+            self.assertEqual(loaded["lights"][0]["name"], "amaran Pano 60c")
+            self.assertEqual(loaded["lights"][0]["mesh_addr"], 2)
+            self.assertEqual(loaded["lights"][0]["mesh_addr_hex"], "0x0002")
+            self.assertEqual(loaded["lights"][1]["mesh_addr"], 5)
+
+    def test_gateway_translator_amaran_mesh_fanout(self) -> None:
+        tr = gateway.TriBrandTranslator(gateway.TriBrandConfig())
+        # 1) 快门脉冲 (0xB8) 触发 Pano 60c（同时输出 Proxy 0x2ADD 与 ADV 0x2A 两条通道）
+        b8_fire = x3pro_uart.B8EventFlashPulse(0x09, 1, int(x3pro_uart.BrandMask.AMARAN_MESH), 0x0A, 100, 0x38, 12, 1)
+        pkts = tr.translate_flash_pulse(b8_fire)
+        self.assertEqual(len(pkts), 2)
+        by_tr = {p.transport: p for p in pkts}
+        self.assertEqual(set(by_tr.keys()), {"MESH_PROXY_0x2ADD", "MESH_ADV_0x2A"})
+        self.assertEqual(by_tr["MESH_PROXY_0x2ADD"].brand, "amaran_mesh")
+        dec, inner = amaran_mesh.amaran_decrypt_proxy_pdu(
+            by_tr["MESH_PROXY_0x2ADD"].raw_frames[0], tr.cfg.amaran_net_key, tr.cfg.amaran_app_key, tr.cfg.amaran_iv_index
+        )
+        st = amaran_mesh.amaran_decode_status(inner)
+        self.assertIsNotNone(st)
+        assert st is not None
+        self.assertEqual(st.intensity, 1000)
+
+        # 2) 时间轴 / 实时控制 (0xBA): CCT / HSI / OFF
+        for mode, dim, cct_100k, hue, sat, expect_cmd in [
+            (1, 70, 0x38, 0, 0, 0x02),
+            (2, 85, 0x38, 240, 100, 0x01),
+            (0, 0, 0x38, 0, 0, 0x0C),
+        ]:
+            ba = x3pro_uart.BAEventTimelineDrive(0, int(x3pro_uart.BrandMask.AMARAN_MESH), 0x0A, mode, dim, cct_100k, hue, sat, 0, 0, 0)
+            dpkts = tr.translate_drive_event(ba)
+            self.assertEqual(len(dpkts), 2)
+            proxy_pkt = next(p for p in dpkts if p.transport == "MESH_PROXY_0x2ADD")
+            _, inner_ba = amaran_mesh.amaran_decrypt_proxy_pdu(
+                proxy_pkt.raw_frames[0], tr.cfg.amaran_net_key, tr.cfg.amaran_app_key, tr.cfg.amaran_iv_index
+            )
+            st_ba = amaran_mesh.amaran_decode_status(inner_ba)
+            self.assertIsNotNone(st_ba)
+            assert st_ba is not None
+            self.assertEqual(st_ba.command_type, expect_cmd)
+
+    def test_python_vs_c99_dll_byte_exact_match_and_dual_esp32_sync(self) -> None:
+        # 先验证 core_esp32c3_dongle 与 esp32_coprocessor 共享协议编码源码 100% 字节一致
+        for fname in ("x3pro_bridge_proto.h", "brand_ble_encoders.h", "brand_ble_encoders.c"):
+            p1 = BRIDGE_ROOT / "core_esp32c3_dongle" / "main" / fname
+            p2 = BRIDGE_ROOT / "esp32_coprocessor" / "main" / fname
+            self.assertEqual(p1.read_bytes(), p2.read_bytes(), f"{fname} 两端未同步")
+
+        with tempfile.TemporaryDirectory() as td:
+            try:
+                lib, cleanup = _compile_and_load_c99_dll(Path(td))
+            except RuntimeError as exc:
+                if "NO_HOST_C_COMPILER" in str(exc):
+                    self.skipTest("主机未检测到 C 编译器，跳过 Amaran C99 对拍")
+                raise
+            try:
+                buf = ctypes.create_string_buffer(64)
+
+                # 1) 10B Telink 载荷全量逐字节对拍
+                n = lib.amaran_encode_status_req(buf, 64)
+                self.assertEqual(buf.raw[:n], amaran_mesh.amaran_cmd_status_request())
+
+                for on in (True, False):
+                    n = lib.amaran_encode_power(on, buf, 64)
+                    self.assertEqual(buf.raw[:n], amaran_mesh.amaran_cmd_power(on))
+
+                for raw_v in (0, 1, 333, 500, 1000):
+                    n = lib.amaran_encode_brightness(raw_v, buf, 64)
+                    self.assertEqual(buf.raw[:n], amaran_mesh.amaran_cmd_brightness(0.0, raw_intensity=raw_v))
+
+                for raw_v, kelvin, gm in [
+                    (0, 2300, 0),
+                    (500, 3200, -10),
+                    (755, 5600, 0),
+                    (1000, 10000, 10),
+                    (800, 12000, -5),
+                    (600, 20000, 5),
+                ]:
+                    n = lib.amaran_encode_cct(raw_v, kelvin, gm, buf, 64)
+                    self.assertEqual(buf.raw[:n], amaran_mesh.amaran_cmd_cct(0.0, kelvin, gm=gm, raw_intensity=raw_v))
+
+                for raw_v, hue, sat in [(0, 0, 0), (800, 240, 100), (255, 256, 75), (1000, 360, 100)]:
+                    n = lib.amaran_encode_hsi(raw_v, hue, sat, buf, 64)
+                    self.assertEqual(buf.raw[:n], amaran_mesh.amaran_cmd_hsi(0.0, hue, sat, raw_intensity=raw_v))
+
+                # 2) AES-CCM 加密 SIG Mesh Proxy PDU + ADV Bearer + Telink 4B-MIC Proxy Config 对拍
+                c_mesh = _GodoxMeshCtxC()
+                net_key = amaran_mesh.AMARAN_DEMO_NET_KEY
+                app_key = amaran_mesh.AMARAN_DEMO_APP_KEY
+                iv_index = 0x0000002A
+                lib.godox_mesh_ctx_init(
+                    ctypes.byref(c_mesh), net_key, app_key, iv_index,
+                    amaran_mesh.AMARAN_LOCAL_SRC, amaran_mesh.AMARAN_GROUP_ALL, amaran_mesh.AMARAN_DEFAULT_TTL,
+                )
+
+                for seq, telink10 in [
+                    (1, amaran_mesh.amaran_cmd_cct(80.0, 5600, gm=3)),
+                    (2, amaran_mesh.amaran_cmd_hsi(65.0, 240, 95)),
+                    (3, amaran_mesh.amaran_cmd_brightness(100.0)),
+                ]:
+                    n = lib.amaran_mesh_pack_proxy_pdu(ctypes.byref(c_mesh), telink10, seq, buf, 64)
+                    c_proxy = buf.raw[:n]
+                    py_proxy = amaran_mesh.amaran_pack_proxy_pdu(telink10, net_key, app_key, iv_index, seq)
+                    self.assertEqual(c_proxy, py_proxy)
+
+                    adv_buf = ctypes.create_string_buffer(64)
+                    an = lib.godox_mesh_proxy_to_adv_bearer(c_proxy, len(c_proxy), adv_buf, 64)
+                    self.assertEqual(adv_buf.raw[:an], amaran_mesh.amaran_pack_adv_bearer_pdu(telink10, net_key, app_key, iv_index, seq))
+
+                # Telink 4B-MIC Proxy Config Handshake 逐字节对拍
+                py_hs = amaran_mesh.amaran_build_proxy_handshake_pdus(net_key, iv_index, seq_start=10)
+                n1 = lib.amaran_mesh_pack_proxy_config_pdu(ctypes.byref(c_mesh), 0x00, b"\x00", 1, 10, buf, 64)
+                self.assertEqual(buf.raw[:n1], py_hs[0])
+                n2 = lib.amaran_mesh_pack_proxy_config_pdu(ctypes.byref(c_mesh), 0x01, b"\x00\x01", 2, 11, buf, 64)
+                self.assertEqual(buf.raw[:n2], py_hs[1])
             finally:
                 cleanup()
 

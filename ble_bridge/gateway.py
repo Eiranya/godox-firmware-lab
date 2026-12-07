@@ -40,7 +40,7 @@ _THIS_DIR = Path(__file__).resolve().parent
 if str(_THIS_DIR) not in sys.path:
     sys.path.insert(0, str(_THIS_DIR))
 
-from protocols import godox_mesh, sidande_sis, x3pro_uart, zhiyun_zybl
+from protocols import amaran_mesh, godox_mesh, sidande_sis, x3pro_uart, zhiyun_zybl
 from protocols.x3pro_uart import (
     B0GlobalConfig,
     B1RealtimeLightCtrl,
@@ -111,6 +111,10 @@ _BRAND_NAME_TO_MASK: Dict[str, BrandMask] = {
     "sidande": BrandMask.SIDANDE_SIS,
     "sidande_nor": BrandMask.SIDANDE_NOR_PHOTO,
     "nor_photo": BrandMask.SIDANDE_NOR_PHOTO,
+    "amaran_mesh": BrandMask.AMARAN_MESH,
+    "amaran": BrandMask.AMARAN_MESH,
+    "pano60c": BrandMask.AMARAN_MESH,
+    "aputure": BrandMask.AMARAN_MESH,
     "all_ble": BrandMask.ALL_BLE,
     "all": BrandMask.ALL,
 }
@@ -332,16 +336,65 @@ class TriBrandConfig:
     # 斯丹德 SIS 参数
     sidande_is_lcp: bool = False
     sidande_color_scale: int = 0       # G/M 色偏 (0=普通机型, 50=FS/L8H 中性)
+    # 爱图仕 / Amaran Mesh 参数（Pano 60c 等，可通过 amaran_mesh.load_amaran_db() 导入实机密钥）
+    amaran_net_key: bytes = field(default_factory=lambda: amaran_mesh.AMARAN_DEMO_NET_KEY)
+    amaran_app_key: bytes = field(default_factory=lambda: amaran_mesh.AMARAN_DEMO_APP_KEY)
+    amaran_iv_index: int = 0
+    amaran_src_addr: int = amaran_mesh.AMARAN_LOCAL_SRC
+    amaran_dst_addr: int = amaran_mesh.AMARAN_GROUP_ALL
+    amaran_ttl: int = amaran_mesh.AMARAN_DEFAULT_TTL
+    amaran_gm: int = 0
 
 
 class TriBrandTranslator:
-    """将 STM32U5 实机发出的 0xF0 0xB8 / 0xBA 帧实时翻译为三品牌原生 BLE 报文并反向核验。"""
+    """将 STM32U5 实机发出的 0xF0 0xB8 / 0xBA 帧实时翻译为四品牌原生 BLE 报文并反向核验。"""
 
-    def __init__(self, config: Optional[TriBrandConfig] = None, *, godox_seq_start: int = 0x0100, zhiyun_seq_start: int = 1) -> None:
+    def __init__(self, config: Optional[TriBrandConfig] = None, *, godox_seq_start: int = 0x0100, zhiyun_seq_start: int = 1, amaran_seq_start: int = 0x00C00000) -> None:
         self.cfg = config or TriBrandConfig()
         self.godox_seq: int = godox_seq_start
         self.zhiyun_seq: int = zhiyun_seq_start
+        self.amaran_seq: int = amaran_seq_start
         self._last_zhiyun_cct: Optional[int] = None
+
+    def _next_amaran_seq(self, count: int = 1) -> int:
+        s = self.amaran_seq
+        self.amaran_seq = (self.amaran_seq + count) & 0xFFFFFF
+        return s
+
+    def _pack_amaran(self, telink_10b: bytes, desc: str) -> List[DispatchedPacket]:
+        seq = self._next_amaran_seq(1)
+        proxy_pdu = amaran_mesh.amaran_pack_proxy_pdu(
+            telink_10b,
+            self.cfg.amaran_net_key,
+            self.cfg.amaran_app_key,
+            self.cfg.amaran_iv_index,
+            seq,
+            self.cfg.amaran_src_addr,
+            self.cfg.amaran_dst_addr,
+            ttl=self.cfg.amaran_ttl,
+        )
+        adv_pdu = godox_mesh.mesh_pack_adv_bearer_pdu(proxy_pdu[1:])
+        dec, raw_10b = amaran_mesh.amaran_decrypt_proxy_pdu(
+            proxy_pdu, self.cfg.amaran_net_key, self.cfg.amaran_app_key, self.cfg.amaran_iv_index
+        )
+        assert raw_10b == telink_10b
+        st = amaran_mesh.amaran_decode_status(raw_10b)
+        return [
+            DispatchedPacket(
+                brand="amaran_mesh",
+                transport="MESH_PROXY_0x2ADD",
+                description=f"{desc} (Telink 0x26 Proxy 1包, seq={seq}, dst=0x{dec.dst:04X})",
+                raw_frames=[proxy_pdu],
+                decoded_check=f"AES-CCM OK | 0x26={telink_10b.hex().upper()} | {st}",
+            ),
+            DispatchedPacket(
+                brand="amaran_mesh",
+                transport="MESH_ADV_0x2A",
+                description=f"{desc} (ADV 0x2A 无连接广播 1包, {len(adv_pdu)}B)",
+                raw_frames=[adv_pdu],
+                decoded_check=f"ADV 0x2A 解密核验 OK | dst=0x{dec.dst:04X}",
+            ),
+        ]
 
     def _next_godox_seq(self, count: int = 1) -> int:
         s = self.godox_seq
@@ -501,6 +554,16 @@ class TriBrandTranslator:
                 )
             )
 
+        # 5) 爱图仕 / Amaran Mesh (Pano 60c 等, Telink 0x26 单包极速脉冲)
+        if mask & BrandMask.AMARAN_MESH:
+            ak = amaran_mesh.amaran_clamp_kelvin(kelvin)
+            if rising:
+                t10 = amaran_mesh.amaran_cmd_cct(float(evt.dim), ak, gm=self.cfg.amaran_gm)
+                packets.extend(self._pack_amaran(t10, f"Amaran Mesh (Pano 60c) 闪光峰值 -> {evt.dim}% / {ak}K"))
+            else:
+                t10 = amaran_mesh.amaran_cmd_brightness(float(evt.dim))
+                packets.extend(self._pack_amaran(t10, f"Amaran Mesh (Pano 60c) 脉宽到期回暗 -> {evt.dim}%"))
+
         return packets
 
     def translate_drive_event(self, evt: BAEventTimelineDrive) -> List[DispatchedPacket]:
@@ -646,6 +709,20 @@ class TriBrandTranslator:
                     decoded_check=f"XOR OK | {len(checks)} frames",
                 )
             )
+
+        # 5) 爱图仕 / Amaran Mesh (Pano 60c 等全彩 Telink 0x26)
+        if mask & BrandMask.AMARAN_MESH:
+            ak = amaran_mesh.amaran_clamp_kelvin(kelvin)
+            if mode == LightMode.OFF or evt.dim == 0:
+                t10 = amaran_mesh.amaran_cmd_brightness(0.0) if evt.dim == 0 and mode != LightMode.OFF else amaran_mesh.amaran_cmd_power(False)
+                desc = "Amaran Mesh 关灯 / 压暗 (0x8C/0x8F)"
+            elif mode == LightMode.HSI:
+                t10 = amaran_mesh.amaran_cmd_hsi(float(evt.dim), evt.hue, evt.sat)
+                desc = f"Amaran Mesh HSI ({evt.dim}%, H={evt.hue}°, S={evt.sat}%)"
+            else:
+                t10 = amaran_mesh.amaran_cmd_cct(float(evt.dim), ak, gm=self.cfg.amaran_gm)
+                desc = f"Amaran Mesh CCT ({evt.dim}%, {ak}K, GM={self.cfg.amaran_gm:+d})"
+            packets.extend(self._pack_amaran(t10, desc))
 
         return packets
 

@@ -684,7 +684,7 @@ class LightStudioActivity : AppCompatActivity() {
         val nearby = BleLightManager.getScannedLights().filter { it.mac.uppercase() !in savedMacs }
         contentHost.addView(sectionHeader("NEARBY BLE", if (scanning) "SCANNING" else "${nearby.size}"))
         if (nearby.isEmpty()) {
-            contentHost.addView(emptyGlassBox(if (scanning) "SCANNING GODOX / ZHIYUN / SIDANDE..." else "EMPTY"))
+            contentHost.addView(emptyGlassBox(if (scanning) "SCANNING GODOX / ZHIYUN / SIDANDE / AMARAN..." else "EMPTY"))
         } else {
             nearby.forEach { dev -> contentHost.addView(buildScannedLightCard(dev)) }
         }
@@ -843,6 +843,10 @@ class LightStudioActivity : AppCompatActivity() {
                 brand = dev.brand,
                 boundGroup = selectedGroup,
                 policy = SyncPolicy.BOTH,
+                meshDstAddr = if (dev.brand == LightBrand.AMARAN_MESH) BleLightProtocols.AmaranMesh.GROUP_ALL else 0x0002,
+                meshIvIndex = if (dev.brand == LightBrand.AMARAN_MESH) 0 else BleLightProtocols.GodoxMesh.TELINK_DEFAULT_IV_INDEX,
+                meshNetKeyHex = if (dev.brand == LightBrand.AMARAN_MESH) BleLightProtocols.bytesToHex(BleLightProtocols.AmaranMesh.DEMO_NET_KEY) else "a1d7364cd842ad18c17c74656c696e6b",
+                meshAppKeyHex = if (dev.brand == LightBrand.AMARAN_MESH) BleLightProtocols.bytesToHex(BleLightProtocols.AmaranMesh.DEMO_APP_KEY) else "a2964771734fbd76e3b474656c696e6b",
                 isLcp = dev.isLcp
             )
             LightSynergyEngine.upsertLight(light)
@@ -1003,12 +1007,12 @@ class LightStudioActivity : AppCompatActivity() {
         val box = makeDarkDialogBox()
         val etMac = makeDarkInput("", "AA:BB:CC:DD:EE:FF")
         val etName = makeDarkInput("Godox LED", "灯具名称")
-        val etBrand = makeDarkInput("GODOX", "GODOX / ZHIYUN / SIDANDE / NOR")
+        val etBrand = makeDarkInput("GODOX", "GODOX / ZHIYUN / SIDANDE / NOR / AMARAN")
         box.addView(makeDarkLabel("MAC"))
         box.addView(etMac)
         box.addView(makeDarkLabel("NAME"))
         box.addView(etName)
-        box.addView(makeDarkLabel("BRAND (GODOX / ZHIYUN / SIDANDE / NOR)"))
+        box.addView(makeDarkLabel("BRAND (GODOX / ZHIYUN / SIDANDE / NOR / AMARAN)"))
         box.addView(etBrand)
         AlertDialog.Builder(this)
             .setTitle("手动绑定灯具")
@@ -1023,10 +1027,22 @@ class LightStudioActivity : AppCompatActivity() {
                     "ZHIYUN" -> LightBrand.ZHIYUN_ZYBL
                     "SIDANDE" -> LightBrand.SIDANDE_SIS
                     "NOR" -> LightBrand.SIDANDE_NOR
+                    "AMARAN", "PANO", "PANO60C", "APUTURE" -> LightBrand.AMARAN_MESH
                     else -> LightBrand.GODOX_MESH
                 }
                 val nm = etName.text.toString().trim().ifBlank { "${b.label}-${mac.takeLast(5)}" }
-                LightSynergyEngine.upsertLight(BoundLight(mac = mac, name = nm, brand = b, boundGroup = selectedGroup))
+                LightSynergyEngine.upsertLight(
+                    BoundLight(
+                        mac = mac,
+                        name = nm,
+                        brand = b,
+                        boundGroup = selectedGroup,
+                        meshDstAddr = if (b == LightBrand.AMARAN_MESH) BleLightProtocols.AmaranMesh.GROUP_ALL else 0x0002,
+                        meshIvIndex = if (b == LightBrand.AMARAN_MESH) 0 else BleLightProtocols.GodoxMesh.TELINK_DEFAULT_IV_INDEX,
+                        meshNetKeyHex = if (b == LightBrand.AMARAN_MESH) BleLightProtocols.bytesToHex(BleLightProtocols.AmaranMesh.DEMO_NET_KEY) else "a1d7364cd842ad18c17c74656c696e6b",
+                        meshAppKeyHex = if (b == LightBrand.AMARAN_MESH) BleLightProtocols.bytesToHex(BleLightProtocols.AmaranMesh.DEMO_APP_KEY) else "a2964771734fbd76e3b474656c696e6b"
+                    )
+                )
             }
             .setNegativeButton("取消", null)
             .show()
@@ -1036,14 +1052,14 @@ class LightStudioActivity : AppCompatActivity() {
         val box = makeDarkDialogBox()
         val etPulse = makeDarkInput(light.flashPulseMs.toString(), "30-400", InputType.TYPE_CLASS_NUMBER)
         val etBase = makeDarkInput(light.flashBaseDim.toString(), "0-100", InputType.TYPE_CLASS_NUMBER)
-        val etDst = makeDarkInput(String.format("%04X", light.meshDstAddr), "0002 / C001")
+        val etDst = makeDarkInput(String.format("%04X", light.meshDstAddr), "0002 / C000 / C001")
         val etNet = makeDarkInput(light.meshNetKeyHex, "32 HEX")
         val etApp = makeDarkInput(light.meshAppKeyHex, "32 HEX")
         box.addView(makeDarkLabel("FLASH PULSE (ms)"))
         box.addView(etPulse)
         box.addView(makeDarkLabel("STANDBY DIM (%)"))
         box.addView(etBase)
-        if (light.brand == LightBrand.GODOX_MESH) {
+        if (light.brand == LightBrand.GODOX_MESH || light.brand == LightBrand.AMARAN_MESH) {
             box.addView(makeDarkLabel("MESH DST (HEX)"))
             box.addView(etDst)
             box.addView(makeDarkLabel("MESH NETKEY (32 HEX)"))

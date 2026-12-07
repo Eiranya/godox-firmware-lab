@@ -1080,4 +1080,176 @@ object BleLightProtocols {
             norPackFrame(NOR_CMD_SUB_VALUE, sat.coerceIn(0, 100).toLong())
         )
     }
+
+    // =========================================================================
+    // 7. 爱图仕 / Amaran Sidus Link Telink BLE SIG Mesh (Pano 60c 等全系)
+    // =========================================================================
+
+    object AmaranMesh {
+        val UUID_PROXY_SERVICE: UUID = GodoxMesh.UUID_PROXY_SERVICE
+        val UUID_PROXY_DATA_IN: UUID = GodoxMesh.UUID_PROXY_DATA_IN
+        val UUID_PROXY_DATA_OUT: UUID = GodoxMesh.UUID_PROXY_DATA_OUT
+
+        const val TELINK_OPCODE = 0x26
+        const val LOCAL_SRC = 0x0001
+        const val GROUP_ALL = 0xC000
+        const val DEFAULT_TTL = 10
+
+        const val CMD_STATUS_REQ = 0x0E
+        const val CMD_HSI = 0x81
+        const val CMD_CCT = 0x82
+        const val CMD_ONOFF = 0x8C
+        const val CMD_BRIGHTNESS = 0x8F
+
+        val DEMO_NET_KEY = hexToBytes("7dd7364cd842ad18c17c2b820c84c3d6")
+        val DEMO_APP_KEY = hexToBytes("63964771734fbd76e3b40519d1d94a48")
+
+        private val NAME_HINTS = listOf(
+            "pano", "amaran", "aputure", "slck", "sidus",
+            "halo 60", "halo 100", "t2c", "t4c", "ace 25",
+            "cob 60", "150c", "300c", "200x", "100x"
+        )
+
+        fun isAmaranName(name: String): Boolean {
+            val low = name.trim().lowercase()
+            return low.isNotEmpty() && NAME_HINTS.any { low.contains(it) }
+        }
+
+        fun checksum(p: ByteArray): Int {
+            var s = 0
+            for (i in 1 until 10) s += (p[i].toInt() and 0xFF)
+            return s and 0xFF
+        }
+
+        private fun finalize10(p: ByteArray): ByteArray {
+            p[0] = checksum(p).toByte()
+            return p
+        }
+
+        fun cmdStatusRequest(): ByteArray = finalize10(ByteArray(10).apply { this[9] = CMD_STATUS_REQ.toByte() })
+
+        fun cmdPower(on: Boolean): ByteArray = finalize10(ByteArray(10).apply {
+            this[8] = if (on) 0x01 else 0x00
+            this[9] = CMD_ONOFF.toByte()
+        })
+
+        fun cmdBrightness(pct: Double): ByteArray {
+            val v = (pct * 10.0).roundToInt().coerceIn(0, 1000)
+            return finalize10(ByteArray(10).apply {
+                this[7] = ((v and 0x03) shl 6).toByte()
+                this[8] = ((v ushr 2) and 0xFF).toByte()
+                this[9] = CMD_BRIGHTNESS.toByte()
+            })
+        }
+
+        fun cmdCct(pct: Double, kelvin: Int, gm: Int = 0): ByteArray {
+            val v = (pct * 10.0).roundToInt().coerceIn(0, 1000)
+            val tcct = ((kelvin + 5) / 10).coerceIn(80, 2000)
+            val g = (gm + 10).coerceIn(0, 20)
+            var low = (v.toLong() and 0x03L) shl 62
+            var high = (CMD_CCT shl 8) or ((v ushr 2) and 0xFF)
+            if (tcct < 1001) {
+                low = low or ((tcct.toLong() and 0x3FFL) shl 52)
+                high = high or ((tcct ushr 12) and 0xFF)
+            } else {
+                low = low or (((tcct + 0x18).toLong() and 0x3FFL) shl 52)
+                low = low or (1L shl 42)
+            }
+            low = low or ((g.toLong() and 0x7FL) shl 45)
+            val p = ByteArray(10)
+            for (i in 0 until 8) p[i] = ((low ushr (i * 8)) and 0xFFL).toByte()
+            p[8] = (high and 0xFF).toByte()
+            p[9] = ((high ushr 8) and 0xFF).toByte()
+            return finalize10(p)
+        }
+
+        fun cmdHsi(pct: Double, hueDeg: Int, satPct: Int): ByteArray {
+            val v = (pct * 10.0).roundToInt().coerceIn(0, 1000)
+            val h = hueDeg.coerceIn(0, 360) and 0x1FF
+            val s = satPct.coerceIn(0, 100) and 0x7F
+            return finalize10(ByteArray(10).apply {
+                this[5] = ((s and 0x03) shl 6).toByte()
+                this[6] = (((h and 0x07) shl 5) or ((s ushr 2) and 0x1F)).toByte()
+                this[7] = (((h ushr 3) and 0x3F) or ((v and 0x03) shl 6)).toByte()
+                this[8] = ((v ushr 2) and 0xFF).toByte()
+                this[9] = CMD_HSI.toByte()
+            })
+        }
+
+        fun wrapAccessPayload(telink10b: ByteArray): ByteArray {
+            require(telink10b.size == 10) { "Amaran Telink payload must be 10 bytes" }
+            return byteArrayOf(TELINK_OPCODE.toByte()) + telink10b
+        }
+
+        fun packProxyPdu(
+            telink10b: ByteArray,
+            netKey: ByteArray,
+            appKey: ByteArray,
+            ivIndex: Int,
+            seq: Int,
+            src: Int = LOCAL_SRC,
+            dst: Int = GROUP_ALL,
+            ttl: Int = DEFAULT_TTL
+        ): ByteArray = GodoxMesh.meshPackProxyPdus(
+            accessPayload = wrapAccessPayload(telink10b),
+            netKey = netKey,
+            appKey = appKey,
+            ivIndex = ivIndex,
+            seq = seq,
+            src = src,
+            dst = dst,
+            ttl = ttl
+        ).first()
+
+        /** Telink 专用 4-byte MIC Proxy Configuration PDU (Set Filter Whitelist / Add Addresses) */
+        fun packProxyConfigPdu(
+            opcode: Int,
+            params: ByteArray,
+            netKey: ByteArray,
+            ivIndex: Int,
+            seq: Int,
+            src: Int = LOCAL_SRC
+        ): ByteArray {
+            val k2 = GodoxMesh.meshK2(netKey)
+            val nonce = ByteArray(13)
+            nonce[0] = 0x03
+            nonce[1] = 0x00
+            nonce[2] = ((seq ushr 16) and 0xFF).toByte()
+            nonce[3] = ((seq ushr 8) and 0xFF).toByte()
+            nonce[4] = (seq and 0xFF).toByte()
+            nonce[5] = ((src ushr 8) and 0xFF).toByte()
+            nonce[6] = (src and 0xFF).toByte()
+            nonce[9] = ((ivIndex ushr 24) and 0xFF).toByte()
+            nonce[10] = ((ivIndex ushr 16) and 0xFF).toByte()
+            nonce[11] = ((ivIndex ushr 8) and 0xFF).toByte()
+            nonce[12] = (ivIndex and 0xFF).toByte()
+            val plain = byteArrayOf(0x00, 0x00, (opcode and 0x7F).toByte()) + params
+            val enc = GodoxMesh.aesCcmEncrypt(k2.encryptionKey, nonce, plain, 4)
+            val raw = ByteArray(7 + enc.size)
+            raw[0] = (((ivIndex and 1) shl 7) or k2.nid).toByte()
+            raw[1] = 0x80.toByte()
+            raw[2] = ((seq ushr 16) and 0xFF).toByte()
+            raw[3] = ((seq ushr 8) and 0xFF).toByte()
+            raw[4] = (seq and 0xFF).toByte()
+            raw[5] = ((src ushr 8) and 0xFF).toByte()
+            raw[6] = (src and 0xFF).toByte()
+            System.arraycopy(enc, 0, raw, 7, enc.size)
+            return byteArrayOf(0x02) + GodoxMesh.meshObfuscate(raw, k2.privacyKey, ivIndex)
+        }
+
+        fun buildProxyHandshakePdus(netKey: ByteArray, ivIndex: Int, seqStart: Int, src: Int = LOCAL_SRC): List<ByteArray> = listOf(
+            packProxyConfigPdu(0x00, byteArrayOf(0x00), netKey, ivIndex, seqStart, src),
+            packProxyConfigPdu(0x01, byteArrayOf(((src ushr 8) and 0xFF).toByte(), (src and 0xFF).toByte()), netKey, ivIndex, seqStart + 1, src)
+        )
+
+        fun parseIvIndexFromProxy(data: ByteArray): Int? {
+            if (data.size < 23) return null
+            if ((data[0].toInt() and 0x3F) != 0x01) return null
+            if ((data[1].toInt() and 0xFF) != 0x01) return null
+            return ((data[11].toInt() and 0xFF) shl 24) or
+                ((data[12].toInt() and 0xFF) shl 16) or
+                ((data[13].toInt() and 0xFF) shl 8) or
+                (data[14].toInt() and 0xFF)
+        }
+    }
 }

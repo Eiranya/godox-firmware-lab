@@ -3,6 +3,7 @@ package com.godox.x3floatingtrigger
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.ByteBuffer
@@ -173,5 +174,38 @@ class BleLightProtocolsTest {
         assertNotNull(evBb)
         assertEquals(1, evBb!!.groupIndex)
         assertEquals(0x14, evBb.value)
+    }
+
+    @Test
+    fun testAmaranMeshPano60cGoldenVectors() {
+        val a = BleLightProtocols.AmaranMesh
+        assertTrue(a.isAmaranName("amaran Pano 60c"))
+        assertTrue(a.isAmaranName("Pano 120c"))
+        assertTrue(!a.isAmaranName("Godox UL60Bi"))
+
+        assertEquals("0e00000000000000000e", BleLightProtocols.bytesToHex(a.cmdStatusRequest()))
+        assertEquals("8d00000000000000018c", BleLightProtocols.bytesToHex(a.cmdPower(true)))
+        assertEquals("8c00000000000000008c", BleLightProtocols.bytesToHex(a.cmdPower(false)))
+        assertEquals("0c000000000000007d8f", BleLightProtocols.bytesToHex(a.cmdBrightness(50.0)))
+        assertEquals("8900000000000000fa8f", BleLightProtocols.bytesToHex(a.cmdBrightness(100.0)))
+        assertEquals("ae0000000040610e7d82", BleLightProtocols.bytesToHex(a.cmdCct(50.0, 2300, gm = 0)))
+        assertEquals("ee00000000800123c882", BleLightProtocols.bytesToHex(a.cmdCct(80.0, 5600, gm = 2)))
+        assertEquals("7a00000000a4800cc882", BleLightProtocols.bytesToHex(a.cmdCct(80.0, 12000, gm = -5)))
+        assertEquals("9800000000c0179ea281", BleLightProtocols.bytesToHex(a.cmdHsi(65.0, 240, 95)))
+
+        val proxy = a.packProxyPdu(a.cmdCct(80.0, 5600, gm = 2), a.DEMO_NET_KEY, a.DEMO_APP_KEY, 0x2A, 1)
+        assertEquals("006874fc254495413a23337a5a5cace3ee0afc2b6fa2c303ece050510255", BleLightProtocols.bytesToHex(proxy))
+
+        val hs = a.buildProxyHandshakePdus(a.DEMO_NET_KEY, 0x2A, 10)
+        assertEquals(2, hs.size)
+        assertEquals("02686518e0a88d4baf27e8a5aefa0938", BleLightProtocols.bytesToHex(hs[0]))
+        assertEquals("0268147f695bdbcddef369e052d1ac2867", BleLightProtocols.bytesToHex(hs[1]))
+
+        val beacon = ByteArray(23)
+        beacon[0] = 0x01
+        beacon[1] = 0x01
+        beacon[14] = 0x2A
+        assertEquals(0x2A, a.parseIvIndexFromProxy(beacon))
+        assertNull(a.parseIvIndexFromProxy(ByteArray(23)))
     }
 }

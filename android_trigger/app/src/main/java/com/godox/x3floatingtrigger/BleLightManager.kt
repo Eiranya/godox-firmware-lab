@@ -30,7 +30,8 @@ enum class LightBrand(val code: String, val label: String) {
     GODOX_MESH("GODOX", "神牛"),
     ZHIYUN_ZYBL("ZHIYUN", "智云"),
     SIDANDE_SIS("SIDANDE", "斯丹德"),
-    SIDANDE_NOR("NOR", "斯丹德旧")
+    SIDANDE_NOR("NOR", "斯丹德旧"),
+    AMARAN_MESH("AMARAN", "爱图仕")
 }
 
 data class ScannedLight(
@@ -49,7 +50,7 @@ enum class LightConnState(val label: String) {
 }
 
 /**
- * 三品牌原生 BLE 多连接常亮灯控制器（Godox Mesh Proxy / Zhiyun ZYBL / Sidande SIS & Nor_Photo）。
+ * 四品牌原生 BLE 多连接常亮灯控制器（Godox Mesh Proxy / Zhiyun ZYBL / Sidande SIS & Nor_Photo / Amaran Telink Mesh）。
  * 每盏灯维护独立串行写队列，防止 Android BLE 并发写丢包，并支持低延迟单次爆闪与定时回暗。
  */
 @SuppressLint("MissingPermission")
@@ -150,11 +151,17 @@ object BleLightManager {
         if (BleLightProtocols.ZhiyunZybl.UUID_SERVICE in uuidSet || isZhiyunName(name)) {
             return LightBrand.ZHIYUN_ZYBL
         }
+        if (name.startsWith("GD_LED", ignoreCase = true) ||
+            name.startsWith("Godox", ignoreCase = true)
+        ) {
+            return LightBrand.GODOX_MESH
+        }
+        // 爱图仕 / Amaran (Pano 60c 等) 同样广播 0x1828 Mesh Proxy，必须优先于 0x1828 兜底识别
+        if (BleLightProtocols.AmaranMesh.isAmaranName(name)) {
+            return LightBrand.AMARAN_MESH
+        }
         if (BleLightProtocols.GodoxMesh.UUID_PROXY_SERVICE in uuidSet ||
-            BleLightProtocols.GodoxMesh.UUID_PROV_SERVICE in uuidSet ||
-            name.startsWith("GD_LED", ignoreCase = true) ||
-            name.startsWith("Godox", ignoreCase = true) ||
-            name.startsWith("GODOX", ignoreCase = true)
+            BleLightProtocols.GodoxMesh.UUID_PROV_SERVICE in uuidSet
         ) {
             return LightBrand.GODOX_MESH
         }
@@ -248,6 +255,7 @@ object BleLightManager {
             LightBrand.ZHIYUN_ZYBL -> sendZhiyunState(session, light, dim)
             LightBrand.SIDANDE_SIS -> sendSidandeSisState(session, light, dim)
             LightBrand.SIDANDE_NOR -> sendSidandeNorState(session, light, dim)
+            LightBrand.AMARAN_MESH -> sendAmaranState(session, light, dim)
         }
     }
 
@@ -282,6 +290,14 @@ object BleLightManager {
                 BleLightProtocols.SidandeSis.norSetBrightness(baseDim, BleLightProtocols.SidandeSis.MODE_CCT)
                     .forEach { session.enqueueWrite(it) }
             }
+            LightBrand.AMARAN_MESH -> {
+                val gmAmaran = (light.gm / 5).coerceIn(-10, 10)
+                sendAmaranAccess(
+                    session,
+                    light,
+                    BleLightProtocols.AmaranMesh.cmdCct(baseDim.toDouble(), light.cctKelvin.coerceIn(2300, 10000), gmAmaran)
+                )
+            }
         }
     }
 
@@ -294,7 +310,7 @@ object BleLightManager {
         val session = sessions[light.mac.uppercase()] ?: return
         if (session.state != LightConnState.CONNECTED) return
         val peak = (peakDimOverride ?: light.dim).coerceIn(10, 100)
-        val cct = (cctOverride ?: light.cctKelvin).coerceIn(2500, 9900)
+        val cct = (cctOverride ?: light.cctKelvin).coerceIn(2300, 10000)
         val pulseMs = light.flashPulseMs.coerceIn(30, 400).toLong()
         val restoreDim = if (light.policy == SyncPolicy.BOTH && light.powerOn) light.dim.coerceIn(0, 100) else light.flashBaseDim.coerceIn(0, 100)
 
@@ -327,9 +343,9 @@ object BleLightManager {
             }
             LightBrand.SIDANDE_SIS -> {
                 val gmScale = (light.gm + 50).coerceIn(0, 100)
-                session.enqueueWrite(BleLightProtocols.SidandeSis.cmdCct(peak, cct, gmScale, light.isLcp))
+                session.enqueueWrite(BleLightProtocols.SidandeSis.cmdCct(peak, cct.coerceIn(2500, 9900), gmScale, light.isLcp))
                 pulseScheduler.schedule({
-                    session.enqueueWrite(BleLightProtocols.SidandeSis.cmdCct(restoreDim, cct, gmScale, light.isLcp))
+                    session.enqueueWrite(BleLightProtocols.SidandeSis.cmdCct(restoreDim, cct.coerceIn(2500, 9900), gmScale, light.isLcp))
                 }, pulseMs, TimeUnit.MILLISECONDS)
             }
             LightBrand.SIDANDE_NOR -> {
@@ -338,6 +354,13 @@ object BleLightManager {
                 pulseScheduler.schedule({
                     BleLightProtocols.SidandeSis.norSetBrightness(restoreDim, BleLightProtocols.SidandeSis.MODE_CCT)
                         .forEach { session.enqueueWrite(it) }
+                }, pulseMs, TimeUnit.MILLISECONDS)
+            }
+            LightBrand.AMARAN_MESH -> {
+                // 使用 0x8F 纯亮度单包 11B 非分片指令执行极速拉升与回暗
+                sendAmaranAccess(session, light, BleLightProtocols.AmaranMesh.cmdBrightness(peak.toDouble()))
+                pulseScheduler.schedule({
+                    sendAmaranAccess(session, light, BleLightProtocols.AmaranMesh.cmdBrightness(restoreDim.toDouble()))
                 }, pulseMs, TimeUnit.MILLISECONDS)
             }
         }
@@ -430,6 +453,78 @@ object BleLightManager {
         }
     }
 
+    private fun sendAmaranState(session: LightSession, light: BoundLight, dim: Int) {
+        if (!light.powerOn) {
+            session.lastPowerOn = false
+            sendAmaranAccess(session, light, BleLightProtocols.AmaranMesh.cmdPower(false))
+            return
+        }
+        if (!session.lastPowerOn) {
+            session.lastPowerOn = true
+            sendAmaranAccess(session, light, BleLightProtocols.AmaranMesh.cmdPower(true))
+        }
+        val gmAmaran = (light.gm / 5).coerceIn(-10, 10)
+        val telink10b = when (light.mode) {
+            LightWorkMode.CCT -> BleLightProtocols.AmaranMesh.cmdCct(dim.toDouble(), light.cctKelvin.coerceIn(2300, 10000), gmAmaran)
+            LightWorkMode.HSI -> BleLightProtocols.AmaranMesh.cmdHsi(dim.toDouble(), light.hue, light.sat)
+            LightWorkMode.FX -> BleLightProtocols.AmaranMesh.cmdCct(dim.toDouble(), light.cctKelvin.coerceIn(2300, 10000), 0)
+        }
+        sendAmaranAccess(session, light, telink10b)
+    }
+
+    private fun resolveAmaranNetKey(light: BoundLight?): ByteArray =
+        light?.let {
+            runCatching { BleLightProtocols.hexToBytes(it.meshNetKeyHex) }
+                .getOrNull()?.takeIf { bytes -> bytes.size == 16 }
+        } ?: BleLightProtocols.AmaranMesh.DEMO_NET_KEY
+
+    private fun resolveAmaranAppKey(light: BoundLight?): ByteArray =
+        light?.let {
+            runCatching { BleLightProtocols.hexToBytes(it.meshAppKeyHex) }
+                .getOrNull()?.takeIf { bytes -> bytes.size == 16 }
+        } ?: BleLightProtocols.AmaranMesh.DEMO_APP_KEY
+
+    private fun sendAmaranProxyHandshake(session: LightSession, light: BoundLight?, ivIndex: Int) {
+        val ctx = appCtx ?: return
+        val netKey = resolveAmaranNetKey(light)
+        val seq = Prefs.nextMeshSeq(ctx, 2)
+        val pdus = BleLightProtocols.AmaranMesh.buildProxyHandshakePdus(
+            netKey = netKey,
+            ivIndex = ivIndex,
+            seqStart = seq,
+            src = BleLightProtocols.AmaranMesh.LOCAL_SRC
+        )
+        pdus.forEach { session.enqueueWrite(it) }
+        session.proxyHandshakeSent = true
+        session.handshakeNetKeyHex = light?.meshNetKeyHex ?: ""
+        session.handshakeIvIndex = ivIndex
+    }
+
+    private fun sendAmaranAccess(session: LightSession, light: BoundLight, telink10b: ByteArray) {
+        val ctx = appCtx ?: return
+        val netKey = resolveAmaranNetKey(light)
+        val appKey = resolveAmaranAppKey(light)
+        val ivIndex = session.liveIvIndex ?: light.meshIvIndex
+        if (!session.proxyHandshakeSent ||
+            session.handshakeNetKeyHex != light.meshNetKeyHex ||
+            session.handshakeIvIndex != ivIndex
+        ) {
+            sendAmaranProxyHandshake(session, light, ivIndex)
+        }
+        val seq = Prefs.nextMeshSeq(ctx, 1)
+        val pdu = BleLightProtocols.AmaranMesh.packProxyPdu(
+            telink10b = telink10b,
+            netKey = netKey,
+            appKey = appKey,
+            ivIndex = ivIndex,
+            seq = seq,
+            src = BleLightProtocols.AmaranMesh.LOCAL_SRC,
+            dst = light.meshDstAddr,
+            ttl = BleLightProtocols.AmaranMesh.DEFAULT_TTL
+        )
+        session.enqueueWrite(pdu)
+    }
+
     // =========================================================================
     // 单灯 GATT 会话与串行写队列
     // =========================================================================
@@ -446,10 +541,32 @@ object BleLightManager {
         @Volatile
         var lastPowerOn: Boolean = true
 
+        @Volatile
+        var liveIvIndex: Int? = null
+
+        @Volatile
+        var proxyHandshakeSent: Boolean = false
+
+        @Volatile
+        var handshakeNetKeyHex: String = ""
+
+        @Volatile
+        var handshakeIvIndex: Int = 0
+
         var gatt: BluetoothGatt? = null
         private var writeChar: BluetoothGattCharacteristic? = null
         private val writeQueue = ConcurrentLinkedQueue<ByteArray>()
         private val writing = AtomicBoolean(false)
+
+        private fun handleNotify(value: ByteArray) {
+            if (brand != LightBrand.AMARAN_MESH) return
+            val parsedIv = BleLightProtocols.AmaranMesh.parseIvIndexFromProxy(value) ?: return
+            if (liveIvIndex != parsedIv) {
+                liveIvIndex = parsedIv
+                val bound = LightSynergyEngine.getBoundLights().firstOrNull { it.mac.equals(mac, ignoreCase = true) }
+                sendAmaranProxyHandshake(this, bound, parsedIv)
+            }
+        }
 
         val callback = object : BluetoothGattCallback() {
             override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
@@ -462,6 +579,8 @@ object BleLightManager {
                     writeChar = null
                     writeQueue.clear()
                     writing.set(false)
+                    proxyHandshakeSent = false
+                    liveIvIndex = null
                     runCatching { g.close() }
                     notifyChanged()
                 }
@@ -498,6 +617,11 @@ object BleLightManager {
                         BleLightProtocols.SidandeSis.UUID_NOR_WRITE,
                         BleLightProtocols.SidandeSis.UUID_NOR_NOTIFY
                     )
+                    LightBrand.AMARAN_MESH -> Triple(
+                        BleLightProtocols.AmaranMesh.UUID_PROXY_SERVICE,
+                        BleLightProtocols.AmaranMesh.UUID_PROXY_DATA_IN,
+                        BleLightProtocols.AmaranMesh.UUID_PROXY_DATA_OUT
+                    )
                 }
 
                 val svc = g.getService(svcUuid)
@@ -513,11 +637,32 @@ object BleLightManager {
                 if (writeChar != null) {
                     state = LightConnState.CONNECTED
                     notifyChanged()
+                    if (brand == LightBrand.AMARAN_MESH) {
+                        val bound = LightSynergyEngine.getBoundLights()
+                            .firstOrNull { it.mac.equals(mac, ignoreCase = true) }
+                        val iv = liveIvIndex ?: bound?.meshIvIndex ?: 0
+                        sendAmaranProxyHandshake(this@LightSession, bound, iv)
+                    }
                     drainQueue()
                 } else {
                     state = LightConnState.DISCONNECTED
                     notifyChanged()
                 }
+            }
+
+            override fun onCharacteristicChanged(
+                g: BluetoothGatt,
+                c: BluetoothGattCharacteristic,
+                value: ByteArray
+            ) {
+                handleNotify(value)
+            }
+
+            @Deprecated("Deprecated in Java")
+            override fun onCharacteristicChanged(g: BluetoothGatt, c: BluetoothGattCharacteristic) {
+                @Suppress("DEPRECATION")
+                val v = c.value ?: return
+                handleNotify(v)
             }
 
             override fun onCharacteristicWrite(g: BluetoothGatt, c: BluetoothGattCharacteristic, status: Int) {
@@ -574,6 +719,8 @@ object BleLightManager {
             state = LightConnState.DISCONNECTED
             writeQueue.clear()
             writing.set(false)
+            proxyHandshakeSent = false
+            liveIvIndex = null
             runCatching { gatt?.disconnect() }
             runCatching { gatt?.close() }
             gatt = null

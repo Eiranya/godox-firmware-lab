@@ -139,6 +139,17 @@ def main() -> int:
         if src.is_file():
             shutil.copy2(src, st_stage / extra_name)
 
+    # 收集 ble_bridge 四品牌协议栈（神牛 / 智云 / 斯丹德 / 爱图仕 Amaran）
+    bb_stage = BUILD_TMP / "stage" / "ble_bridge"
+    bb_stage.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(
+        REPO / "ble_bridge" / "protocols",
+        bb_stage / "protocols",
+        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+    )
+    if (REPO / "ble_bridge" / "gateway.py").is_file():
+        shutil.copy2(REPO / "ble_bridge" / "gateway.py", bb_stage / "gateway.py")
+
     # 严格排除本机环境中体积庞大的无关第三方库，保持产物轻巧
     excludes = [
         "torch", "torchvision", "torchaudio", "ultralytics", "numpy", "scipy",
@@ -165,8 +176,10 @@ def main() -> int:
         "--paths", str(REPO),
         "--paths", str(REPO / "studio"),
         "--paths", str(REPO / "keypatch"),
+        "--paths", str(REPO / "ble_bridge"),
         "--add-data", f"{kp_stage}{data_sep}keypatch",
         "--add-data", f"{st_stage}{data_sep}studio",
+        "--add-data", f"{bb_stage}{data_sep}ble_bridge",
         "--hidden-import", "flasher",
         "--hidden-import", "flasher.auto_match",
         "--hidden-import", "flasher.engine",
@@ -179,6 +192,14 @@ def main() -> int:
         "--hidden-import", "server",
         "--hidden-import", "fw_fetcher",
         "--hidden-import", "ble_usbc_bridge",
+        "--hidden-import", "protocols",
+        "--hidden-import", "protocols.crc_utils",
+        "--hidden-import", "protocols.x3pro_uart",
+        "--hidden-import", "protocols.godox_mesh",
+        "--hidden-import", "protocols.amaran_mesh",
+        "--hidden-import", "protocols.zhiyun_zybl",
+        "--hidden-import", "protocols.sidande_sis",
+        "--hidden-import", "sqlite3",
     ]
     if is_mac:
         cmd += ["--osx-bundle-identifier", "online.zezero.godoxflashstudio"]

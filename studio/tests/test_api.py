@@ -174,7 +174,7 @@ class StudioApiTest(unittest.TestCase):
         for device_id in self.ready_ids:
             info = self.devices[device_id]
             entry = by_dev[device_id]
-            self.assertEqual(entry["size"], info["firmware"]["size"])
+            self.assertEqual(entry["size"], info.get("out_size") or info["firmware"]["size"])
             self.assertNotEqual(entry["sha256"], info["original_sha256"])
             self.assertTrue(entry["filename"].startswith(info["out_name"].split("{")[0]))
             self.assertGreaterEqual(entry["patch_count"], 1)
@@ -357,6 +357,81 @@ class StudioApiTest(unittest.TestCase):
         else:
             # CI 仓库不含原厂固件，无本地预生成固件时接口应明确返回 404
             self.assertEqual(status, 404)
+
+    def test_ble_bridge_amaran_pano60c_control_and_import_db(self):
+        status, info, _, _ = jrequest(self.port, "/api/ble/status")
+        self.assertEqual(status, 200, info)
+        self.assertTrue(info["ok"])
+        brands = info.get("brands") or {}
+        self.assertIn("amaran_mesh", brands)
+        self.assertEqual(brands["amaran_mesh"]["cct_min"], 2300)
+        self.assertEqual(brands["amaran_mesh"]["cct_max"], 10000)
+
+        # 添加并控制 amaran Pano 60c（CCT 2300-10000K + G/M + HSI + 快门脉冲）
+        status, added, _, _ = jrequest(
+            self.port,
+            "/api/ble/lights",
+            "POST",
+            {
+                "brand": "amaran_mesh",
+                "name": "amaran Pano 60c",
+                "group": "A",
+                "mode": "cct",
+                "dim": 65,
+                "cct": 4300,
+                "gm": 2,
+                "mesh_dst": "0xC000",
+                "simulated": True,
+            },
+        )
+        self.assertEqual(status, 200, added)
+        self.assertTrue(added["ok"])
+        light_id = added["light"]["id"]
+        self.assertEqual(added["light"]["brand"], "amaran_mesh")
+        self.assertTrue(added.get("encoded_frames"))
+        self.assertEqual(added["encoded_frames"][0]["brand"], "amaran_mesh")
+        self.assertEqual(len(bytes.fromhex(added["encoded_frames"][0]["frames_hex"][0])), 30)
+
+        try:
+            # 切到 HSI 全彩并验证 30B SIG Mesh Proxy PDU
+            status, ctrl, _, _ = jrequest(
+                self.port,
+                f"/api/ble/lights/{light_id}/config",
+                "POST",
+                {"mode": "HSI", "dim": 80, "hue": 240, "sat": 100, "on": True},
+            )
+            self.assertEqual(status, 200, ctrl)
+            self.assertTrue(ctrl["ok"])
+            self.assertEqual(ctrl["light"]["mode"], "HSI")
+            self.assertTrue(ctrl.get("encoded_frames"))
+            self.assertEqual(len(bytes.fromhex(ctrl["encoded_frames"][0]["frames_hex"][0])), 30)
+
+            # 切入闪光模式并验证快门脉冲同步触发
+            status, fm, _, _ = jrequest(
+                self.port,
+                f"/api/ble/lights/{light_id}/config",
+                "POST",
+                {"flash_mode": True, "saved_dim": 100},
+            )
+            self.assertEqual(status, 200, fm)
+            self.assertTrue(fm["light"]["flash_mode"])
+            status, pulse, _, _ = jrequest(
+                self.port,
+                "/api/ble/flash_pulse",
+                "POST",
+                {"group": "A", "fire_cmd": "shutter_fire"},
+            )
+            self.assertEqual(status, 200, pulse)
+            self.assertTrue(pulse["ok"])
+            self.assertTrue(any(p.get("light_id") == light_id for p in pulse.get("pulses", [])))
+
+            # 读取 amaran.db 端点必须永远返回 200（无 Amaran Desktop 时 available=False）
+            status, imp, _, _ = jrequest(self.port, "/api/ble/amaran/import-db")
+            self.assertEqual(status, 200, imp)
+            self.assertTrue(imp["ok"])
+            self.assertIn("available", imp)
+        finally:
+            jrequest(self.port, f"/api/ble/lights/{light_id}", "DELETE")
 
     def test_unknown_api(self):
         status, parsed, _, _ = jrequest(self.port, "/api/nope")
