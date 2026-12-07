@@ -741,11 +741,60 @@ def api_health() -> dict:
 
 
 # --------------------------------------------------------------------------- #
+# HTTP 安全防线（防 DNS Rebinding 窃取密钥 + 防恶意网页跨站 CSRF 静默刷机）
+# --------------------------------------------------------------------------- #
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def _extract_host_name(raw_host: str) -> str:
+    h = (raw_host or "").strip().lower()
+    if not h:
+        return ""
+    if h.startswith("["):
+        end = h.find("]")
+        return h[1:end] if end != -1 else h
+    return h.split(":", 1)[0]
+
+
+def _is_loopback_origin(raw_url: str) -> bool:
+    u = (raw_url or "").strip()
+    if not u or u.lower() == "null":
+        return False
+    try:
+        parsed = urlparse(u)
+    except ValueError:
+        return False
+    if parsed.scheme.lower() not in ("http", "https"):
+        return False
+    host = (parsed.hostname or "").strip().lower()
+    return host in _LOOPBACK_HOSTS
+
+
+# --------------------------------------------------------------------------- #
 # HTTP
 # --------------------------------------------------------------------------- #
 class Handler(BaseHTTPRequestHandler):
     server_version = "GodoxKeyStudio/" + VERSION
     protocol_version = "HTTP/1.1"
+
+    def _enforce_local_security(self, is_mutation: bool = False) -> None:
+        raw_host = self.headers.get("Host") or ""
+        if raw_host and _extract_host_name(raw_host) not in _LOOPBACK_HOSTS:
+            raise ApiError("拒绝非本机 Host 访问（防 DNS Rebinding 保护）", status=403)
+        if is_mutation:
+            origin = self.headers.get("Origin")
+            if origin is not None:
+                if not _is_loopback_origin(origin):
+                    raise ApiError("拒绝跨站 Origin 写入请求（防 CSRF 保护）", status=403)
+            else:
+                referer = self.headers.get("Referer")
+                if referer is not None and not _is_loopback_origin(referer):
+                    raise ApiError("拒绝跨站 Referer 写入请求（防 CSRF 保护）", status=403)
+
+    def _send_security_headers(self) -> None:
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "same-origin")
 
     # ---- 输出辅助 ----
     def log_message(self, fmt, *args):  # noqa: D401
@@ -758,6 +807,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
+        self._send_security_headers()
         self.end_headers()
         self.wfile.write(data)
 
@@ -772,6 +822,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
+        self._send_security_headers()
         if filename:
             from urllib.parse import quote as _quote
             self.send_header("Content-Disposition",
@@ -811,6 +862,7 @@ class Handler(BaseHTTPRequestHandler):
     # ---- 路由 ----
     def do_GET(self):  # noqa: N802
         try:
+            self._enforce_local_security(is_mutation=False)
             self._route_get()
         except ApiError as exc:
             self._send_error_json(exc)
@@ -822,6 +874,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):  # noqa: N802
         try:
+            self._enforce_local_security(is_mutation=True)
             self._route_post()
         except ApiError as exc:
             self._send_error_json(exc)
@@ -833,6 +886,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_DELETE(self):  # noqa: N802
         try:
+            self._enforce_local_security(is_mutation=True)
             self._route_delete()
         except ApiError as exc:
             self._send_error_json(exc)
@@ -844,7 +898,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_HEAD(self):  # noqa: N802
         try:
+            self._enforce_local_security(is_mutation=False)
             self._route_get(head=True)
+        except ApiError as exc:
+            self.send_response(exc.status)
+            self._send_security_headers()
+            self.send_header("Content-Length", "0")
+            self.end_headers()
         except Exception:  # noqa: BLE001
             pass
 

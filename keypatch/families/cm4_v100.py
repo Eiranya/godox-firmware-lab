@@ -1383,6 +1383,11 @@ def _emit_ar_core(
     a.bcond("ne", "ar_rx_atk")
     a.push([0])                         # 暂存 payload_word
     a.and_i(6, 6, 3)                    # r6 = slot (0..3)
+    # 24-bit 顶格防永锁拦截 (rx_ctr >= 0xFFFF00 -> 清 cand + 置 ATK 拒收)
+    a.lsrs_i(1, 5, 8)
+    a.adds_i3(1, 1, 1)
+    a.lsrs_i(1, 1, 16)
+    a.bcond("ne", "ar_rx_replay")
     a.ldr_lit(2, ext_sram + AR_OFF_LAST_CTR)
     a.ldr_r_lsl2(3, 2, 6)               # r3 = last_ctr[slot]
     a.cmp_r(5, 3)

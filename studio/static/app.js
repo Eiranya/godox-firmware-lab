@@ -1077,10 +1077,15 @@
       state.key.decimal = data.key.decimal;
       state.key.sync1 = data.key.sync1;
       state.key.sync0 = data.key.sync0;
+      var autoAr = false;
+      if (!state.arSecret && data.ar_secret) {
+        setArSecret(data.ar_secret);
+        autoAr = true;
+      }
       setKeyStats(data.key.hex, data.key.decimal, data.key.sync1, data.key.sync0);
-      setKeyStatus('ok', '已生成随机密钥 · 请自行保存', 'is-valid');
+      setKeyStatus('ok', autoAr ? '已生成随机密钥 + 128-bit AR 密钥' : '已生成随机密钥 · 请自行保存', 'is-valid');
       updateSelectionUI();
-      toast('success', '随机密钥已生成', data.key.hex + '（SYNC1=' + data.key.sync1 + '，SYNC0=' + data.key.sync0 + '）');
+      toast('success', '随机密钥已生成', data.key.hex + (autoAr ? '（已同步启用 128-bit 独立 AR 密钥）' : ('（SYNC1=' + data.key.sync1 + '，SYNC0=' + data.key.sync0 + '）')));
     }).catch(function (err) {
       toast('error', '生成随机密钥失败', err.message);
     }).then(function () { els.btnRandom.disabled = false; });
@@ -1146,7 +1151,8 @@
       '<div class="modal-head"><h3>口令派生密钥</h3></div>' +
       '<div class="modal-body">' +
         '<label class="modal-label" for="derive-input">口令</label>' +
-        '<input class="modal-input" id="derive-input" type="text" placeholder="输入自定义口令…" autocomplete="off">' +
+        '<input class="modal-input" id="derive-input" type="text" placeholder="输入自定义口令（建议 ≥8 位）…" autocomplete="off">' +
+        '<label class="fl-opt-toggle" style="margin-top:10px;"><input type="checkbox" id="derive-ar-sync" checked><span>同时将此口令用于 AR 独立加密（PBKDF2 100,000 轮，防离线破解）</span></label>' +
         '<p class="modal-error hidden" id="derive-error"></p>' +
       '</div>' +
       '<div class="modal-actions"><button type="button" class="btn btn-ghost" data-close-modal>取消</button>' +
@@ -1155,6 +1161,7 @@
     var root = els.modalRoot;
     root.querySelector('[data-close-modal]').addEventListener('click', closeModal);
     var input = root.querySelector('#derive-input');
+    var arSyncBox = root.querySelector('#derive-ar-sync');
     var errorEl = root.querySelector('#derive-error');
     var submit = root.querySelector('#derive-submit');
     function run() {
@@ -1162,6 +1169,7 @@
       if (!pass) { errorEl.textContent = '请先输入一句话密码'; errorEl.classList.remove('hidden'); return; }
       submit.disabled = true;
       apiPost('/api/key/derive', { passphrase: pass }).then(function (data) {
+        var syncAr = !!(arSyncBox && arSyncBox.checked);
         closeModal();
         setKeyInputValue(data.key.hex.replace(/^0x/i, ''));
         state.key.valid = true;
@@ -1169,8 +1177,9 @@
         state.key.decimal = data.key.decimal;
         state.key.sync1 = data.key.sync1;
         state.key.sync0 = data.key.sync0;
+        if (syncAr) setArSecret(pass);
         setKeyStats(data.key.hex, data.key.decimal, data.key.sync1, data.key.sync0);
-        setKeyStatus('ok', '由密码生成 · ' + data.key.hex, 'is-valid');
+        setKeyStatus('ok', '由密码生成 · ' + data.key.hex + (syncAr ? ' + PBKDF2 AR 加密' : ''), 'is-valid');
         updateSelectionUI();
       }).catch(function (err) {
         errorEl.textContent = err.message || '生成失败';
@@ -4063,6 +4072,9 @@
           if (hx) {
             state.flasher.directKey = hx;
             if (directKey) directKey.value = hx;
+            if (!state.arSecret && res.ar_secret) {
+              setArSecret(res.ar_secret);
+            }
             saveFlasherPrefs();
             renderFlasherDevices();
             renderFlasherCompatibility();

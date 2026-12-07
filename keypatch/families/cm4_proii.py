@@ -2470,10 +2470,14 @@ def _plan_proii_ext(
             a.ldr_i(1, 5, 0x48)             # recv_tag
             a.cmp_r(0, 1)
             a.bcc16("ne", "ar_atk")
-            # 滑动窗口 W=4096 + 4 槽 last_ctr[tx_id] + KeeLoq 双帧重同步
+            # 滑动窗口 W=4096 + 顶格防永锁 + 4 槽 last_ctr[tx_id] + KeeLoq 双帧重同步
             a.ubfx(0, 6, 0, 24)             # r0 = ctr24
             a.cmp_i(0, 0)
             a.bcc16("eq", "ar_atk")
+            a.lsrs_i(3, 0, 8)
+            a.adds_i(3, 1)
+            a.lsrs_i(3, 3, 16)
+            a.bcc16("ne", "ar_atk")         # rx_ctr >= 0xFFFF00 -> 顶格防永锁拦截!
             a.ubfx(1, 6, 24, 2)             # r1 = tx_id (0..3)
             a.lsls_i(1, 1, 2)               # r1 = slot_byte_off (0,4,8,12)
             a.mov_r(2, 5)
@@ -4740,6 +4744,10 @@ def _plan_it_ext(
         a.ubfx(0, 4, 0, 24)                 # ctr24
         a.cmp_i(0, 0)
         a.bcc16("eq", "iarx_atk")
+        a.lsrs_i(3, 0, 8)
+        a.adds_i(3, 1)
+        a.lsrs_i(3, 3, 16)
+        a.bcc16("ne", "iarx_atk")           # rx_ctr >= 0xFFFF00 -> 顶格防永锁拦截!
         a.ubfx(1, 4, 24, 2)                 # tx_id (0..3)
         a.lsls_i(1, 1, 2)
         a.mov_r(2, 5)

@@ -863,6 +863,27 @@ class TestCliAndStudioApi(unittest.TestCase):
                 self.assertEqual(it_sec["ar_security"]["level"], "hex128")
                 self.assertIn("_s" + rar_res["ar_security"]["fingerprint"], it_sec["firmware"]["filename"])
                 self.assertNotEqual(it_leg["firmware"]["sha256"], it_sec["firmware"]["sha256"])
+
+                # 10. 防 DNS Rebinding (非本机 Host) 与 防跨站 CSRF (外部 Origin / null Origin) 强制 403 拦截
+                reb_req = urllib.request.Request(
+                    f"{base}/api/health",
+                    headers={"Host": "evil.attacker.example:18780"},
+                    method="GET",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx_reb:
+                    urllib.request.urlopen(reb_req, timeout=5)
+                self.assertEqual(ctx_reb.exception.code, 403)
+
+                for bad_origin in ("https://evil.example", "null"):
+                    csrf_req = urllib.request.Request(
+                        f"{base}/api/flasher/direct-flash",
+                        data=json.dumps({"device_id": "it32", "mode": "stock", "dry_run": True}).encode("utf-8"),
+                        headers={"Content-Type": "application/json", "Origin": bad_origin},
+                        method="POST",
+                    )
+                    with self.assertRaises(urllib.error.HTTPError) as ctx_csrf:
+                        urllib.request.urlopen(csrf_req, timeout=5)
+                    self.assertEqual(ctx_csrf.exception.code, 403)
             finally:
                 srv.shutdown()
                 srv.server_close()

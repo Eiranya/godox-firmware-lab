@@ -2684,6 +2684,11 @@ def _emit_avr_anti_replay(
             a.emit(_avr_lds(20, ar_buf + 4))
             a.emit(_avr_lds(21, ar_buf + 5))
             a.emit(_avr_lds(22, ar_buf + 6))
+            # 24-bit 顶格防永锁拦截 (rx_ctr >= 0xFFFF00 <=> r21==0xFF && r22==0xFF)
+            a.emit(_avr_mov(26, 21))
+            a.emit(_avr_and(26, 22))
+            a.emit(_avr_cpi(26, 0xFF))
+            a.breq("do_replay")
             a.emit(_avr_mov(30, 17)); a.emit(_avr_ldi(31, 0))
             a.emit(_avr_subi(30, lc_lo)); a.emit(_avr_sbci(31, lc_hi))
             # diff = rx_ctr - prev into (r23, r24, r25) using r26 as temp

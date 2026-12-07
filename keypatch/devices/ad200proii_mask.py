@@ -1721,8 +1721,12 @@ def _build_all_patches(key: int, opts: dict) -> tuple[list[tuple[int, bytes, str
         xa.ldr_i(1, 5, 0x38)            # rx_tag = u32[rx+8]
         xa.cmp_r(0, 1)
         xa.bcc16("ne", "ar_atk_drop")
-        # 4 机位滑动窗 (W=4096) + KeeLoq 双帧重同步
+        # 4 机位滑动窗 (W=4096) + 顶格防永锁 + KeeLoq 双帧重同步
         xa.ubfx(0, 6, 0, 24)            # r0 = ctr24
+        xa.lsrs_i(3, 0, 8)
+        xa.adds_i(3, 1)
+        xa.lsrs_i(3, 3, 16)
+        xa.bcc16("ne", "ar_atk_drop")   # rx_ctr >= 0xFFFF00 -> 顶格防永锁拦截!
         xa.ubfx(1, 6, 24, 2)            # r1 = tx_id (0..3)
         xa.lsls_i(1, 1, 2)              # slot byte offset (0,4,8,12)
         xa.mov_r(2, 5)

@@ -2290,6 +2290,9 @@ def _build_p1_ar_cave(
     a.emit16(0x6860)                 # ldr r0,[r4,#4] (ctr_meta)
     a.emit16(0x0206, 0x0A36)         # lsls r6,r0,#8; lsrs r6,r6,#8 -> ctr24
     a.emit16(0x0E07, 0x2203, 0x4017, 0x00BF)  # lsrs r7,r0,#24; &3; lsls r7,#2 (slot*4)
+    # 24-bit 顶格防永锁拦截 (ctr24 >= 0xFFFF00 -> ATK=1 + 丢弃)
+    a.emit16(0x0A30, 0x3001, 0x0C00) # lsrs r0,r6,#8; adds r0,#1; lsrs r0,r0,#16
+    a.bcc(1, "uv_atk")               # bne uv_atk
     a.emit16(0x4623, 0x3B24)         # r3 = buf12 - 36 == _AR_LAST_CTR (0x200000C0)
     a.emit16(0x59D8, 0x4286)         # ldr r0,[r3,r7](prev); cmp r6,r0
     a.bcc(9, "uv_atk")               # bls uv_atk (ctr24 <= prev -> REPLAY -> ATK!)

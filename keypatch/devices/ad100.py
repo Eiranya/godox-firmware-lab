@@ -1062,23 +1062,29 @@ def _build_ar_cc_block(key: int, speck_addr: int) -> tuple[bytes, dict[str, int]
     """折叠 CC2500_Init (0x0800CAE8, 432 B) 并嵌入 12B SPECK 验签/滑动窗/双帧重同步/0x1A 封堵引擎。"""
     a = _Asm(CC_INIT_FN)
 
-    # 1) 折叠版 CC2500_Init：清零 AR_STATE + 47 寄存器循环 + PATABLE/SCAL/SPWD
+    # 1) 折叠版 CC2500_Init：冷启动魔数保护清零 AR_STATE（热重调保活 last_ctr）+ 47 寄存器循环 + PATABLE/SCAL/SPWD
     a.label("cc2500_init")
     a.push([3, 4, 5], lr=True)
     a.ldr_lbl(4, "lit_ar")
+    a.emit(_h(0x6800 | ((36 >> 2) << 6) | (4 << 3) | 1))  # ldr r1, [r4, #36] (AR_STATE+36 魔数)
+    a.movs(0, 0xA5)
+    a.lsls_i(0, 0, 24)
+    a.adds_i8(0, 0x5A)                   # 32-bit 冷启动魔数 0xA500005A
+    a.cmp_reg(1, 0)
+    a.branch("beq", "ci_skip")           # 运行中重调 CC2500_Init -> 保活 last_ctr/cand_ctr!
+    a.emit(_h(0x6000 | ((36 >> 2) << 6) | (4 << 3) | 0))  # str r0, [r4, #36]
     a.mov(3, 4)
     a.adds_i8(3, 16)
     a.movs(0, 0)
-    a.movs(1, 0)
-    a.mvns(1, 1)
-    a.movs(5, 0)
+    a.mvns(1, 0)
+    a.movs(5, 16)
     a.label("ci_clr")
+    a.subs_i8(5, 4)
     a.str_r(0, 4, 5)
     a.str_r(1, 3, 5)
-    a.adds_i3(5, 5, 4)
-    a.cmp_imm(5, 16)
-    a.branch("blo", "ci_clr")
+    a.branch("bne", "ci_clr")
     a.strb_i(0, 3, 16)                   # atk_alarm = 0
+    a.label("ci_skip")
     a.adr_lbl(5, "tbl_cc")
     a.movs(4, 0)
     a.label("ci_lp")
@@ -1120,12 +1126,10 @@ def _build_ar_cc_block(key: int, speck_addr: int) -> tuple[bytes, dict[str, int]
     a.emit(_h(0x4668))                   # mov r0, sp
     a.movs(1, antireplay.SECURE_PKTLEN)
     a.bl(CC_RXPKT_FN)
-    a.ldr_sp(5, 4)                       # w1 = (meta<<24) | ctr24
-    a.mov(0, 5)
+    a.ldr_sp(6, 4)                       # w1 = (meta<<24) | ctr24
     a.movs(1, 24)
-    a.rors(0, 1)                         # x1 = (ctr24<<8) | meta
-    a.str_sp(0, 12)
-    a.mov(6, 0)
+    a.rors(6, 1)                         # r6 = x1 = (ctr24<<8) | meta
+    a.str_sp(6, 12)
     a.ldr_lbl(1, "lit_ch")
     a.ldrb_i(1, 1, 0)
     a.adds_i3(1, 1, 1)                   # ch = cur_ch + 1 (1..32)
@@ -1156,16 +1160,19 @@ def _build_ar_cc_block(key: int, speck_addr: int) -> tuple[bytes, dict[str, int]
     a.ldr_sp(1, 16)
     a.eors(0, 1)                         # want_tag = tag_hi ^ tag_lo
     a.ldr_sp(1, 8)                       # rx_tag
+    a.lsrs_i(5, 6, 8)                    # rx_ctr (24-bit)
+    a.lsls_i(2, 6, 30)
+    a.lsrs_i(2, 2, 28)                   # slot_off = (tx_id & 3) * 4
     a.ldr_lbl(6, "lit_ar")
     a.mov(3, 6)
     a.adds_i8(3, 16)                     # r3 = &cand_ctr[0]
     a.cmp_reg(0, 1)
     a.branch("bne", "ar_atk")
-    a.lsrs_i(2, 5, 24)
-    a.lsls_i(2, 2, 30)
-    a.lsrs_i(2, 2, 28)                   # slot_off = (tx_id & 3) * 4
-    a.lsls_i(5, 5, 8)
-    a.lsrs_i(5, 5, 8)                    # rx_ctr (24-bit)
+    # 24-bit 顶格防永锁拦截 (rx_ctr >= 0xFFFF00 -> 清 cand + 置 ATK 拒收)
+    a.lsrs_i(0, 5, 8)
+    a.adds_i8(0, 1)
+    a.lsrs_i(0, 0, 16)
+    a.branch("bne", "ar_rep")
     a.ldr_r(0, 6, 2)                     # prev = last_ctr[slot]
     a.cmp_reg(5, 0)
     a.branch("bls", "ar_rep")

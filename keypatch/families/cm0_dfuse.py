@@ -897,21 +897,24 @@ def build_cc2500_ar_patches(
             c += t_cmp_rr(0, 2)
             bne_atk = len(c); c += b"\x00\x00"
             c += t_ldr_imm(0, 4, 0x14 // 4)
-            c += t_lsrs(7, 0, 24)
-            c += t_movs_imm(1, 3)
-            c += t_ands(7, 1)
+            c += t_lsls(7, 0, 6)
+            c += t_lsrs(7, 7, 30)
             c += t_lsls(7, 7, 2)                             # slot_off = (tx_id & 3) * 4
             c += t_lsls(0, 0, 8)
             c += t_lsrs(0, 0, 8)                             # rx_ctr (24-bit)
+            # 24-bit 顶格防永锁拦截 (rx_ctr >= 0xFFFF00 -> ATK=1 + 丢弃)
+            c += t_lsrs(3, 0, 8)
+            c += t_adds_imm8(3, 1)
+            c += t_lsrs(3, 3, 16)
+            bne_top = len(c); c += b"\x00\x00"
             c += t_mov(1, 4)
             c += t_adds_imm8(1, 0x20)
             c += t_ldr_reg(2, 1, 7)                          # prev = last_ctr[slot]
             c += t_cmp_rr(0, 2)
             bls_rep = len(c); c += b"\x00\x00"
-            c += t_subs_rr(3, 0, 2)                          # diff = rx_ctr - prev
-            c += t_movs_imm(2, 16)
-            c += t_lsls(2, 2, 8)                             # W = 4096
-            c += t_cmp_rr(3, 2)
+            c += t_subs_rr(3, 0, 2)                          # diff = rx_ctr - prev (>= 1)
+            c += t_subs_imm8(3, 1)                           # diff - 1
+            c += t_lsrs(3, 3, 12)                            # == 0 iff diff <= 4096
             bls_acc = len(c); c += b"\x00\x00"
             # KeeLoq 双帧重同步: cand_ctr[slot] (+0x30 + slot_off)
             c += t_mov(2, 1)
@@ -927,23 +930,23 @@ def build_cc2500_ar_patches(
             bn_drop = len(c); c += b"\x00\x00"
             # ACCEPT
             acc_va = cave2_va + len(c)
-            c[bls_acc:bls_acc + 2] = t_bcond(cave2_va + bls_acc, acc_va, 0x9)
+            c[bls_acc:bls_acc + 2] = t_bcond(cave2_va + bls_acc, acc_va, 0x0)
             c[beq_acc2:beq_acc2 + 2] = t_bcond(cave2_va + beq_acc2, acc_va, 0x0)
             c += t_str_reg(0, 1, 7)
             c += t_movs_imm(0, 0)
             c += t_adds_imm8(1, 0x10)
             c += t_str_reg(0, 1, 7)
-            # 字节安全写入明文 4B (支持奇数对齐 rx_buf!)
-            c += t_strb_imm(6, 5, 0)
+            # 字节安全循环写入明文 4B (r0=0..3, 支持奇数对齐 rx_buf!)
+            wr_lp = cave2_va + len(c)
+            c += t_strb_reg(6, 5, 0)
             c += t_lsrs(6, 6, 8)
-            c += t_strb_imm(6, 5, 1)
-            c += t_lsrs(6, 6, 8)
-            c += t_strb_imm(6, 5, 2)
-            c += t_lsrs(6, 6, 8)
-            c += t_strb_imm(6, 5, 3)
+            c += t_adds_imm8(0, 1)
+            c += t_cmp_imm(0, 4)
+            c += t_bcond(cave2_va + len(c), wr_lp, 0x1)
             c += t_pop((1 << 4) | (1 << 5) | (1 << 6) | (1 << 7), pc=True)
-            # REPLAY / BAD MAC -> ATK=1 + 静默丢弃
+            # REPLAY / BAD MAC / TOP-LOCK -> ATK=1 + 静默丢弃
             rep_va = cave2_va + len(c)
+            c[bne_top:bne_top + 2] = t_bcond(cave2_va + bne_top, rep_va, 0x1)
             c[bls_rep:bls_rep + 2] = t_bcond(cave2_va + bls_rep, rep_va, 0x9)
             c[bne_atk:bne_atk + 2] = t_bcond(cave2_va + bne_atk, rep_va, 0x1)
             c += t_movs_imm(0, 1)
