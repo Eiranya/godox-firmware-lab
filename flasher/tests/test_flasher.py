@@ -934,7 +934,7 @@ class TestAutoMatchAndUnifiedConfig(unittest.TestCase):
                 {"id": "unlock_1024", "default": True},  # 缺省 type
                 {"id": "unlock_8192", "type": "bool", "default": False},
                 {"id": "overdrive_11", "default": True},
-                {"id": "overdrive_level", "type": "enum", "default": "1.1", "choices": [{"value": "1.1"}, {"value": "1.3"}]},
+                {"id": "overdrive_level", "type": "enum", "default": "1.1", "choices": [{"value": "off"}, {"value": "1.1"}, {"value": "1.3"}]},
                 {"id": "led_flash_mode", "default": True},
                 {"id": "usb_trigger", "type": "bool", "default": True},
             ],
@@ -945,7 +945,27 @@ class TestAutoMatchAndUnifiedConfig(unittest.TestCase):
         )
         self.assertEqual(
             map_unified_options(power_meta, {"min_power": "stock", "max_power": "stock", "led_suite": True, "usb_trigger": True}),
-            {"unlock_1024": False, "unlock_8192": False, "overdrive_11": False, "overdrive_level": "1.1", "led_flash_mode": True, "usb_trigger": True},
+            {"unlock_1024": False, "unlock_8192": False, "overdrive_11": False, "overdrive_level": "off", "led_flash_mode": True, "usb_trigger": True},
+        )
+        x3_meta = {
+            "id": "x3c",
+            "options": [
+                {"id": "min_power", "type": "enum", "default": "1024", "choices": [
+                    {"value": "256"}, {"value": "512"}, {"value": "1024"},
+                    {"value": "2048"}, {"value": "4096"}, {"value": "8192"},
+                ]},
+                {"id": "overdrive_level", "type": "enum", "default": "1.1", "choices": [
+                    {"value": "off"}, {"value": "1.1"}, {"value": "1.3"},
+                ]},
+            ],
+        }
+        self.assertEqual(
+            map_unified_options(x3_meta, {"min_power": "stock", "max_power": "stock"}),
+            {"min_power": "256", "overdrive_level": "off"},
+        )
+        self.assertEqual(
+            map_unified_options(x3_meta, {"min_power": "2048", "max_power": "1.1"}),
+            {"min_power": "2048", "overdrive_level": "1.1"},
         )
 
     def test_match_connected_device_hierarchy_and_safety(self) -> None:

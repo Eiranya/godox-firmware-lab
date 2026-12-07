@@ -299,6 +299,34 @@
                   <span class="switch" aria-hidden="true"></span>
                 </label>
               </div>
+              <div class="pwr-range-box" id="pwr-range-box">
+                <div class="pwr-range-head">
+                  <span class="pwr-range-title">功率范围设定</span>
+                  <span class="pwr-range-badge mono" id="opt-pwr-range-badge">1/1024 ~ 1.1/1</span>
+                </div>
+                <div class="pwr-range-grid">
+                  <label class="pwr-range-field">
+                    <span class="pwr-range-lbl">最低功率</span>
+                    <select id="opt-min-power" class="dev-opt-select mono" title="批量设定已选设备的最低输出功率下限（不支持更低档的机型自动回落）">
+                      <option value="stock">原厂 (1/256)</option>
+                      <option value="512">1/512</option>
+                      <option value="1024" selected>1/1024（默认）</option>
+                      <option value="2048">1/2048（实验）</option>
+                      <option value="4096">1/4096（实验）</option>
+                      <option value="8192">1/8192（实验）</option>
+                    </select>
+                  </label>
+                  <label class="pwr-range-field">
+                    <span class="pwr-range-lbl">最高功率</span>
+                    <select id="opt-max-power" class="dev-opt-select mono" title="批量设定已选设备的最高输出功率上限（选 1/1 原厂可彻底关闭超频）">
+                      <option value="stock">1/1 原厂（关闭超频）</option>
+                      <option value="1.1" selected>1.1/1（默认）</option>
+                      <option value="1.3">1.3/1（高风险·娱乐）</option>
+                    </select>
+                  </label>
+                </div>
+                <p class="pwr-range-hint">即时同步已选设备与「G1-G3 直刷」台；下方单机选项仍可独立微调。</p>
+              </div>
               <div id="device-options-root" class="dev-options-root hidden" aria-live="polite"></div>
             </section>
 
@@ -439,6 +467,8 @@
                 <option value="stock">原厂</option>
                 <option value="512">1/512</option>
                 <option value="1024" selected>1/1024</option>
+                <option value="2048">1/2048 实验</option>
+                <option value="4096">1/4096 实验</option>
                 <option value="8192">1/8192 实验</option>
               </select>
             </div>

@@ -105,7 +105,7 @@ def map_unified_options(
 
     legacy_pwr = unified_cfg.get("power_ext", True)
     min_pwr = str(unified_cfg.get("min_power") or ("1024" if legacy_pwr else "stock")).strip().lower()
-    if min_pwr not in ("stock", "512", "1024", "8192"):
+    if min_pwr not in ("stock", "512", "1024", "2048", "4096", "8192"):
         min_pwr = "1024"
     max_pwr = str(unified_cfg.get("max_power") or ("1.1" if legacy_pwr else "stock")).strip().lower()
     if max_pwr not in ("stock", "1.1", "1.3"):
@@ -132,17 +132,25 @@ def map_unified_options(
             mapped[oid] = led_on
         elif oid == "usb_trigger" and is_bool:
             mapped[oid] = usb_trig_on
+        elif oid == "min_power" and is_enum:
+            choices = {
+                str(c.get("value") if isinstance(c, dict) else c)
+                for c in choices_raw
+            }
+            want_min = "256" if min_pwr == "stock" else min_pwr
+            if want_min in choices:
+                mapped[oid] = want_min
         elif oid == "unlock_8192" and is_bool:
-            mapped[oid] = (min_pwr == "8192")
+            mapped[oid] = min_pwr in ("2048", "4096", "8192")
         elif oid == "unlock_1024" and is_bool:
-            mapped[oid] = min_pwr in ("1024", "8192")
+            mapped[oid] = min_pwr in ("1024", "2048", "4096", "8192")
         elif oid == "unlock_512" and is_bool:
             if min_pwr == "stock":
                 mapped[oid] = False
             elif min_pwr == "512":
                 mapped[oid] = True
             else:
-                # 选 1/1024 或 1/8192 时，保留该机型 unlock_512 的原默认语义（如 AD100/AD200 默认 True，兼容型默认 False）
+                # 选 1/1024 及更低档时，保留该机型 unlock_512 的原默认语义（如 AD100/AD200 默认 True，兼容型默认 False）
                 mapped[oid] = bool(opt.get("default", False))
         elif oid == "overdrive_11" and is_bool:
             mapped[oid] = max_pwr in ("1.1", "1.3")
@@ -151,9 +159,12 @@ def map_unified_options(
                 str(c.get("value") if isinstance(c, dict) else c)
                 for c in choices_raw
             }
-            want_lv = "1.3" if max_pwr == "1.3" else "1.1"
-            if want_lv in choices:
-                mapped[oid] = want_lv
+            if max_pwr == "stock" and "off" in choices:
+                mapped[oid] = "off"
+            else:
+                want_lv = "1.3" if max_pwr == "1.3" else "1.1"
+                if want_lv in choices:
+                    mapped[oid] = want_lv
         elif oid == "tx_id" and is_enum:
             choices = {
                 str(c.get("value") if isinstance(c, dict) else c)

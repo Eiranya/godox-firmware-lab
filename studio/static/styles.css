@@ -4864,6 +4864,72 @@ select,
 .fl-ar-secret-group {
   flex: 1 1 250px;
 }
+
+/* 固件定制页：自定义功率范围批量设定 */
+.pwr-range-box {
+  margin-top: 12px;
+  padding: 11px 12px;
+  border-radius: var(--r);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(11, 13, 18, 0.48);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.pwr-range-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.pwr-range-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.pwr-range-badge {
+  font-size: 10.5px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(111, 168, 165, 0.14);
+  border: 1px solid rgba(111, 168, 165, 0.34);
+  color: #8be0dc;
+}
+.pwr-range-badge.is-danger {
+  background: rgba(248, 113, 113, 0.14);
+  border-color: rgba(248, 113, 113, 0.42);
+  color: #fca5a5;
+}
+.pwr-range-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.pwr-range-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.pwr-range-lbl {
+  font-size: 11px;
+  color: var(--ink-3);
+}
+.pwr-range-field .dev-opt-select {
+  width: 100%;
+  max-width: none;
+  height: 30px;
+  font-size: 11.5px;
+}
+.pwr-range-field .dev-opt-select.is-danger {
+  border-color: rgba(248, 113, 113, 0.55);
+  color: #fca5a5;
+}
+.pwr-range-hint {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--ink-3);
+}
 .fl-ar-secret-wrap {
   flex: 1 1 140px;
   min-width: 120px;

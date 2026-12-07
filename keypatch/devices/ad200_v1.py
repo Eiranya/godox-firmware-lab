@@ -1658,7 +1658,8 @@ def apply(data: bytes, key: int, options: dict | None = None) -> tuple[bytes, li
         patched, log8 = ext_8192.apply_ad200_v1_8192(patched)
         log.extend(log8)
     else:
-        patched, log = fam.apply_model(SPEC, data, key, options=options)
+        eff_opts = ({**norm, "overdrive_11": False} if norm.get("overdrive_level") == "off" else options)
+        patched, log = fam.apply_model(SPEC, data, key, options=eff_opts)
     if (norm.get("overdrive_11") or norm.get("unlock_8192")) and norm.get("overdrive_level") == "1.3":
         import dfuse
         info = dfuse.unpack_dfu(patched)
@@ -1673,11 +1674,15 @@ def apply(data: bytes, key: int, options: dict | None = None) -> tuple[bytes, li
 def verify(patched: bytes, key: int, options: dict | None = None) -> list[tuple[bool, str]]:
     _ensure_ar_spec()
     if options is not None:
-        unlock_8192 = bool(common.normalize_options(DEVICE, options).get("unlock_8192", False))
+        norm = common.normalize_options(DEVICE, options)
+        unlock_8192 = bool(norm.get("unlock_8192", False))
+        eff_opts = ({**norm, "overdrive_11": False}
+                    if (not unlock_8192 and norm.get("overdrive_level") == "off") else options)
     else:
         import dfuse
         pay = dfuse.unpack_dfu(patched)["targets"][0]["elements"][0]["data"]
         unlock_8192 = (pay[0x0800432E - fam.BASE] == 0x68)
+        eff_opts = None
     if unlock_8192:
         res8 = [(len(patched) == SPEC.dfu_size,
                  "输出长度 %d 与原厂 %d 一致" % (len(patched), SPEC.dfu_size))]
@@ -1688,4 +1693,4 @@ def verify(patched: bytes, key: int, options: dict | None = None) -> list[tuple[
         base_opts = ({**common.normalize_options(DEVICE, options), "overdrive_level": "1.1"}
                      if options is not None else None)
         return fam.verify_model(SPEC, patched_chk, key, options=base_opts) + od13_res
-    return fam.verify_model(SPEC, patched, key, options=options)
+    return fam.verify_model(SPEC, patched, key, options=eff_opts)

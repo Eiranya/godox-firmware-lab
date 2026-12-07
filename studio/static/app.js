@@ -601,7 +601,17 @@
   function toggleDevice(id) { setDeviceSelected(id, !state.selected.has(id)); }
 
   function setDeviceSelected(id, on) {
-    if (on) state.selected.add(id); else state.selected.delete(id);
+    if (on) {
+      state.selected.add(id);
+      var u = (state.flasher && state.flasher.unified) || {};
+      var mp = String(u.min_power || '1024');
+      var xp = String(u.max_power || '1.1');
+      if (!state.deviceOptions[id] && (mp !== '1024' || xp !== '1.1')) {
+        applyPowerRangeToDevice(id, mp, xp);
+      }
+    } else {
+      state.selected.delete(id);
+    }
     var card = document.querySelector('[data-testid="device-card"][data-device-id="' + id + '"]');
     if (card) {
       card.classList.toggle('is-selected', on);
@@ -683,6 +693,81 @@
     if (!state.deviceOptions[devId]) state.deviceOptions[devId] = {};
     state.deviceOptions[devId][optId] = val;
     updateOptionSummary();
+  }
+
+  function applyPowerRangeToDevice(devId, minP, maxP) {
+    var dev = deviceById(devId);
+    var opts = normalizeDeviceOptions(dev);
+    if (!opts.length) return;
+    var mp = String(minP || '1024');
+    var xp = String(maxP || '1.1');
+    if (!state.deviceOptions[devId]) state.deviceOptions[devId] = {};
+    opts.forEach(function (opt) {
+      var oid = optionIdOf(opt);
+      var choices = Array.isArray(opt.choices) ? opt.choices.map(function (c) {
+        return String((c && typeof c === 'object') ? c.value : c);
+      }) : [];
+      if (oid === 'min_power' && choices.length) {
+        var wantMin = (mp === 'stock') ? '256' : mp;
+        if (choices.indexOf(wantMin) !== -1) state.deviceOptions[devId][oid] = wantMin;
+      } else if (oid === 'unlock_8192') {
+        state.deviceOptions[devId][oid] = (mp === '2048' || mp === '4096' || mp === '8192');
+      } else if (oid === 'unlock_1024') {
+        state.deviceOptions[devId][oid] = (mp === '1024' || mp === '2048' || mp === '4096' || mp === '8192');
+      } else if (oid === 'unlock_512') {
+        if (mp === 'stock') state.deviceOptions[devId][oid] = false;
+        else if (mp === '512') state.deviceOptions[devId][oid] = true;
+        else state.deviceOptions[devId][oid] = !!optionDefaultOf(opt);
+      } else if (oid === 'overdrive_11') {
+        state.deviceOptions[devId][oid] = (xp === '1.1' || xp === '1.3');
+      } else if (oid === 'overdrive_level' && choices.length) {
+        if (xp === 'stock' && choices.indexOf('off') !== -1) {
+          state.deviceOptions[devId][oid] = 'off';
+        } else {
+          var wantLv = (xp === '1.3') ? '1.3' : '1.1';
+          if (choices.indexOf(wantLv) !== -1) state.deviceOptions[devId][oid] = wantLv;
+        }
+      }
+    });
+  }
+
+  function applyPowerRangeToSelected(minP, maxP) {
+    Array.from(state.selected).forEach(function (devId) {
+      applyPowerRangeToDevice(devId, minP, maxP);
+    });
+    renderDeviceOptions();
+  }
+
+  function syncPowerRangeDOM() {
+    var u = (state.flasher && state.flasher.unified) || {};
+    var mp = String(u.min_power || '1024');
+    var xp = String(u.max_power || '1.1');
+    var minEl = $('opt-min-power');
+    var maxEl = $('opt-max-power');
+    var badgeEl = $('opt-pwr-range-badge');
+    if (minEl && minEl.value !== mp) minEl.value = mp;
+    if (maxEl) {
+      if (maxEl.value !== xp) maxEl.value = xp;
+      maxEl.classList.toggle('is-danger', xp === '1.3');
+    }
+    if (badgeEl) {
+      var minTxt = mp === 'stock' ? '1/256' : ('1/' + mp);
+      var maxTxt = xp === 'stock' ? '1/1' : (xp + '/1');
+      badgeEl.textContent = minTxt + ' ~ ' + maxTxt;
+      badgeEl.classList.toggle('is-danger', xp === '1.3');
+    }
+  }
+
+  function setGlobalPowerRange(minP, maxP) {
+    if (!state.flasher.unified) state.flasher.unified = {};
+    if (minP !== undefined && minP !== null) state.flasher.unified.min_power = String(minP);
+    if (maxP !== undefined && maxP !== null) state.flasher.unified.max_power = String(maxP);
+    saveFlasherPrefs();
+    syncPowerRangeDOM();
+    if (typeof syncFlasherUnifiedDOM === 'function') syncFlasherUnifiedDOM();
+    applyPowerRangeToSelected(state.flasher.unified.min_power, state.flasher.unified.max_power);
+    if (typeof renderFlasherQueue === 'function') renderFlasherQueue();
+    if (typeof renderFlasherCompatibility === 'function') renderFlasherCompatibility();
   }
 
   function collectNonDefaultOptions() {
@@ -822,7 +907,18 @@
         var oid = inp.getAttribute('data-opt-id');
         var val = inp.type === 'checkbox' ? !!inp.checked : inp.value;
         setDeviceOptionValue(did, oid, val);
-        if (oid === 'overdrive_level') renderDeviceOptions();
+        var dev = deviceById(did);
+        var opts = normalizeDeviceOptions(dev);
+        var hasMap = {};
+        opts.forEach(function (o) { hasMap[optionIdOf(o)] = o; });
+        if (oid === 'overdrive_level' && hasMap.overdrive_11) {
+          setDeviceOptionValue(did, 'overdrive_11', String(val) !== 'off');
+        } else if (oid === 'overdrive_11' && hasMap.overdrive_level) {
+          var curLv = String(getDeviceOptionValue(did, hasMap.overdrive_level));
+          if (!val) setDeviceOptionValue(did, 'overdrive_level', 'off');
+          else if (curLv === 'off') setDeviceOptionValue(did, 'overdrive_level', '1.1');
+        }
+        if (oid === 'overdrive_level' || oid === 'overdrive_11') renderDeviceOptions();
       });
     });
     updateOptionSummary();
@@ -2127,6 +2223,18 @@
     if (els.btnDirectFlash) els.btnDirectFlash.addEventListener('click', directFlashFromWizard);
     if (els.optVerify) els.optVerify.addEventListener('change', updateOptionSummary);
     if (els.optContainer) els.optContainer.addEventListener('change', updateOptionSummary);
+    var optMinPwr = $('opt-min-power');
+    var optMaxPwr = $('opt-max-power');
+    if (optMinPwr) {
+      optMinPwr.addEventListener('change', function () {
+        setGlobalPowerRange(optMinPwr.value, undefined);
+      });
+    }
+    if (optMaxPwr) {
+      optMaxPwr.addEventListener('change', function () {
+        setGlobalPowerRange(undefined, optMaxPwr.value);
+      });
+    }
     if (els.btnRefreshHistory) els.btnRefreshHistory.addEventListener('click', function () {
       loadHistory();
       toast('info', '历史已刷新', '');
@@ -3335,7 +3443,7 @@
       if (saved.unified && typeof saved.unified === 'object') {
         var legacyPwr = saved.unified.power_ext !== false;
         var minP = String(saved.unified.min_power || (legacyPwr ? '1024' : 'stock'));
-        if (['stock', '512', '1024', '8192'].indexOf(minP) === -1) minP = '1024';
+        if (['stock', '512', '1024', '2048', '4096', '8192'].indexOf(minP) === -1) minP = '1024';
         var maxP = String(saved.unified.max_power || (legacyPwr ? '1.1' : 'stock'));
         if (['stock', '1.1', '1.3'].indexOf(maxP) === -1) maxP = '1.1';
         state.flasher.unified = {
@@ -3410,6 +3518,7 @@
     Array.prototype.forEach.call(document.querySelectorAll('[data-fl-kind]'), function (b) {
       b.classList.toggle('is-active', b.getAttribute('data-fl-kind') === state.flasher.directKind);
     });
+    syncPowerRangeDOM();
     updateFlasherWatchPill();
   }
 
@@ -3633,9 +3742,12 @@
 
     // 最低功率
     var minP = u.min_power || '1024';
-    if (minP === '8192' && has.unlock_8192) {
+    if (has.min_power) {
+      var x3Min = (minP === 'stock') ? '256' : minP;
+      caps.push({ text: '1/' + x3Min, cls: x3Min === '256' ? '' : 'is-pwr' });
+    } else if ((minP === '2048' || minP === '4096' || minP === '8192') && has.unlock_8192) {
       caps.push({ text: '1/8192', cls: 'is-pwr' });
-    } else if ((minP === '8192' || minP === '1024') && has.unlock_1024) {
+    } else if ((minP === '2048' || minP === '4096' || minP === '8192' || minP === '1024') && has.unlock_1024) {
       caps.push({ text: '1/1024', cls: 'is-pwr' });
     } else if (minP === '512' && has.unlock_512) {
       caps.push({ text: '1/512', cls: 'is-pwr' });
@@ -3647,10 +3759,10 @@
     var maxP = u.max_power || '1.1';
     if (maxP === '1.3' && has.overdrive_level) {
       caps.push({ text: '1.3/1', cls: 'is-hot' });
-    } else if ((maxP === '1.3' || maxP === '1.1') && has.overdrive_11) {
-      caps.push({ text: '1.1/1', cls: 'is-pwr' });
-    } else if (has.overdrive_11) {
+    } else if (maxP === 'stock' && (has.overdrive_level || has.overdrive_11)) {
       caps.push({ text: '1/1', cls: '' });
+    } else if ((maxP === '1.3' || maxP === '1.1') && (has.overdrive_11 || has.overdrive_level)) {
+      caps.push({ text: '1.1/1', cls: 'is-pwr' });
     }
 
     // 抗重放 + TX_ID
@@ -3910,6 +4022,9 @@
         state.flasher.unified[item[1]] = item[2] === 'bool' ? !!el.checked : String(el.value || '');
         saveFlasherPrefs();
         syncFlasherUnifiedDOM();
+        if (item[1] === 'min_power' || item[1] === 'max_power') {
+          applyPowerRangeToSelected(state.flasher.unified.min_power, state.flasher.unified.max_power);
+        }
         renderFlasherQueue();
         renderFlasherCompatibility();
       });

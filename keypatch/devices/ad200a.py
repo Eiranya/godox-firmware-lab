@@ -1605,7 +1605,8 @@ def apply(data: bytes, key: int, options: dict | None = None) -> tuple[bytes, li
         patched, log8 = ext_8192.apply_ad200a_8192(patched)
         log.extend(log8)
     else:
-        patched, log = cm0_flash.apply(SPEC, data, key, options=options)
+        eff_opts = ({**norm, "overdrive_11": False} if norm.get("overdrive_level") == "off" else options)
+        patched, log = cm0_flash.apply(SPEC, data, key, options=eff_opts)
     if (norm.get("overdrive_11") or norm.get("unlock_8192")) and norm.get("overdrive_level") == "1.3":
         buf_od = bytearray(patched)
         for desc in ext_8192.apply_ad200a_od13(buf_od):
@@ -1617,9 +1618,13 @@ def apply(data: bytes, key: int, options: dict | None = None) -> tuple[bytes, li
 
 def verify(patched: bytes, key: int, options: dict | None = None) -> list[tuple[bool, str]]:
     if options is not None:
-        unlock_8192 = bool(common.normalize_options(DEVICE, options).get("unlock_8192", False))
+        norm = common.normalize_options(DEVICE, options)
+        unlock_8192 = bool(norm.get("unlock_8192", False))
+        eff_opts = ({**norm, "overdrive_11": False}
+                    if (not unlock_8192 and norm.get("overdrive_level") == "off") else options)
     else:
         unlock_8192 = (patched[0x080050B4 - SPEC.base] == ext_8192.PWR_MIN_8192)
+        eff_opts = None
     if unlock_8192:
         res8 = [(len(patched) == SPEC.image_size,
                  "固件长度 %d 字节（应为 %d，原位补丁）" % (len(patched), SPEC.image_size))]
@@ -1630,4 +1635,4 @@ def verify(patched: bytes, key: int, options: dict | None = None) -> list[tuple[
         base_opts = ({**common.normalize_options(DEVICE, options), "overdrive_level": "1.1"}
                      if options is not None else None)
         return cm0_flash.verify(SPEC, patched_chk, key, options=base_opts) + od13_res
-    return cm0_flash.verify(SPEC, patched, key, options=options)
+    return cm0_flash.verify(SPEC, patched, key, options=eff_opts)

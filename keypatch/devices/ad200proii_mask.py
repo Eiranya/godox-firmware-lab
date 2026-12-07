@@ -959,7 +959,10 @@ build_cave = build_sync_cave
 
 
 def _norm_options(options: dict | None) -> dict:
-    return common.normalize_options(DEVICE, options)
+    opts = common.normalize_options(DEVICE, options)
+    if opts.get("overdrive_level") == "off":
+        opts["overdrive_11"] = False
+    return opts
 
 
 def _emit_can_od11_sub(a: _ThumbAsm) -> None:

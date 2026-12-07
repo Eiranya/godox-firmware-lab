@@ -19,10 +19,56 @@ import struct
 
 PWR_MIN_8192 = 0x82
 PWR_RF_OD11 = 0xFE
-MINPWR_ROLLER_OPTS_8192 = (
-    "1/128\n1/256\n1/512\n1/1024\n1/2048\n1/4096\n1/8192\n"
-    "3.0\n2.0\n1.0\n0.0\n-1.0\n-2.0\n-3.0"
-)
+
+X3_MIN_POWER_STOPS: dict[str, tuple[int, int, int]] = {
+    # key -> (n_stops, max_pwr_code, boot_clamp_cmp_imm)
+    # boot_clamp_fn: sub.w r0, r3, #0x3D; cmp r0, #imm; blo ok; movs r3, #0x50
+    "256": (2, 0x50, 0x14),
+    "512": (3, 0x5A, 0x1E),
+    "1024": (4, 0x64, 0x3B),
+    "2048": (5, 0x6E, 0x32),
+    "4096": (6, 0x78, 0x3C),
+    "8192": (7, 0x82, 0x46),
+}
+
+_X3_ROLLER_FRACS = ("1/128", "1/256", "1/512", "1/1024", "1/2048", "1/4096", "1/8192")
+_X3_ROLLER_DECS = ("3.0", "2.0", "1.0", "0.0", "-1.0", "-2.0", "-3.0")
+
+
+def x3_minpwr_roller_opts(n_stops: int) -> str:
+    n = max(2, min(7, int(n_stops)))
+    return "\n".join(_X3_ROLLER_FRACS[:n] + _X3_ROLLER_DECS[:n])
+
+
+MINPWR_ROLLER_OPTS_8192 = x3_minpwr_roller_opts(7)
+
+X3_MIN_POWER_OPTION = {
+    "id": "min_power",
+    "label": "最低功率下限（1/256 原厂 ~ 1/8192 实验）",
+    "description": (
+        "自定义机内 Min.Power 滚轮与功率调节可下探的最低档位："
+        "【1/256】为原厂默认范围；【1/512】【1/1024】适配多数增强灯固件（默认 1/1024）；"
+        "【1/2048 / 1/4096 / 1/8192】为实验性超低功率档位（小数 -1.0~-3.0），需搭配支持对应档位的闪光灯固件。"
+    ),
+    "type": "enum",
+    "choices": [
+        {"value": "256", "label": "1/256（原厂范围）"},
+        {"value": "512", "label": "1/512"},
+        {"value": "1024", "label": "1/1024（默认）"},
+        {"value": "2048", "label": "1/2048（实验）"},
+        {"value": "4096", "label": "1/4096（实验）"},
+        {"value": "8192", "label": "1/8192（实验）"},
+    ],
+    "default": "1024",
+    "filename_tag": {
+        "256": "min256",
+        "512": "min512",
+        "1024": "",
+        "2048": "2048",
+        "4096": "4096",
+        "8192": "8192",
+    },
+}
 
 UNLOCK_8192_OPTION = {
     "id": "unlock_8192",
@@ -40,31 +86,42 @@ UNLOCK_8192_OPTION = {
 
 OVERDRIVE_LEVEL_OPTION = {
     "id": "overdrive_level",
-    "label": "最强光超频档位（1.1/1 / 1.3/1）",
+    "label": "最高功率上限（1/1 原厂 / 1.1/1 / 1.3/1）",
     "description": (
-        "在开启 1.1/1 满放档的基础上自选最高档位："
-        "【1.1/1】为默认稳妥满放档；"
-        "【1.3/1】⚠️ 仅作娱乐测试！会大幅拉长 IGBT 导通脉宽压榨余电（不升压，但 IGBT/灯管发热量陡增），"
-        "严禁高频连闪，机子烧了概不负责，一切硬件损坏风险完全自担！"
+        "自由设定最高输出功率上限："
+        "【1/1 原厂】彻底关闭超频，最高档止步原厂 1/1；"
+        "【1.1/1】默认稳妥满放档；"
+        "【1.3/1】仅作娱乐测试，大幅拉长 IGBT 导通脉宽压榨余电（不升压但 IGBT/灯管发热陡增），"
+        "严禁高频连闪，一切硬件损坏风险完全自担。"
     ),
     "type": "enum",
     "choices": [
+        {"value": "off", "label": "1/1（原厂 · 关闭超频）"},
         {"value": "1.1", "label": "1.1/1（默认）"},
-        {"value": "1.3", "label": "1.3/1（⚠️娱乐·烧机自负）"},
+        {"value": "1.3", "label": "1.3/1（高风险 · 娱乐烧机自负）"},
     ],
     "default": "1.1",
     "risk": "high",
-    "filename_tag": {"1.1": "", "1.3": "od13"},
+    "filename_tag": {"off": "max1", "1.1": "", "1.3": "od13"},
 }
 
 
 # ===========================================================================
 # 1. Godox X3 全 6 卡口 (x3c / x3s / x3n / x3f / x3o / x3l)
 # ===========================================================================
-def build_x3_ext_ui_8192(spec, flag_ram: int | None = None) -> tuple[bytes, dict]:
+def build_x3_ext_ui_8192(
+    spec,
+    flag_ram: int | None = None,
+    *,
+    overdrive_en: bool = True,
+    min_stops: int = 7,
+) -> tuple[bytes, dict]:
     from families import x3_family
     _emit_addr = x3_family._emit_addr
     flag_addr = spec.persisted_key_ram if flag_ram is None else flag_ram
+    n_stops = max(5, min(7, int(min_stops)))
+    max_pwr_code = 0x46 + (n_stops - 1) * 10
+    top_code = PWR_RF_OD11 if overdrive_en else 0
     a = x3_family._Asm(spec.ext_inj_base)
 
     a.label("hook_topbar_create")
@@ -179,20 +236,28 @@ def build_x3_ext_ui_8192(spec, flag_ram: int | None = None) -> tuple[bytes, dict
 
     a.label("ps_01ev")
     a.cmp_imm(2, PWR_RF_OD11); a.bne("ps0_norm")
-    a.movs(0, 0); a.subs_imm(0, 0, 1); a.b_w("ps0_step")
+    if overdrive_en:
+        a.movs(0, 0); a.subs_imm(0, 0, 1); a.b_w("ps0_step")
+    else:
+        a.movs(0, 0); a.b_w("ps0_step")
     a.label("ps0_norm")
     a.mov(0, 2)
     a.label("ps0_step")
     a.subs_reg(0, 0, 1)
-    a.movs(6, 0); a.subs_imm(6, 6, 1)
-    a.cmp_reg(0, 6); a.bge("ps0_hi")
-    a.mov(0, 6)
+    if overdrive_en:
+        a.movs(6, 0); a.subs_imm(6, 6, 1)
+        a.cmp_reg(0, 6); a.bge("ps0_hi")
+        a.mov(0, 6)
+    else:
+        a.cmp_imm(0, 0); a.bge("ps0_hi")
+        a.movs(0, 0)
     a.label("ps0_hi")
     a.cmp_reg(0, 3); a.ble("ps0_dec")
     a.mov(0, 3)
     a.label("ps0_dec")
-    a.cmp_imm(0, 0); a.bge("ps0_ret")
-    a.movs(0, PWR_RF_OD11); a.pop(0xF8, pc=True)
+    if overdrive_en:
+        a.cmp_imm(0, 0); a.bge("ps0_ret")
+        a.movs(0, PWR_RF_OD11); a.pop(0xF8, pc=True)
     a.label("ps0_ret")
     a.uxtb(0, 0); a.pop(0xF8, pc=True)
 
@@ -201,20 +266,28 @@ def build_x3_ext_ui_8192(spec, flag_ram: int | None = None) -> tuple[bytes, dict
     a.mov(0, 3); a.movs(1, 10); a.udiv(3, 0, 1)
     a.lsls_imm(1, 3, 1); a.adds_reg(3, 3, 1)
     a.cmp_imm(2, PWR_RF_OD11); a.bne("ps3_norm")
-    a.movs(0, 0); a.subs_imm(0, 0, 1); a.b_w("ps3_step")
+    if overdrive_en:
+        a.movs(0, 0); a.subs_imm(0, 0, 1); a.b_w("ps3_step")
+    else:
+        a.movs(0, 0); a.b_w("ps3_step")
     a.label("ps3_norm")
     a.mov(0, 2); a.bl("hlp_pwr_to_idx03")
     a.label("ps3_step")
     a.subs_reg(0, 0, 5)
-    a.movs(6, 0); a.subs_imm(6, 6, 1)
-    a.cmp_reg(0, 6); a.bge("ps3_hi")
-    a.mov(0, 6)
+    if overdrive_en:
+        a.movs(6, 0); a.subs_imm(6, 6, 1)
+        a.cmp_reg(0, 6); a.bge("ps3_hi")
+        a.mov(0, 6)
+    else:
+        a.cmp_imm(0, 0); a.bge("ps3_hi")
+        a.movs(0, 0)
     a.label("ps3_hi")
     a.cmp_reg(0, 3); a.ble("ps3_dec")
     a.mov(0, 3)
     a.label("ps3_dec")
-    a.cmp_imm(0, 0); a.bge("ps3_out")
-    a.movs(0, PWR_RF_OD11); a.pop(0xF8, pc=True)
+    if overdrive_en:
+        a.cmp_imm(0, 0); a.bge("ps3_out")
+        a.movs(0, PWR_RF_OD11); a.pop(0xF8, pc=True)
     a.label("ps3_out")
     a.bl("hlp_idx03_to_pwr"); a.pop(0xF8, pc=True)
 
@@ -222,10 +295,16 @@ def build_x3_ext_ui_8192(spec, flag_ram: int | None = None) -> tuple[bytes, dict
     _emit_addr(a, 2, spec.step_mode_ram); a.ldrb(2, 2, 0)
     _emit_addr(a, 1, spec.min_power_ram); a.ldrb(1, 1, 0)
     a.cmp_imm(2, 1); a.beq("bm_03")
-    a.adds_imm(0, 1, 1); a.bx_lr()
+    if overdrive_en:
+        a.adds_imm(0, 1, 1); a.bx_lr()
+    else:
+        a.mov(0, 1); a.bx_lr()
     a.label("bm_03")
     a.movs(0, 10); a.udiv(0, 1, 0)
-    a.lsls_imm(2, 0, 1); a.adds_reg(0, 0, 2); a.adds_imm(0, 0, 1); a.bx_lr()
+    if overdrive_en:
+        a.lsls_imm(2, 0, 1); a.adds_reg(0, 0, 2); a.adds_imm(0, 0, 1); a.bx_lr()
+    else:
+        a.lsls_imm(2, 0, 1); a.adds_reg(0, 0, 2); a.bx_lr()
 
     a.label("hook_bar_pos")
     a.push(0x10, lr=True)
@@ -242,7 +321,10 @@ def build_x3_ext_ui_8192(spec, flag_ram: int | None = None) -> tuple[bytes, dict
     a.mov(3, 1)
     a.label("bp_chk")
     a.cmp_imm(4, PWR_RF_OD11); a.bne("bp_norm")
-    a.adds_imm(0, 3, 1); a.pop(0x10, pc=True)
+    if overdrive_en:
+        a.adds_imm(0, 3, 1); a.pop(0x10, pc=True)
+    else:
+        a.mov(0, 3); a.pop(0x10, pc=True)
     a.label("bp_norm")
     a.cmp_reg(4, 1); a.bls("bp_in")
     a.movs(0, 0); a.pop(0x10, pc=True)
@@ -270,7 +352,7 @@ def build_x3_ext_ui_8192(spec, flag_ram: int | None = None) -> tuple[bytes, dict
     a.movs(0, 10); a.udiv(3, 1, 0); a.lsls_imm(0, 3, 1); a.adds_reg(3, 3, 0)
     a.label("sv_chk")
     a.cmp_reg(4, 3); a.bls("sv_in")
-    a.movs(0, PWR_RF_OD11); a.pop(0x10, pc=True)
+    a.movs(0, top_code); a.pop(0x10, pc=True)
     a.label("sv_in")
     a.cmp_imm(2, 0); a.bne("sv_03")
     a.subs_reg(0, 3, 4); a.uxtb(0, 0); a.pop(0x10, pc=True)
@@ -453,12 +535,12 @@ def build_x3_ext_ui_8192(spec, flag_ram: int | None = None) -> tuple[bytes, dict
     a.label("mis_ge70")
     a.subs_imm(1, 1, 0x46)
     a.movs(2, 10); a.udiv(1, 1, 2)
-    a.cmp_imm(1, 7); a.blo("mis_dec")
-    a.movs(1, 6)
+    a.cmp_imm(1, n_stops); a.blo("mis_dec")
+    a.movs(1, n_stops - 1)
     a.label("mis_dec")
     _emit_addr(a, 2, spec.dec_mode_ram); a.ldrb(2, 2, 0)
     a.cmp_imm(2, 0); a.beq("mis_go")
-    a.adds_imm(1, 1, 7)
+    a.adds_imm(1, 1, n_stops)
     a.label("mis_go")
     a.uxtb(1, 1); a.movs(2, 0)
     a.b_w(spec.lv_roller_set_selected)
@@ -470,13 +552,13 @@ def build_x3_ext_ui_8192(spec, flag_ram: int | None = None) -> tuple[bytes, dict
     _emit_addr(a, 1, spec.ui_busy_ram); a.ldrb(1, 1, 0xB)
     a.cmp_imm(1, 0); a.bne_far("mcb_ret")
     a.ldr(0, 0, 4); a.bl(spec.lv_roller_get_selected); a.uxtb(0, 0)
-    a.cmp_imm(0, 14); a.bhs("mcb_ret")
+    a.cmp_imm(0, n_stops * 2); a.bhs("mcb_ret")
     _emit_addr(a, 1, spec.dec_mode_ram)
-    a.cmp_imm(0, 7); a.bhs("mcb_dec")
+    a.cmp_imm(0, n_stops); a.bhs("mcb_dec")
     a.movs(2, 0); a.strb_imm(2, 1, 0); a.b_w("mcb_calc")
     a.label("mcb_dec")
     a.movs(2, 1); a.strb_imm(2, 1, 0)
-    a.subs_imm(0, 0, 7)
+    a.subs_imm(0, 0, n_stops)
     a.label("mcb_calc")
     a.movs(2, 10); a.muls(0, 2); a.adds_imm(0, 0, 0x46); a.mov(1, 0)
     _emit_addr(a, 0, spec.min_power_ram); a.strb_imm(1, 0, 0)
@@ -540,7 +622,13 @@ def build_x3_ext_ui_8192(spec, flag_ram: int | None = None) -> tuple[bytes, dict
     a.label("hook_boot_clamp_pwr")
     a.push(0x03, lr=True)
     a.ldrb(1, 0, 0xF)
-    a.cmp_imm(1, PWR_RF_OD11); a.bhs("bcp_ok")
+    if overdrive_en:
+        a.cmp_imm(1, PWR_RF_OD11); a.bhs("bcp_ok")
+    else:
+        a.cmp_imm(1, 0xFF); a.beq("bcp_ok")
+        a.cmp_imm(1, PWR_RF_OD11); a.bne("bcp_chk")
+        a.movs(1, 0); a.b_w("bcp_ok")
+        a.label("bcp_chk")
     a.cmp_reg(1, 3); a.bls("bcp_ok")
     a.movs(1, 0x50)
     a.label("bcp_ok")
@@ -565,7 +653,7 @@ def build_x3_ext_ui_8192(spec, flag_ram: int | None = None) -> tuple[bytes, dict
 
     a.label("hook_all_inc_chk")
     a.ldrb(1, 1, 1)
-    a.cmp_imm(1, PWR_RF_OD11)
+    a.cmp_imm(1, top_code)
     a.bne_far(spec.all_inc_chk + 0x48)
     a.b_w(spec.all_inc_chk + 4)
 
@@ -574,7 +662,7 @@ def build_x3_ext_ui_8192(spec, flag_ram: int | None = None) -> tuple[bytes, dict
     a.mov(4, 2)
     a.bl(spec.power_step)
     a.strb_imm(0, 4, 1)
-    a.cmp_imm(0, PWR_RF_OD11); a.bne("scfe_ok")
+    a.cmp_imm(0, top_code); a.bne("scfe_ok")
     a.movs(0, 0); a.pop(0x10, pc=True)
     a.label("scfe_ok")
     a.movs(0, 1); a.pop(0x10, pc=True)
@@ -583,19 +671,29 @@ def build_x3_ext_ui_8192(spec, flag_ram: int | None = None) -> tuple[bytes, dict
     a.label("s_ext_denoms")
     for s in (b"1024\x00", b"2048\x00", b"4096\x00", b"8192\x00"):
         a.emit(s)
-    a.cstr("s_11_frac", "1.1/1")
-    a.cstr("s_11_dec", "10.1")
-    a.cstr("s_minpwr_opts", MINPWR_ROLLER_OPTS_8192)
+    a.cstr("s_11_frac", "1.1/1" if overdrive_en else "1/1")
+    a.cstr("s_11_dec", "10.1" if overdrive_en else "10.0")
+    a.cstr("s_minpwr_opts", x3_minpwr_roller_opts(n_stops))
 
     code = a.build()
     assert len(code) <= spec.ext_inj_size, (len(code), spec.ext_inj_size)
     return code, dict(a.labels)
 
 
-def apply_x3_8192(base_patched: bytes, spec, flag_ram: int | None = None) -> tuple[bytes, list[dict]]:
+def apply_x3_8192(
+    base_patched: bytes,
+    spec,
+    flag_ram: int | None = None,
+    *,
+    overdrive_en: bool = True,
+    min_power: str = "8192",
+) -> tuple[bytes, list[dict]]:
     from families import x3_family
+    n_stops, max_pwr_code, bc_imm = X3_MIN_POWER_STOPS.get(str(min_power), X3_MIN_POWER_STOPS["8192"])
     buf = bytearray(base_patched)
-    code, lo = build_x3_ext_ui_8192(spec, flag_ram=flag_ram)
+    code, lo = build_x3_ext_ui_8192(
+        spec, flag_ram=flag_ram, overdrive_en=overdrive_en, min_stops=n_stops,
+    )
     off = spec.ext_inj_base - spec.base
     buf[off:off + spec.ext_inj_size] = code + b"\xFF" * (spec.ext_inj_size - len(code))
 
@@ -643,21 +741,31 @@ def apply_x3_8192(base_patched: bytes, spec, flag_ram: int | None = None) -> tup
     bc_off = spec.boot_clamp_fn - spec.base
     idx = buf.find(bytes.fromhex("a3f13d003b28"), bc_off, bc_off + 0x100)
     assert idx != -1, f"{spec.device_id}: boot_clamp_fn MinPower cmp #0x3b not found"
-    buf[idx + 4] = 0x46
+    buf[idx + 4] = bc_imm
+    max_lbl = "1.1/1" if overdrive_en else "1/1"
     log = [{
         "addr": spec.ext_inj_base,
         "offset": off,
         "before": "1/1024 ext_ui",
-        "after": "1/8192 ext_ui (%d B)" % len(code),
-        "desc": "实验：解锁 X3 1/2048 & 1/4096 & 1/8192 (0x82) 全步进/滑块/滚轮/重启持久化",
+        "after": "1/%s..%s ext_ui (%d B)" % (min_power, max_lbl, len(code)),
+        "desc": "实验：解锁 X3 最低功率 1/%s (0x%02X) ~ 最高 %s 全步进/滑块/滚轮/重启持久化" % (min_power, max_pwr_code, max_lbl),
     }]
     return bytes(buf), log
 
 
-def verify_x3_8192(patched: bytes, spec) -> list[tuple[bool, str]]:
+def verify_x3_8192(
+    patched: bytes,
+    spec,
+    *,
+    overdrive_en: bool = True,
+    min_power: str = "8192",
+) -> list[tuple[bool, str]]:
+    n_stops, max_pwr_code, _bc_imm = X3_MIN_POWER_STOPS.get(str(min_power), X3_MIN_POWER_STOPS["8192"])
+    want_roller = x3_minpwr_roller_opts(n_stops).encode("ascii")
     o_ext = spec.ext_inj_base - spec.base
-    has_opts = MINPWR_ROLLER_OPTS_8192.encode("ascii") in patched[o_ext:o_ext + spec.ext_inj_size]
-    static_res = [(has_opts, "X3 1/8192 静态检查：扩展区含 1/2048~1/8192 滚轮选项表")]
+    has_opts = want_roller in patched[o_ext:o_ext + spec.ext_inj_size]
+    max_lbl = "1.1/1" if overdrive_en else "1/1"
+    static_res = [(has_opts, f"X3 1/{min_power}~{max_lbl} 静态检查：扩展区含 {n_stops} 档滚轮选项表")]
     try:
         from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_HOOK_CODE
         from unicorn.arm_const import (
@@ -665,7 +773,7 @@ def verify_x3_8192(patched: bytes, spec) -> list[tuple[bool, str]]:
             UC_ARM_REG_SP, UC_ARM_REG_LR, UC_ARM_REG_PC,
         )
     except Exception:  # noqa: BLE001
-        static_res.append((True, "警告: 当前 Python 未安装 unicorn，跳过 1/8192 模拟执行验证（静态检查已通过）"))
+        static_res.append((True, f"警告: 当前 Python 未安装 unicorn，跳过 1/{min_power} 模拟执行验证（静态检查已通过）"))
         return static_res
     uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
     uc.mem_map(0x08000000, 0x100000)
@@ -706,39 +814,53 @@ def verify_x3_8192(patched: bytes, spec) -> list[tuple[bool, str]]:
         uc.emu_start(fn | 1, SENT, count=10000)
         return uc.reg_read(UC_ARM_REG_R0)
 
-    res = []
-    uc.mem_write(spec.min_power_ram, bytes([PWR_MIN_8192]))
+    res = list(static_res)
+    uc.mem_write(spec.min_power_ram, bytes([max_pwr_code]))
     uc.mem_write(spec.step_mode_ram, b"\x00")
-    cur = PWR_MIN_8192
-    for _ in range(131):
+    want_top = PWR_RF_OD11 if overdrive_en else 0
+    steps = max_pwr_code + (1 if overdrive_en else 0)
+    cur = max_pwr_code
+    for _ in range(steps + 2):
         cur = call(spec.power_step, cur, 1)
-    ok_up = (cur == PWR_RF_OD11)
-    for _ in range(131):
+    ok_up = (cur == want_top)
+    for _ in range(steps + 2):
         cur = call(spec.power_step, cur, 0xFF)
-    ok_dn = (cur == PWR_MIN_8192)
-    res.append((ok_up and ok_dn, "Unicorn 1/8192: 0.1EV 双向 1/8192(0x82)<->1.1/1(0xFE)"))
+    ok_dn = (cur == max_pwr_code)
+    res.append((ok_up and ok_dn, f"Unicorn 1/{min_power}: 0.1EV 双向 1/{min_power}(0x{max_pwr_code:02X})<->{max_lbl}(0x{want_top:02X})"))
 
     uc.mem_write(spec.step_mode_ram, b"\x01")
-    res.append((call(spec.bar_max) == 40 and call(spec.slider_val2pwr, 0) == PWR_MIN_8192,
-                "Unicorn 1/8192: 0.3EV 滑块往返 max=40"))
+    want_bmax = (max_pwr_code // 10) * 3 + (1 if overdrive_en else 0)
+    bmax_got = call(spec.bar_max)
+    top_sv = call(spec.slider_val2pwr, bmax_got)
+    res.append((bmax_got == want_bmax and call(spec.slider_val2pwr, 0) == max_pwr_code and top_sv == want_top,
+                f"Unicorn 1/{min_power}: 0.3EV 滑块往返 max={bmax_got}(期望 {want_bmax}) top=0x{top_sv:02X}"))
 
     lbl_s, lbl_m, lbl_f = 0x20068000, 0x20068040, 0x20068080
     uc.mem_write(spec.dec_mode_ram, b"\x00")
     ok_fmt = True
-    for pwr, wm, wf in [(0x64, "1024", None), (0x6D, "2048", "+0.1"), (0x6E, "2048", None),
-                        (0x75, "4096", "+0.3"), (0x78, "4096", None), (0x7B, "8192", "+0.7"), (0x82, "8192", None)]:
+    fmt_cases = [(0x64, "1024", None), (0x6D, "2048", "+0.1"), (0x6E, "2048", None)]
+    if max_pwr_code >= 0x78:
+        fmt_cases.extend([(0x75, "4096", "+0.3"), (0x78, "4096", None)])
+    if max_pwr_code >= 0x82:
+        fmt_cases.extend([(0x7B, "8192", "+0.7"), (0x82, "8192", None)])
+    for pwr, wm, wf in fmt_cases:
         st["texts"].clear(); st["hidden"].clear(); st["fonts"].clear()
         call(spec.format_power, pwr, lbl_s, lbl_m, lbl_f)
         gf = None if lbl_f in st["hidden"] else st["texts"].get(lbl_f)
         if st["texts"].get(lbl_m) != wm or gf != wf or st["fonts"].get(lbl_m) != spec.font_big45_addr:
             ok_fmt = False
     uc.mem_write(spec.dec_mode_ram, b"\x01")
-    for pwr, wd in [(0x64, "0.0"), (0x6E, "-1.0"), (0x78, "-2.0"), (0x82, "-3.0")]:
+    dec_cases = [(0x64, "0.0"), (0x6E, "-1.0")]
+    if max_pwr_code >= 0x78:
+        dec_cases.append((0x78, "-2.0"))
+    if max_pwr_code >= 0x82:
+        dec_cases.append((0x82, "-3.0"))
+    for pwr, wd in dec_cases:
         st["texts"].clear(); st["hidden"].clear()
         call(spec.format_power, pwr, lbl_s, lbl_m, lbl_f)
         if st["texts"].get(lbl_m) != wd:
             ok_fmt = False
-    res.append((ok_fmt, "Unicorn 1/8192: format_power 1024/2048/4096/8192 (+0.x & 小数)"))
+    res.append((ok_fmt, f"Unicorn 1/{min_power}: format_power 1024~{min_power} (+0.x & 小数)"))
     return res
 
 

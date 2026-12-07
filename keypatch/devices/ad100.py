@@ -1068,8 +1068,7 @@ def _build_ar_cc_block(key: int, speck_addr: int) -> tuple[bytes, dict[str, int]
     a.ldr_lbl(4, "lit_ar")
     a.emit(_h(0x6800 | ((36 >> 2) << 6) | (4 << 3) | 1))  # ldr r1, [r4, #36] (AR_STATE+36 魔数)
     a.movs(0, 0xA5)
-    a.lsls_i(0, 0, 24)
-    a.adds_i8(0, 0x5A)                   # 32-bit 冷启动魔数 0xA500005A
+    a.lsls_i(0, 0, 24)                   # 32-bit 冷启动魔数 0xA5000000
     a.cmp_reg(1, 0)
     a.branch("beq", "ci_skip")           # 运行中重调 CC2500_Init -> 保活 last_ctr/cand_ctr!
     a.emit(_h(0x6000 | ((36 >> 2) << 6) | (4 << 3) | 0))  # str r0, [r4, #36]
@@ -1200,10 +1199,9 @@ def _build_ar_cc_block(key: int, speck_addr: int) -> tuple[bytes, dict[str, int]
     a.label("ar_acc")
     a.str_r(5, 6, 2)                     # last_ctr[slot] = rx_ctr
     a.movs(0, 0)
+    a.strb_i(0, 3, 16)                   # atk_alarm = 0
     a.mvns(0, 0)
     a.str_r(0, 3, 2)                     # cand_ctr[slot] = -1
-    a.movs(0, 0)
-    a.strb_i(0, 3, 16)                   # atk_alarm = 0
     a.ldr_sp(0, 0)
     a.eors(0, 7)                         # plain4 = c_word ^ ks_lo
     a.movs(1, 0)
@@ -1237,31 +1235,19 @@ def _build_ar_cc_block(key: int, speck_addr: int) -> tuple[bytes, dict[str, int]
     a.branch("beq", "aa1a_skip")
     a.strb_i(1, 4, 0)
     a.movs(1, 1)
-    a.movs(0, 6)
-    a.b_abs(WRITE_REG)
-    a.label("aa1a_skip")
-    a.bx_lr()
+    a.branch("b", "awp_go")
 
-    # 5) ar_check_1a_ok (0x0800AA90): 仅当 [r5]==0x1A 且 KEY!=2 返回 Z=1；KEY==2 恒封堵盲闪绕过
+    # 5) ar_check_1a_ok (0x0800AA90): 仅当 [r5]==0x1A 且 KEY<2 (0/1) 返回 Z=1；KEY>=2 恒封堵盲闪绕过
     a.label("ar_check_1a_ok")
     a.ldrb_i(0, 5, 0)
     a.cmp_imm(0, 0x1A)
-    a.branch("bne", "ac1a_no")
+    a.branch("bne", "aa1a_skip")         # != 0x1A 时 Z=0，直接返回
     a.ldr_lbl(0, "lit_set")
     a.ldrb_i(0, 0, FLAG_IDX)
-    a.cmp_imm(0, KEY_FLAG_AR_VALUE)
-    a.branch("beq", "ac1a_no")
-    a.cmp_reg(0, 0)                      # Z=1
-    a.bx_lr()
-    a.label("ac1a_no")
-    a.movs(0, 1)                         # Z=0
+    a.lsrs_i(0, 0, 1)                    # 0/1 -> 0 (Z=1 允许); >=2 (AR) -> 非0 (Z=0 封堵)
+    a.label("aa1a_skip")
     a.bx_lr()
 
-    a.align4_zero()
-    a.label("tbl_k128")
-    a.raw(struct.pack("<4I", *antireplay.derive_master_key_128(key)))
-    a.label("tbl_cc")
-    a.raw(CC_INIT_TBL47)
     a.align4_zero()
     a.label("lit_ar")
     a.word(AR_STATE_BASE)
@@ -1269,6 +1255,10 @@ def _build_ar_cc_block(key: int, speck_addr: int) -> tuple[bytes, dict[str, int]
     a.word(SETTINGS_BASE)
     a.label("lit_ch")
     a.word(CUR_CH_ADDR)
+    a.label("tbl_k128")
+    a.raw(struct.pack("<4I", *antireplay.derive_master_key_128(key)))
+    a.label("tbl_cc")
+    a.raw(CC_INIT_TBL47)
     blob = a.finish()
     assert len(blob) <= CC_INIT_SIZE, (len(blob), CC_INIT_SIZE)
     blob += b"\x00" * (CC_INIT_SIZE - len(blob))
@@ -2058,7 +2048,9 @@ def _all_patches(key: int, options: dict | None = None) -> list[tuple[int, bytes
     anti_replay = bool(opts["anti_replay"])
     unlock_512 = bool(opts["unlock_512"])
     unlock_1024 = bool(opts["unlock_1024"])
-    overdrive_11 = bool(opts["overdrive_11"])
+    overdrive_11 = bool(opts["overdrive_11"]) and opts.get("overdrive_level") != "off"
+    if not overdrive_11 and opts.get("overdrive_11"):
+        opts = {**opts, "overdrive_11": False}
     ui_redesign = bool(opts["ui_redesign"])
 
     use_1024 = unlock_1024
@@ -2489,6 +2481,8 @@ def apply(data: bytes, key: int, options: dict | None = None) -> tuple[bytes, li
     if unlock_8192:
         opts = {**opts, "unlock_512": True, "unlock_1024": True,
                 "overdrive_11": True, "ui_redesign": True, "anti_replay": True}
+    elif opts.get("overdrive_level") == "off":
+        opts = {**opts, "overdrive_11": False}
 
     if len(data) != IMAGE_SIZE:
         raise ValueError("AD100 Pro V1.2 固件长度应为 %d 字节，实际 %d 字节（版本不符，拒绝打补丁）"
@@ -2805,7 +2799,9 @@ def verify(patched: bytes, key: int, options: dict | None = None) -> list[tuple[
     anti_replay = bool(opts["anti_replay"])
     unlock_512 = bool(opts["unlock_512"])
     unlock_1024 = bool(opts["unlock_1024"])
-    overdrive_11 = bool(opts["overdrive_11"])
+    overdrive_11 = bool(opts["overdrive_11"]) and opts.get("overdrive_level") != "off"
+    if not overdrive_11 and opts.get("overdrive_11"):
+        opts = {**opts, "overdrive_11": False}
     ui_redesign = bool(opts["ui_redesign"])
     use_1024 = unlock_1024
     use_512 = use_1024 or unlock_512

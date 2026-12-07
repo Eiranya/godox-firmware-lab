@@ -1564,7 +1564,7 @@ def _resolve_flags(full: bool, options: dict | None) -> tuple[bool, bool, bool, 
         bool(opts["unlock_512"]),
         bool(opts["unlock_1024"]),
         bool(opts["ui_redesign"]),
-        bool(opts["overdrive_11"]),
+        bool(opts["overdrive_11"]) and opts.get("overdrive_level") != "off",
         bool(opts["anti_replay"]),
     )
 

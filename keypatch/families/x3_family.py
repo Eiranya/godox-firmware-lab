@@ -413,8 +413,8 @@ def make_device_dict(spec: X3Spec) -> dict:
         },
     ]
     if spec.has_ext_ui:
+        opts.append(dict(ext_8192.X3_MIN_POWER_OPTION))
         opts.append(dict(ext_8192.OVERDRIVE_LEVEL_OPTION))
-        opts.append(dict(ext_8192.UNLOCK_8192_OPTION))
     return {
         "id": spec.device_id,
         "name": spec.name,
@@ -2567,14 +2567,76 @@ def _led_patched_regions(spec: X3Spec, touch_ui: bool = True,
     ]
 
 
+def normalize_x3_options(dev_meta: dict, options: dict | None) -> dict:
+    """兼容旧版 unlock_8192 布尔参数，并规范化 X3 全部选项。"""
+    if options and "unlock_8192" in options:
+        opts_in = dict(options)
+        u8 = opts_in.pop("unlock_8192")
+        if u8 and "min_power" not in opts_in:
+            opts_in["min_power"] = "8192"
+        options = opts_in
+    return common.normalize_options(dev_meta, options)
+
+
+def detect_power_range_from_image(spec: X3Spec, patched: bytes) -> tuple[str, str]:
+    """从补丁镜像 ext_inj_base 自动识别 (min_power, overdrive_level)。"""
+    if not spec.has_ext_ui:
+        return "1024", "1.1"
+    o_ext = _off(spec, spec.ext_inj_base)
+    ext_slice = patched[o_ext:o_ext + spec.ext_inj_size]
+    min_pwr = "1024"
+    for key_str in ("8192", "4096", "2048", "1024", "512", "256"):
+        n_stops = ext_8192.X3_MIN_POWER_STOPS[key_str][0]
+        if (ext_8192.x3_minpwr_roller_opts(n_stops).encode("ascii") + b"\x00") in ext_slice:
+            min_pwr = key_str
+            break
+    if b"1.3/1\x00" in ext_slice:
+        od_lv = "1.3"
+    elif b"1.1/1\x00" in ext_slice:
+        od_lv = "1.1"
+    else:
+        od_lv = "off"
+    return min_pwr, od_lv
+
+
+def _restore_boot_clamp_minpwr(buf: bytearray, spec: X3Spec) -> None:
+    """将 boot_clamp_fn 中的 MinPower 范围比较立即数还原为原厂 0x3B。"""
+    if not spec.has_ext_ui or not spec.boot_clamp_fn:
+        return
+    bc_off = _off(spec, spec.boot_clamp_fn)
+    idx = buf.find(bytes.fromhex("a3f13d00"), bc_off, bc_off + 0x100)
+    if idx != -1 and idx + 5 < len(buf) and buf[idx + 5] == 0x28:
+        buf[idx + 4] = 0x3B
+
+
+def _patch_boot_clamp_minpwr(buf: bytearray, spec: X3Spec, bc_imm: int) -> tuple[int, int] | None:
+    """修改 boot_clamp_fn 的 MinPower 上限立即数（原厂 0x3B），返回 (addr, offset) 或 None。"""
+    if not spec.has_ext_ui or not spec.boot_clamp_fn or bc_imm == 0x3B:
+        return None
+    bc_off = _off(spec, spec.boot_clamp_fn)
+    idx = buf.find(bytes.fromhex("a3f13d003b28"), bc_off, bc_off + 0x100)
+    if idx == -1:
+        raise ValueError("%s: boot_clamp_fn MinPower cmp #0x3b not found" % spec.device_id)
+    buf[idx + 4] = bc_imm
+    return spec.base + idx + 4, idx + 4
+
+
 # ===========================================================================
-# 主屏状态栏 KEY 徽章 + 1/1024 ~ 1/1 ~ 1.1/1 完整功率范围（0x080F1000）
+# 主屏状态栏 KEY 徽章 + 1/256~1/1024 ~ 1/1 ~ 1.1/1 完整功率范围（0x080F1000）
 # ===========================================================================
-def build_ext_ui_injection(spec: X3Spec, flag_ram: int | None = None) -> tuple[bytes, dict]:
-    """生成主屏顶部 KEY 徽章与 1/1024~1/1~1.1/1 全功率管理注入代码（spec.ext_inj_base 起）。"""
+def build_ext_ui_injection(
+    spec: X3Spec,
+    flag_ram: int | None = None,
+    *,
+    overdrive_en: bool = True,
+    min_stops: int = 4,
+) -> tuple[bytes, dict]:
+    """生成主屏顶部 KEY 徽章与 1/256~1/1024 及 1/1(或 1.1/1) 全功率管理注入代码（spec.ext_inj_base 起）。"""
     if not spec.has_ext_ui:
         raise ValueError("%s 尚未配置主屏状态栏与扩展功率地址" % spec.model)
     ram = spec.key_on_flag_ram if flag_ram is None else flag_ram
+    n_stops = max(2, min(4, int(min_stops)))
+    top_code = PWR_RF_OD11 if overdrive_en else 0
     a = _Asm(spec.ext_inj_base)
 
     # ---- 1) 主屏顶部状态栏 KEY 徽章：挂在 home_topbar_create 末尾 pop.w {r0..r12,lr} 之前 ----
@@ -2711,22 +2773,30 @@ def build_ext_ui_injection(spec: X3Spec, flag_ram: int | None = None) -> tuple[b
     a.label("ps_01ev")
     a.cmp_imm(2, PWR_RF_OD11)
     a.bne("ps0_norm")
-    a.movs(0, 0); a.subs_imm(0, 0, 1)             # -1
+    if overdrive_en:
+        a.movs(0, 0); a.subs_imm(0, 0, 1)             # -1
+    else:
+        a.movs(0, 0)                                  # 关闭超频时旧 0xFE 视作 1/1
     a.b_w("ps0_step")
     a.label("ps0_norm")
     a.mov(0, 2)
     a.label("ps0_step")
     a.subs_reg(0, 0, 1)                           # pos -= delta
-    a.movs(6, 0); a.subs_imm(6, 6, 1)             # r6 = -1
-    a.cmp_reg(0, 6); a.bge("ps0_hi")
-    a.mov(0, 6)
+    if overdrive_en:
+        a.movs(6, 0); a.subs_imm(6, 6, 1)             # r6 = -1
+        a.cmp_reg(0, 6); a.bge("ps0_hi")
+        a.mov(0, 6)
+    else:
+        a.cmp_imm(0, 0); a.bge("ps0_hi")
+        a.movs(0, 0)
     a.label("ps0_hi")
     a.cmp_reg(0, 3); a.ble("ps0_dec")
     a.mov(0, 3)
     a.label("ps0_dec")
-    a.cmp_imm(0, 0); a.bge("ps0_ret")
-    a.movs(0, PWR_RF_OD11)
-    a.pop(0xF8, pc=True)
+    if overdrive_en:
+        a.cmp_imm(0, 0); a.bge("ps0_ret")
+        a.movs(0, PWR_RF_OD11)
+        a.pop(0xF8, pc=True)
     a.label("ps0_ret")
     a.uxtb(0, 0)
     a.pop(0xF8, pc=True)
@@ -2737,22 +2807,30 @@ def build_ext_ui_injection(spec: X3Spec, flag_ram: int | None = None) -> tuple[b
     a.lsls_imm(1, 3, 1); a.adds_reg(3, 3, 1)      # r3 = (MinPower // 10) * 3
     a.cmp_imm(2, PWR_RF_OD11)
     a.bne("ps3_norm")
-    a.movs(0, 0); a.subs_imm(0, 0, 1)
+    if overdrive_en:
+        a.movs(0, 0); a.subs_imm(0, 0, 1)
+    else:
+        a.movs(0, 0)
     a.b_w("ps3_step")
     a.label("ps3_norm")
     a.mov(0, 2); a.bl("hlp_pwr_to_idx03")
     a.label("ps3_step")
     a.subs_reg(0, 0, 5)
-    a.movs(6, 0); a.subs_imm(6, 6, 1)             # r6 = -1
-    a.cmp_reg(0, 6); a.bge("ps3_hi")
-    a.mov(0, 6)
+    if overdrive_en:
+        a.movs(6, 0); a.subs_imm(6, 6, 1)             # r6 = -1
+        a.cmp_reg(0, 6); a.bge("ps3_hi")
+        a.mov(0, 6)
+    else:
+        a.cmp_imm(0, 0); a.bge("ps3_hi")
+        a.movs(0, 0)
     a.label("ps3_hi")
     a.cmp_reg(0, 3); a.ble("ps3_dec")
     a.mov(0, 3)
     a.label("ps3_dec")
-    a.cmp_imm(0, 0); a.bge("ps3_out")
-    a.movs(0, PWR_RF_OD11)
-    a.pop(0xF8, pc=True)
+    if overdrive_en:
+        a.cmp_imm(0, 0); a.bge("ps3_out")
+        a.movs(0, PWR_RF_OD11)
+        a.pop(0xF8, pc=True)
     a.label("ps3_out")
     a.bl("hlp_idx03_to_pwr")
     a.pop(0xF8, pc=True)
@@ -2762,10 +2840,16 @@ def build_ext_ui_injection(spec: X3Spec, flag_ram: int | None = None) -> tuple[b
     _emit_addr(a, 2, spec.step_mode_ram); a.ldrb(2, 2, 0)
     _emit_addr(a, 1, spec.min_power_ram); a.ldrb(1, 1, 0)
     a.cmp_imm(2, 1); a.beq("bm_03")
-    a.adds_imm(0, 1, 1); a.bx_lr()
+    if overdrive_en:
+        a.adds_imm(0, 1, 1); a.bx_lr()
+    else:
+        a.mov(0, 1); a.bx_lr()
     a.label("bm_03")
     a.movs(0, 10); a.udiv(0, 1, 0)
-    a.lsls_imm(2, 0, 1); a.adds_reg(0, 0, 2); a.adds_imm(0, 0, 1); a.bx_lr()
+    if overdrive_en:
+        a.lsls_imm(2, 0, 1); a.adds_reg(0, 0, 2); a.adds_imm(0, 0, 1); a.bx_lr()
+    else:
+        a.lsls_imm(2, 0, 1); a.adds_reg(0, 0, 2); a.bx_lr()
 
     a.label("hook_bar_pos")
     a.push(0x10, lr=True)
@@ -2782,7 +2866,10 @@ def build_ext_ui_injection(spec: X3Spec, flag_ram: int | None = None) -> tuple[b
     a.mov(3, 1)
     a.label("bp_chk")
     a.cmp_imm(4, PWR_RF_OD11); a.bne("bp_norm")
-    a.adds_imm(0, 3, 1); a.pop(0x10, pc=True)
+    if overdrive_en:
+        a.adds_imm(0, 3, 1); a.pop(0x10, pc=True)
+    else:
+        a.mov(0, 3); a.pop(0x10, pc=True)
     a.label("bp_norm")
     a.cmp_reg(4, 1); a.bls("bp_in")
     a.movs(0, 0); a.pop(0x10, pc=True)
@@ -2810,7 +2897,7 @@ def build_ext_ui_injection(spec: X3Spec, flag_ram: int | None = None) -> tuple[b
     a.movs(0, 10); a.udiv(3, 1, 0); a.lsls_imm(0, 3, 1); a.adds_reg(3, 3, 0)
     a.label("sv_chk")
     a.cmp_reg(4, 3); a.bls("sv_in")
-    a.movs(0, PWR_RF_OD11); a.pop(0x10, pc=True)
+    a.movs(0, top_code); a.pop(0x10, pc=True)
     a.label("sv_in")
     a.cmp_imm(2, 0); a.bne("sv_03")
     a.subs_reg(0, 3, 4); a.uxtb(0, 0); a.pop(0x10, pc=True)
@@ -2957,12 +3044,12 @@ def build_ext_ui_injection(spec: X3Spec, flag_ram: int | None = None) -> tuple[b
     a.label("mis_ge70")
     a.subs_imm(1, 1, 0x46)
     a.movs(2, 10); a.udiv(1, 1, 2)
-    a.cmp_imm(1, 4); a.blo("mis_dec")
-    a.movs(1, 3)
+    a.cmp_imm(1, n_stops); a.blo("mis_dec")
+    a.movs(1, n_stops - 1)
     a.label("mis_dec")
     _emit_addr(a, 2, spec.dec_mode_ram); a.ldrb(2, 2, 0)
     a.cmp_imm(2, 0); a.beq("mis_go")
-    a.adds_imm(1, 1, 4)
+    a.adds_imm(1, 1, n_stops)
     a.label("mis_go")
     a.uxtb(1, 1)
     a.movs(2, 0)
@@ -2977,13 +3064,13 @@ def build_ext_ui_injection(spec: X3Spec, flag_ram: int | None = None) -> tuple[b
     a.ldr(0, 0, 4)
     a.bl(spec.lv_roller_get_selected)
     a.uxtb(0, 0)
-    a.cmp_imm(0, 8); a.bhs("mcb_ret")
+    a.cmp_imm(0, n_stops * 2); a.bhs("mcb_ret")
     _emit_addr(a, 1, spec.dec_mode_ram)
-    a.cmp_imm(0, 4); a.bhs("mcb_dec")
+    a.cmp_imm(0, n_stops); a.bhs("mcb_dec")
     a.movs(2, 0); a.strb_imm(2, 1, 0); a.b_w("mcb_calc")
     a.label("mcb_dec")
     a.movs(2, 1); a.strb_imm(2, 1, 0)
-    a.subs_imm(0, 0, 4)
+    a.subs_imm(0, 0, n_stops)
     a.label("mcb_calc")
     a.movs(2, 10); a.muls(0, 2); a.adds_imm(0, 0, 0x46); a.mov(1, 0)  # r1 = min_pwr (0x46..0x64)
     _emit_addr(a, 0, spec.min_power_ram); a.strb_imm(1, 0, 0)
@@ -3054,7 +3141,13 @@ def build_ext_ui_injection(spec: X3Spec, flag_ram: int | None = None) -> tuple[b
     a.label("hook_boot_clamp_pwr")
     a.push(0x03, lr=True)                         # 严格保留 r0..r6，仅写入 ip(r12)
     a.ldrb(1, 0, 0xF)
-    a.cmp_imm(1, PWR_RF_OD11); a.bhs("bcp_ok")
+    if overdrive_en:
+        a.cmp_imm(1, PWR_RF_OD11); a.bhs("bcp_ok")
+    else:
+        a.cmp_imm(1, 0xFF); a.beq("bcp_ok")
+        a.cmp_imm(1, PWR_RF_OD11); a.bne("bcp_chk")
+        a.movs(1, 0); a.b_w("bcp_ok")             # 关闭超频时旧 0xFE 优雅回落 1/1
+        a.label("bcp_chk")
     a.cmp_reg(1, 3); a.bls("bcp_ok")
     a.movs(1, 0x50)
     a.label("bcp_ok")
@@ -3080,7 +3173,7 @@ def build_ext_ui_injection(spec: X3Spec, flag_ram: int | None = None) -> tuple[b
 
     a.label("hook_all_inc_chk")
     a.ldrb(1, 1, 1)
-    a.cmp_imm(1, PWR_RF_OD11)                     # 仅当 1.1/1(0xFE) 才灰显 "+"，1/1(0x00) 允许再升
+    a.cmp_imm(1, top_code)                        # 开启超频时到 0xFE 灰显 "+"，关闭时到 1/1(0x00) 即灰显 "+"
     a.bne_far(spec.all_inc_chk + 0x48)
     a.b_w(spec.all_inc_chk + 4)
 
@@ -3089,7 +3182,7 @@ def build_ext_ui_injection(spec: X3Spec, flag_ram: int | None = None) -> tuple[b
     a.mov(4, 2)                                   # r4 = grp_ptr (r8)
     a.bl(spec.power_step)
     a.strb_imm(0, 4, 1)
-    a.cmp_imm(0, PWR_RF_OD11); a.bne("scfe_ok")
+    a.cmp_imm(0, top_code); a.bne("scfe_ok")
     a.movs(0, 0); a.pop(0x10, pc=True)
     a.label("scfe_ok")
     a.movs(0, 1); a.pop(0x10, pc=True)
@@ -3097,9 +3190,9 @@ def build_ext_ui_injection(spec: X3Spec, flag_ram: int | None = None) -> tuple[b
     # ---- 只读字符串表 ----
     a.cstr("s_topbar_key", "KEY")
     a.cstr("s_1024", "1024")
-    a.cstr("s_11_frac", "1.1/1")
-    a.cstr("s_11_dec", "10.1")
-    a.cstr("s_minpwr_opts", MINPWR_ROLLER_OPTS)
+    a.cstr("s_11_frac", "1.1/1" if overdrive_en else "1/1")
+    a.cstr("s_11_dec", "10.1" if overdrive_en else "10.0")
+    a.cstr("s_minpwr_opts", ext_8192.x3_minpwr_roller_opts(n_stops))
 
     code = a.build()
     if len(code) > spec.ext_inj_size:
@@ -3129,11 +3222,19 @@ def build_ext_ui_injection(spec: X3Spec, flag_ram: int | None = None) -> tuple[b
     return code, out_lo
 
 
-def _ext_ui_patched_regions(spec: X3Spec, flag_ram: int | None = None) -> list[tuple[int, bytes, bytes, str]]:
-    """返回主屏状态栏 KEY 徽章与 1/1024~1/1~1.1/1 全功率补丁点清单。"""
+def _ext_ui_patched_regions(
+    spec: X3Spec,
+    flag_ram: int | None = None,
+    *,
+    overdrive_en: bool = True,
+    min_stops: int = 4,
+) -> list[tuple[int, bytes, bytes, str]]:
+    """返回主屏状态栏 KEY 徽章与自定义最低/最高功率范围补丁点清单。"""
     if not spec.has_ext_ui:
         return []
-    ext_code, lo = build_ext_ui_injection(spec, flag_ram=flag_ram)
+    ext_code, lo = build_ext_ui_injection(
+        spec, flag_ram=flag_ram, overdrive_en=overdrive_en, min_stops=min_stops,
+    )
 
     def mk_bw(at: int, to: int) -> bytes:
         asm = _Asm(at)
@@ -3334,7 +3435,9 @@ def _patched_regions(spec: X3Spec, key: int,
                      led_mgr: bool = True,
                      anti_replay: bool = True,
                      tx_id: int = 0,
-                     usb_trigger: bool = True) -> list[tuple[int, bytes, bytes, str]]:
+                     usb_trigger: bool = True,
+                     overdrive_en: bool = True,
+                     min_stops: int = 4) -> list[tuple[int, bytes, bytes, str]]:
     use_ui = bool(touch_ui and spec.has_touch_ui)
     use_led = bool(led_mgr and spec.has_led_mgr)
     use_ar = bool(anti_replay and spec.has_anti_replay)
@@ -3366,7 +3469,10 @@ def _patched_regions(spec: X3Spec, key: int,
         regions.extend(_led_patched_regions(
             spec, touch_ui=use_ui, led_mgr=use_led, key_page_addr=key_page_addr))
     if spec.has_ext_ui:
-        regions.extend(_ext_ui_patched_regions(spec, flag_ram=flag_ram))
+        regions.extend(_ext_ui_patched_regions(
+            spec, flag_ram=flag_ram,
+            overdrive_en=overdrive_en, min_stops=min(4, max(2, int(min_stops))),
+        ))
     if spec.has_version_brand:
         regions.extend(_version_patched_regions(spec))
     if usb_trigger:
@@ -3381,13 +3487,19 @@ def apply(spec: X3Spec, data: bytes, key: int,
           options: dict | None = None) -> tuple[bytes, list[dict]]:
     """对 X3 系列原厂镜像执行原位补丁（输出长度不变）。"""
     key = common.validate_key(key)
-    norm = common.normalize_options(make_device_dict(spec), options)
+    norm = normalize_x3_options(make_device_dict(spec), options)
     touch_ui = bool(norm.get("touch_ui", True))
     led_mgr = bool(norm.get("led_mgr", True))
     anti_replay = bool(norm.get("anti_replay", True))
     tx_id = int(norm.get("tx_id", 0)) & 0x03
     usb_trigger = bool(norm.get("usb_trigger", True))
-    unlock_8192 = bool(norm.get("unlock_8192", False) and spec.has_ext_ui)
+    min_power = str(norm.get("min_power", "1024"))
+    if min_power not in ext_8192.X3_MIN_POWER_STOPS:
+        min_power = "1024"
+    n_stops, _max_code, bc_imm = ext_8192.X3_MIN_POWER_STOPS[min_power]
+    overdrive_lv = str(norm.get("overdrive_level", "1.1"))
+    overdrive_en = (overdrive_lv != "off")
+    use_ext8192 = bool(spec.has_ext_ui and n_stops >= 5)
     if len(data) != spec.image_size:
         raise ValueError("%s 固件长度应为 %d 字节，实际 %d 字节（版本不符）"
                          % (spec.model, spec.image_size, len(data)))
@@ -3407,7 +3519,8 @@ def apply(spec: X3Spec, data: bytes, key: int,
     log: list[dict] = []
     for addr, before, after, desc in _patched_regions(
             spec, key, touch_ui=touch_ui, led_mgr=led_mgr,
-            anti_replay=anti_replay, tx_id=tx_id, usb_trigger=usb_trigger):
+            anti_replay=anti_replay, tx_id=tx_id, usb_trigger=usb_trigger,
+            overdrive_en=overdrive_en, min_stops=min(4, n_stops)):
         o = _off(spec, addr)
         got = bytes(buf[o:o + len(before)])
         if got != before:
@@ -3426,12 +3539,25 @@ def apply(spec: X3Spec, data: bytes, key: int,
             "desc": desc,
         })
 
+    if spec.has_ext_ui and not use_ext8192 and bc_imm != 0x3B:
+        patched_bc = _patch_boot_clamp_minpwr(buf, spec, bc_imm)
+        if patched_bc is not None:
+            bc_addr, bc_off_b = patched_bc
+            log.append({
+                "addr": bc_addr, "offset": bc_off_b,
+                "before": "3b", "after": "%02x" % bc_imm,
+                "desc": "boot_clamp_fn: 最低功率恢复上限收窄至 1/%s" % min_power,
+            })
+
     patched = bytes(buf)
-    if unlock_8192:
+    if use_ext8192:
         flag_ram = spec.persisted_key_ram if touch_ui else spec.legacy_key_on_flag_ram
-        patched, log8 = ext_8192.apply_x3_8192(patched, spec, flag_ram=flag_ram)
+        patched, log8 = ext_8192.apply_x3_8192(
+            patched, spec, flag_ram=flag_ram,
+            overdrive_en=overdrive_en, min_power=min_power,
+        )
         log.extend(log8)
-    if norm.get("overdrive_level") == "1.3" and spec.has_ext_ui:
+    if overdrive_lv == "1.3" and spec.has_ext_ui:
         buf_od = bytearray(patched)
         for desc in ext_8192.apply_x3_od13(buf_od, spec):
             log.append({"addr": spec.ext_inj_base, "offset": spec.ext_inj_base - spec.base,
@@ -3496,13 +3622,17 @@ def _decode_bl(spec: X3Spec, data: bytes, addr: int) -> int | None:
 def _unpatch(spec: X3Spec, patched: bytes, key: int,
              touch_ui: bool = True, led_mgr: bool = True,
              anti_replay: bool = True, tx_id: int = 0,
-             usb_trigger: bool = True) -> bytes:
+             usb_trigger: bool = True,
+             overdrive_en: bool = True,
+             min_stops: int = 4) -> bytes:
     buf = bytearray(patched)
     for addr, before, _after, _desc in _patched_regions(
             spec, key, touch_ui=touch_ui, led_mgr=led_mgr,
-            anti_replay=anti_replay, tx_id=tx_id, usb_trigger=usb_trigger):
+            anti_replay=anti_replay, tx_id=tx_id, usb_trigger=usb_trigger,
+            overdrive_en=overdrive_en, min_stops=min_stops):
         o = _off(spec, addr)
         buf[o:o + len(before)] = before
+    _restore_boot_clamp_minpwr(buf, spec)
     return bytes(buf)
 
 
@@ -4495,13 +4625,21 @@ def verify_led_suite(spec: X3Spec, patched: bytes, key: int,
 
 
 def verify_ext_ui_suite(spec: X3Spec, orig: bytes, patched: bytes, key: int,
-                        flag_ram: int | None = None) -> list[tuple[bool, str]]:
-    """主屏顶部 KEY 徽章与 1/1024~1/1~1.1/1 全功率管理静态 + Unicorn 全交互验证套件。"""
+                        flag_ram: int | None = None,
+                        *,
+                        overdrive_en: bool = True,
+                        min_power: str = "1024") -> list[tuple[bool, str]]:
+    """主屏顶部 KEY 徽章与自定义功率范围（1/256~1/1024 与 1/1 或 1.1/1）静态 + Unicorn 全交互验证套件。"""
     results: list[tuple[bool, str]] = []
     if not spec.has_ext_ui:
         return results
     ram = spec.key_on_flag_ram if flag_ram is None else flag_ram
-    ext_code, lo = build_ext_ui_injection(spec, flag_ram=ram)
+    n_stops, max_pwr_code, _bc_imm = ext_8192.X3_MIN_POWER_STOPS.get(str(min_power), ext_8192.X3_MIN_POWER_STOPS["1024"])
+    n_stops = max(2, min(4, n_stops))
+    want_roller = ext_8192.x3_minpwr_roller_opts(n_stops)
+    ext_code, lo = build_ext_ui_injection(
+        spec, flag_ram=ram, overdrive_en=overdrive_en, min_stops=n_stops,
+    )
 
     # 1) 静态入口与注入区校验
     st_ok = (
@@ -4530,7 +4668,7 @@ def verify_ext_ui_suite(spec: X3Spec, orig: bytes, patched: bytes, key: int,
     f16_chars = parse_lv_font_chars(patched, spec.font_16_addr, base=spec.base) if spec.font_16_addr else set()
     font_ok = (
         all(ord(c) in f16_chars for c in "KEY")
-        and all(ord(c) in en_chars for c in MINPWR_ROLLER_OPTS.replace("\n", "") + "1.1/1024")
+        and all(ord(c) in en_chars for c in want_roller.replace("\n", "") + "1.1/1024")
         and all(ord(c) in big_chars for c in "0123456789./")
     )
     results.append((font_ok,
@@ -4695,62 +4833,89 @@ def verify_ext_ui_suite(spec: X3Spec, orig: bytes, patched: bytes, key: int,
         "Unicorn 主屏状态栏 KEY 徽章：r11(fp)建标(r0残值防回归)/x=112/38x22 金色胶囊、KEY=1显/KEY=0隐、失效句柄安全清零",
     ))
 
-    # 4) power_step 0.1 EV 与 0.3 EV 全行程扫测（绝不跳过 1/1 = 0x00）
-    uc.mem_write(spec.min_power_ram, bytes([PWR_MIN_1024]))
+    # 4) power_step 0.1 EV 与 0.3 EV 全行程扫测（绝不跳过 1/1 = 0x00；关闭超频时严格止步 1/1）
+    want_top = PWR_RF_OD11 if overdrive_en else 0x00
+    max_lbl = "1.1/1" if overdrive_en else "1/1"
+    uc.mem_write(spec.min_power_ram, bytes([max_pwr_code]))
     uc.mem_write(spec.step_mode_ram, b"\x00")
-    up01 = [PWR_MIN_1024]
-    cur = PWR_MIN_1024
-    for _ in range(102):
+    up01 = [max_pwr_code]
+    cur = max_pwr_code
+    for _ in range(max_pwr_code + 2):
         cur = run_fn(uc, spec.power_step, cur, 1) & 0xFF
         up01.append(cur)
-    dn01 = [PWR_RF_OD11]
-    cur = PWR_RF_OD11
-    for _ in range(102):
+    dn01 = [want_top]
+    cur = want_top
+    for _ in range(max_pwr_code + 2):
         cur = run_fn(uc, spec.power_step, cur, 0xFF) & 0xFF
         dn01.append(cur)
-    want_up01 = list(range(100, -1, -1)) + [PWR_RF_OD11, PWR_RF_OD11]
-    want_dn01 = [PWR_RF_OD11] + list(range(0, 101)) + [PWR_MIN_1024]
+    if overdrive_en:
+        want_up01 = list(range(max_pwr_code, -1, -1)) + [PWR_RF_OD11, PWR_RF_OD11]
+        want_dn01 = [PWR_RF_OD11] + list(range(0, max_pwr_code + 1)) + [max_pwr_code]
+    else:
+        want_up01 = list(range(max_pwr_code, -1, -1)) + [0, 0]
+        want_dn01 = list(range(0, max_pwr_code + 1)) + [max_pwr_code, max_pwr_code]
 
     uc.mem_write(spec.step_mode_ram, b"\x01")
     want_grid03 = []
-    for ev in range(10, 0, -1):
+    for ev in range(max_pwr_code // 10, 0, -1):
         want_grid03.extend([ev * 10, (ev - 1) * 10 + 7, (ev - 1) * 10 + 3])
-    want_grid03.append(0)  # [100, 97, 93, 90, ..., 7, 3, 0] (31 项)
-    up03 = [PWR_MIN_1024]
-    cur = PWR_MIN_1024
+    want_grid03.append(0)
+    up03 = [max_pwr_code]
+    cur = max_pwr_code
     for _ in range(len(want_grid03)):
         cur = run_fn(uc, spec.power_step, cur, 1) & 0xFF
         up03.append(cur)
-    dn03 = [PWR_RF_OD11]
-    cur = PWR_RF_OD11
+    dn03 = [want_top]
+    cur = want_top
     for _ in range(len(want_grid03)):
         cur = run_fn(uc, spec.power_step, cur, 0xFF) & 0xFF
         dn03.append(cur)
     keep_ff = (run_fn(uc, spec.power_step, 0xFF, 1) & 0xFF) == 0xFF
-    step_ok = (
-        up01 == want_up01 and dn01 == want_dn01
-        and up03 == want_grid03 + [PWR_RF_OD11]
-        and dn03 == [PWR_RF_OD11] + list(reversed(want_grid03))
-        and keep_ff
-    )
+    if overdrive_en:
+        step_ok = (
+            up01 == want_up01 and dn01 == want_dn01
+            and up03 == want_grid03 + [PWR_RF_OD11]
+            and dn03 == [PWR_RF_OD11] + list(reversed(want_grid03))
+            and keep_ff
+        )
+    else:
+        step_ok = (
+            up01 == want_up01 and dn01 == want_dn01
+            and up03 == want_grid03 + [0]
+            and dn03 == list(reversed(want_grid03)) + [max_pwr_code]
+            and keep_ff
+        )
     results.append((step_ok,
-                    "Unicorn power_step 0.1EV(102步)/0.3EV(32步) 双向实测：1/1024 <-> 1/1(0x00) <-> 1.1/1(0xFE) 全程零跳档"))
+                    "Unicorn power_step 0.1EV/0.3EV 双向实测：1/%s(0x%02X) <-> 1/1(0x00) <-> %s(0x%02X) 全程零跳档"
+                    % (min_power, max_pwr_code, max_lbl, want_top)))
 
     # 5) bar_max / bar_pos / slider_val2pwr 往返对称校验
+    n03_base = (max_pwr_code // 10) * 3
     uc.mem_write(spec.step_mode_ram, b"\x00")
     bm01 = run_fn(uc, spec.bar_max)
-    bp01 = [run_fn(uc, spec.bar_pos, p) for p in (PWR_MIN_1024, 1, 0, PWR_RF_OD11)]
-    sv01 = [run_fn(uc, spec.slider_val2pwr, v) & 0xFF for v in (0, 99, 100, 101)]
+    bp01 = [run_fn(uc, spec.bar_pos, p) for p in (max_pwr_code, 1, 0, PWR_RF_OD11)]
+    sv01 = [run_fn(uc, spec.slider_val2pwr, v) & 0xFF for v in (0, max_pwr_code - 1, max_pwr_code, max_pwr_code + 1)]
     uc.mem_write(spec.step_mode_ram, b"\x01")
     bm03 = run_fn(uc, spec.bar_max)
-    bp03 = [run_fn(uc, spec.bar_pos, p) for p in (PWR_MIN_1024, 3, 0, PWR_RF_OD11)]
-    sv03 = [run_fn(uc, spec.slider_val2pwr, v) & 0xFF for v in (0, 29, 30, 31)]
-    bar_ok = (
-        bm01 == 101 and bp01 == [0, 99, 100, 101] and sv01 == [100, 1, 0, PWR_RF_OD11]
-        and bm03 == 31 and bp03 == [0, 29, 30, 31] and sv03 == [100, 3, 0, PWR_RF_OD11]
-    )
+    bp03 = [run_fn(uc, spec.bar_pos, p) for p in (max_pwr_code, 3, 0, PWR_RF_OD11)]
+    sv03 = [run_fn(uc, spec.slider_val2pwr, v) & 0xFF for v in (0, n03_base - 1, n03_base, n03_base + 1)]
+    if overdrive_en:
+        bar_ok = (
+            bm01 == max_pwr_code + 1 and bp01 == [0, max_pwr_code - 1, max_pwr_code, max_pwr_code + 1]
+            and sv01 == [max_pwr_code, 1, 0, PWR_RF_OD11]
+            and bm03 == n03_base + 1 and bp03 == [0, n03_base - 1, n03_base, n03_base + 1]
+            and sv03 == [max_pwr_code, 3, 0, PWR_RF_OD11]
+        )
+    else:
+        bar_ok = (
+            bm01 == max_pwr_code and bp01 == [0, max_pwr_code - 1, max_pwr_code, max_pwr_code]
+            and sv01 == [max_pwr_code, 1, 0, 0]
+            and bm03 == n03_base and bp03 == [0, n03_base - 1, n03_base, n03_base]
+            and sv03 == [max_pwr_code, 3, 0, 0]
+        )
     results.append((bar_ok,
-                    "Unicorn 进度条与滑块往返校验：0.1EV max=101, 0.3EV max=31, 0x00/0x64/0xFE 双向完全一致"))
+                    "Unicorn 进度条与滑块往返校验：0.1EV max=%d, 0.3EV max=%d, 上限=%s 双向完全一致"
+                    % (bm01, bm03, max_lbl)))
 
     # 6) format_power 与 multi_fmt 渲染校验（含动态切 BIG45 防 1/1024 & 1.1/1 溢出、退档恢复 "1/" 与 LH59）
     lbl_s, lbl_m, lbl_f = 0x20068000, 0x20068040, 0x20068080
@@ -4811,11 +4976,14 @@ def verify_ext_ui_suite(spec: X3Spec, orig: bytes, patched: bytes, key: int,
             run_fn(uc, lo["hook_multi_lbl_set"], lbl_multi, mbuf)
             f_m512 = st["obj_fonts"].get(lbl_multi)
             dyn_font_ok &= (f_m1024 == spec.font_big45_addr and f_m512 == spec.font_pwr59_addr)
-    fmt_ok = (fmt_1024 == "1024" and fmt_11f in ("1.1/1", "1.3/1") and fmt_11d in ("10.1", "10.3")
+    fmt_ok = (fmt_1024 == "1024"
+              and fmt_11f in (("1.1/1", "1.3/1") if overdrive_en else ("1/1",))
+              and fmt_11d in (("10.1", "10.3") if overdrive_en else ("10.0",))
               and fmt_00_pass and slash_restore_ok and dyn_font_ok
               and mf_1024 == b"1024" and mf_00 == b"0.0")
     results.append((fmt_ok,
-                    "Unicorn 功率格式与防溢出缩字：1/1024(100px<=512原宽100.1px)、1.1/1(100px)、滚轮1/1024(137.5px<=172px)、1/1恢复LH59与'1/'"))
+                    "Unicorn 功率格式与防溢出缩字：1/1024(100px<=512原宽100.1px)、上限(%s)、滚轮1/1024(137.5px<=172px)、1/1恢复LH59与'1/'"
+                    % fmt_11f))
 
     # 7) Min.Power 滚轮 / step_cb / boot_clamp_fn / ALL 组上下限校验
     st["stop_at"] = {spec.minpwr_opts_hook + 8}
@@ -4826,7 +4994,7 @@ def verify_ext_ui_suite(spec: X3Spec, orig: bytes, patched: bytes, key: int,
     roller_font_ok = (True if not (spec.lv_obj_set_style_text_font and spec.font_pwr59_addr)
                       else st["obj_fonts"].get(roller_obj) == spec.font_big45_addr)
     st["stop_at"] = set()
-    uc.mem_write(spec.min_power_ram, bytes([PWR_MIN_1024]))
+    uc.mem_write(spec.min_power_ram, bytes([max_pwr_code]))
     uc.mem_write(spec.dec_mode_ram, b"\x00")
     run_fn(uc, lo["hook_minpwr_initsel"], 0x20069000, 0, 0)
     sel_1024 = st["roller_sel_set"]
@@ -4834,26 +5002,26 @@ def verify_ext_ui_suite(spec: X3Spec, orig: bytes, patched: bytes, key: int,
     run_fn(uc, lo["hook_minpwr_initsel"], 0x20069000, 0, 0)
     sel_00 = st["roller_sel_set"]
 
-    # min_power_cb 选 idx=3 -> MinPower=0x64, dec=0；grp[0]=0x65 被钳位到 0x64，grp[1]=0xFE 与 grp[2]=0xFF 保留
+    # min_power_cb 选末项 (n_stops-1) -> MinPower=max_pwr_code, dec=0；越界值被钳位到 max_pwr_code，0xFE 与 0xFF 保留
     uc.mem_write(spec.ui_busy_ram, b"\x00" * 16)
-    uc.mem_write(spec.grp_ram, bytes([0, 0x65, 0, 0, 0, 0, 0, PWR_RF_OD11, 0, 0, 0, 0, 0, 0xFF, 0, 0, 0, 0]))
-    uc.mem_write(spec.multi_power_ram, b"\x65")
+    uc.mem_write(spec.grp_ram, bytes([0, max_pwr_code + 1, 0, 0, 0, 0, 0, PWR_RF_OD11, 0, 0, 0, 0, 0, 0xFF, 0, 0, 0, 0]))
+    uc.mem_write(spec.multi_power_ram, bytes([max_pwr_code + 1]))
     ev_ptr = 0x20069100
     uc.mem_write(ev_ptr, struct.pack("<IIII", 0, 0x20069200, 0x1C, 0))
-    st["roller_sel"] = 3
+    st["roller_sel"] = n_stops - 1
     run_fn(uc, spec.min_power_cb, ev_ptr)
     mcb_ok = (
-        uc.mem_read(spec.min_power_ram, 1)[0] == PWR_MIN_1024
+        uc.mem_read(spec.min_power_ram, 1)[0] == max_pwr_code
         and uc.mem_read(spec.dec_mode_ram, 1)[0] == 0
-        and uc.mem_read(spec.grp_ram + 1, 1)[0] == PWR_MIN_1024
+        and uc.mem_read(spec.grp_ram + 1, 1)[0] == max_pwr_code
         and uc.mem_read(spec.grp_ram + 7, 1)[0] == PWR_RF_OD11
         and uc.mem_read(spec.grp_ram + 13, 1)[0] == 0xFF
-        and uc.mem_read(spec.multi_power_ram, 1)[0] == PWR_MIN_1024
+        and uc.mem_read(spec.multi_power_ram, 1)[0] == max_pwr_code
     )
 
     # step_cb 切到 0.3 EV (sel=0)：grp[3]=52(0x34)->50(0x32)，grp[1]=0xFE 与 grp[2]=0xFF 保护不变
     st["roller_sel"] = 0
-    uc.mem_write(spec.grp_ram + 1, bytes([0x64]))
+    uc.mem_write(spec.grp_ram + 1, bytes([max_pwr_code]))
     uc.mem_write(spec.grp_ram + 19, bytes([52]))    # 52 -> 50 (0.3EV 整数档)
     run_fn(uc, spec.step_cb, ev_ptr)
     scb_ok = (
@@ -4863,13 +5031,13 @@ def verify_ext_ui_suite(spec: X3Spec, orig: bytes, patched: bytes, key: int,
         and uc.mem_read(spec.grp_ram + 19, 1)[0] == 50
     )
 
-    # hook_boot_clamp_pwr 与 hook_boot_clamp_step：0xFE 跨重启不归 0x50、不被 0.3EV 对齐破坏
+    # hook_boot_clamp_pwr 与 hook_boot_clamp_step：开启超频保留 0xFE，关闭超频将遗留 0xFE 优雅降回 0x00(1/1)
     bcp_in = 0x20069300
     uc.mem_write(bcp_in + 0xF, bytes([PWR_RF_OD11]))
-    uc.reg_write(UC_ARM_REG_R3, PWR_MIN_1024)
+    uc.reg_write(UC_ARM_REG_R3, max_pwr_code)
     run_fn(uc, lo["hook_boot_clamp_pwr"], bcp_in)
-    bcp_fe_ok = (uc.reg_read(UC_ARM_REG_R12) & 0xFF) == PWR_RF_OD11
-    uc.mem_write(bcp_in + 0xF, bytes([0x65]))
+    bcp_fe_ok = (uc.reg_read(UC_ARM_REG_R12) & 0xFF) == (PWR_RF_OD11 if overdrive_en else 0x00)
+    uc.mem_write(bcp_in + 0xF, bytes([max_pwr_code + 1]))
     run_fn(uc, lo["hook_boot_clamp_pwr"], bcp_in)
     bcp_clamp_ok = (uc.reg_read(UC_ARM_REG_R12) & 0xFF) == 0x50
 
@@ -4890,13 +5058,13 @@ def verify_ext_ui_suite(spec: X3Spec, orig: bytes, patched: bytes, key: int,
     st["stop_at"] = set()
 
     # hook_all_dec_chk / hook_all_inc_chk / hook_step_and_chk_fe
-    uc.mem_write(UC_STACK - 0x20 + 4, bytes([PWR_MIN_1024]))
+    uc.mem_write(UC_STACK - 0x20 + 4, bytes([max_pwr_code]))
     grp_test = 0x20069400
     uc.mem_write(grp_test + 1, bytes([PWR_RF_OD11]))
     uc.reg_write(UC_ARM_REG_R11, UC_STACK - 0x20)
     adc_fe = run_fn(uc, lo["hook_all_dec_chk"], 0, grp_test)
     adc_fe_r1 = uc.reg_read(UC_ARM_REG_R1)
-    uc.mem_write(grp_test + 1, bytes([PWR_MIN_1024]))
+    uc.mem_write(grp_test + 1, bytes([max_pwr_code]))
     uc.reg_write(UC_ARM_REG_R11, UC_STACK - 0x20)
     run_fn(uc, lo["hook_all_dec_chk"], 0, grp_test)
     adc_min_r1 = uc.reg_read(UC_ARM_REG_R1)
@@ -4905,29 +5073,30 @@ def verify_ext_ui_suite(spec: X3Spec, orig: bytes, patched: bytes, key: int,
     uc.mem_write(grp_test + 1, b"\x00")
     st["hit_stop"] = None
     run_fn(uc, spec.all_inc_chk, 0, grp_test)
-    inc_00_allow = (st["hit_stop"] == spec.all_inc_chk + 0x48)
-    uc.mem_write(grp_test + 1, bytes([PWR_RF_OD11]))
+    inc_00_ok = (st["hit_stop"] == (spec.all_inc_chk + 0x48 if overdrive_en else spec.all_inc_chk + 4))
+    uc.mem_write(grp_test + 1, bytes([PWR_RF_OD11 if overdrive_en else 0x01]))
     st["hit_stop"] = None
     run_fn(uc, spec.all_inc_chk, 0, grp_test)
-    inc_fe_stop = (st["hit_stop"] == spec.all_inc_chk + 4)
+    inc_top_ok = (st["hit_stop"] == (spec.all_inc_chk + 4 if overdrive_en else spec.all_inc_chk + 0x48))
 
     st["stop_at"] = set()
     uc.mem_write(spec.step_mode_ram, b"\x00")
-    uc.mem_write(spec.min_power_ram, bytes([PWR_MIN_1024]))
+    uc.mem_write(spec.min_power_ram, bytes([max_pwr_code]))
     uc.mem_write(grp_test + 1, b"\x00")
     step_fe_ret = run_fn(uc, lo["hook_step_and_chk_fe"], 0x00, 1, grp_test)
     step_fe_val = uc.mem_read(grp_test + 1, 1)[0]
 
     extra_ok = (
-        st["roller_opts"] == MINPWR_ROLLER_OPTS and roller_font_ok
-        and sel_1024 == 3 and sel_00 == 7
+        st["roller_opts"] == want_roller and roller_font_ok
+        and sel_1024 == n_stops - 1 and sel_00 == n_stops * 2 - 1
         and mcb_ok and scb_ok and bcp_fe_ok and bcp_clamp_ok and bcs_ok
         and adc_fe == 0 and adc_fe_r1 == 0 and adc_min_r1 == 1
-        and inc_00_allow and inc_fe_stop
-        and step_fe_ret == 0 and step_fe_val == PWR_RF_OD11
+        and inc_00_ok and inc_top_ok
+        and step_fe_ret == 0 and step_fe_val == want_top
     )
     results.append((extra_ok,
-                    "Unicorn MinPower滚轮(8项含1/1024&0.0) / 0.3EV切换 / 启动恢复保护 / ALL组1/1->1.1/1 全部校验通过"))
+                    "Unicorn MinPower滚轮(%d项含1/%s) / 0.3EV切换 / 启动恢复保护 / ALL组上限(%s) 全部校验通过"
+                    % (n_stops * 2, min_power, max_lbl)))
     return results
 
 
@@ -5300,19 +5469,21 @@ def verify(spec: X3Spec, patched: bytes, key: int,
             led_mgr = bool(spec.has_led_mgr and _decode_bw(spec, patched, spec.page_switch) == spec.led_inj_base)
         anti_replay, tx_id = detect_ar_from_image(spec, patched)
         usb_trigger = detect_usb_trigger_from_image(spec, patched)
-        o_ext = _off(spec, spec.ext_inj_base)
-        unlock_8192 = bool(
-            spec.has_ext_ui
-            and ext_8192.MINPWR_ROLLER_OPTS_8192.encode("ascii") in patched[o_ext:o_ext + spec.ext_inj_size]
-        )
+        min_power, overdrive_lv = detect_power_range_from_image(spec, patched)
     else:
-        norm = common.normalize_options(make_device_dict(spec), options)
+        norm = normalize_x3_options(make_device_dict(spec), options)
         touch_ui = bool(norm.get("touch_ui", True) and spec.has_touch_ui)
         led_mgr = bool(norm.get("led_mgr", True) and spec.has_led_mgr)
         anti_replay = bool(norm.get("anti_replay", True) and spec.has_anti_replay)
         tx_id = int(norm.get("tx_id", 0)) & 0x03
         usb_trigger = bool(norm.get("usb_trigger", True))
-        unlock_8192 = bool(norm.get("unlock_8192", False) and spec.has_ext_ui)
+        min_power = str(norm.get("min_power", "1024"))
+        if min_power not in ext_8192.X3_MIN_POWER_STOPS:
+            min_power = "1024"
+        overdrive_lv = str(norm.get("overdrive_level", "1.1"))
+    n_stops, _max_code, bc_imm = ext_8192.X3_MIN_POWER_STOPS[min_power]
+    overdrive_en = (overdrive_lv != "off")
+    use_ext8192 = bool(spec.has_ext_ui and n_stops >= 5)
     flag_ram = spec.persisted_key_ram if touch_ui else spec.legacy_key_on_flag_ram
     results: list[tuple[bool, str]] = []
 
@@ -5357,26 +5528,25 @@ def verify(spec: X3Spec, patched: bytes, key: int,
 
     # 3) 还原原厂镜像并校验 sha256 与精确差异集合
     orig = _unpatch(spec, patched, key, touch_ui=touch_ui, led_mgr=led_mgr,
-                    anti_replay=anti_replay, tx_id=tx_id, usb_trigger=usb_trigger)
-    if unlock_8192:
+                    anti_replay=anti_replay, tx_id=tx_id, usb_trigger=usb_trigger,
+                    overdrive_en=overdrive_en, min_stops=min(4, n_stops))
+    if use_ext8192:
         orig_buf = bytearray(orig)
         o_ext = _off(spec, spec.ext_inj_base)
         orig_buf[o_ext:o_ext + spec.ext_inj_size] = b"\xff" * spec.ext_inj_size
-        bc_off = _off(spec, spec.boot_clamp_fn)
-        idx = orig_buf.find(bytes.fromhex("a3f13d004628"), bc_off, bc_off + 0x100)
-        if idx != -1:
-            orig_buf[idx + 4] = 0x3B
+        _restore_boot_clamp_minpwr(orig_buf, spec)
         orig = bytes(orig_buf)
     results.append((common.sha256_hex(orig) == spec.sha256,
                     "还原原厂镜像 sha256 精确匹配（补丁区域外 0 改动）"))
-    if not unlock_8192:
+    if not use_ext8192 and bc_imm == 0x3B and overdrive_lv != "1.3":
         regions = _patched_regions(spec, key, touch_ui=touch_ui, led_mgr=led_mgr,
-                                   anti_replay=anti_replay, tx_id=tx_id, usb_trigger=usb_trigger)
+                                   anti_replay=anti_replay, tx_id=tx_id, usb_trigger=usb_trigger,
+                                   overdrive_en=overdrive_en, min_stops=min(4, n_stops))
         expected = _expected_diff_offsets(spec, regions)
         diffs = {i for i in range(len(patched)) if orig[i] != patched[i]}
         results.append((diffs == expected,
-                        "差异字节 %d 个 = 预期 %d 个（仅预期补丁位点与注入区，touch_ui=%s, led_mgr=%s, anti_replay=%s, tx_id=%d, usb_trigger=%s）"
-                        % (len(diffs), len(expected), touch_ui, led_mgr, anti_replay, tx_id, usb_trigger)))
+                        "差异字节 %d 个 = 预期 %d 个（仅预期补丁位点与注入区，touch_ui=%s, led_mgr=%s, anti_replay=%s, tx_id=%d, usb_trigger=%s, min=1/%s, max=%s）"
+                        % (len(diffs), len(expected), touch_ui, led_mgr, anti_replay, tx_id, usb_trigger, min_power, overdrive_lv)))
 
     # 4) 原厂其它键长按阈值未被修改
     l1 = bytes(patched[_off(spec, spec.keyscan_long1_cmp):_off(spec, spec.keyscan_long1_cmp) + 2])
@@ -5554,12 +5724,17 @@ def verify(spec: X3Spec, patched: bytes, key: int,
             spec, patched, key, flag_ram=flag_ram, touch_ui=touch_ui,
             anti_replay=anti_replay, tx_id=tx_id))
 
-    # 5m) 主屏状态栏 KEY 徽章与 1/1024(或 1/8192)~1/1~1.1/1 功率扩展验证
+    # 5m) 主屏状态栏 KEY 徽章与自定义功率范围（1/256~1/8192, 1/1 或 1.1/1~1.3/1）验证
     if spec.has_ext_ui:
-        if unlock_8192:
-            results.extend(ext_8192.verify_x3_8192(patched, spec))
+        if use_ext8192:
+            results.extend(ext_8192.verify_x3_8192(
+                patched, spec, overdrive_en=overdrive_en, min_power=min_power,
+            ))
         else:
-            results.extend(verify_ext_ui_suite(spec, orig, patched, key, flag_ram=flag_ram))
+            results.extend(verify_ext_ui_suite(
+                spec, orig, patched, key, flag_ram=flag_ram,
+                overdrive_en=overdrive_en, min_power=min_power,
+            ))
 
     # 5n) 三层抗重放（SPECK-64/128 12B 滚动码 + 白化 + 频偏 + 抗重放 UI 与 fallback 字库）专项验证
     if anti_replay:

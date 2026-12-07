@@ -2085,13 +2085,19 @@ def apply_keys(data: bytes, key: int, mode: str = "keybtn2",
                options: dict | None = None) -> tuple[bytes, list[dict]]:
     """core 补丁(KEY^eff_id) + 抗重放 12B + 物理按键注入 + 独立 KEY 设置格 + 常亮灯全16组 + v9.1.2，长度不变。"""
     key = common.validate_key(key)
-    norm = common.normalize_options(DEVICE, options)
+    norm = x3_family.normalize_x3_options(DEVICE, options)
     touch_ui = bool(norm.get("touch_ui", True))
     led_mgr = bool(norm.get("led_mgr", True))
     anti_replay = bool(norm.get("anti_replay", True) and UI_SPEC.has_anti_replay)
     tx_id = int(norm.get("tx_id", 0)) & 0x03
     usb_trigger = bool(norm.get("usb_trigger", True))
-    unlock_8192 = bool(norm.get("unlock_8192", False))
+    min_power = str(norm.get("min_power", "1024"))
+    if min_power not in ext_8192.X3_MIN_POWER_STOPS:
+        min_power = "1024"
+    n_stops, _max_code, bc_imm = ext_8192.X3_MIN_POWER_STOPS[min_power]
+    overdrive_lv = str(norm.get("overdrive_level", "1.1"))
+    overdrive_en = (overdrive_lv != "off")
+    use_ext8192 = (n_stops >= 5)
     flag_ram = UI_SPEC.persisted_key_ram if touch_ui else LEGACY_KEY_ON_FLAG_RAM
     _btn_cfg(mode)
     ar_send_addr = 0
@@ -2119,7 +2125,9 @@ def apply_keys(data: bytes, key: int, mode: str = "keybtn2",
     led_regions = (x3_family._led_patched_regions(
         UI_SPEC, touch_ui=touch_ui, led_mgr=led_mgr, key_page_addr=key_page_addr)
         if (led_mgr or touch_ui) else [])
-    ext_regions = x3_family._ext_ui_patched_regions(UI_SPEC, flag_ram=flag_ram)
+    ext_regions = x3_family._ext_ui_patched_regions(
+        UI_SPEC, flag_ram=flag_ram, overdrive_en=overdrive_en, min_stops=min(4, n_stops),
+    )
     ver_regions = x3_family._version_patched_regions(UI_SPEC)
     usb_regions = x3_family._usb_trigger_patched_regions(UI_SPEC) if usb_trigger else []
     extra_regions = btn_regions + ar_regions + ui_regions + led_regions + ext_regions + ver_regions + usb_regions
@@ -2143,11 +2151,23 @@ def apply_keys(data: bytes, key: int, mode: str = "keybtn2",
                       after[:4].hex(" ") + " …(%d B)" % len(after)),
             "desc": desc,
         })
+    if not use_ext8192 and bc_imm != 0x3B:
+        patched_bc = x3_family._patch_boot_clamp_minpwr(buf, UI_SPEC, bc_imm)
+        if patched_bc is not None:
+            bc_addr, bc_off_b = patched_bc
+            log.append({
+                "addr": bc_addr, "offset": bc_off_b,
+                "before": "3b", "after": "%02x" % bc_imm,
+                "desc": "boot_clamp_fn: 最低功率恢复上限收窄至 1/%s" % min_power,
+            })
     patched = bytes(buf)
-    if unlock_8192:
-        patched, log8 = ext_8192.apply_x3_8192(patched, UI_SPEC, flag_ram=flag_ram)
+    if use_ext8192:
+        patched, log8 = ext_8192.apply_x3_8192(
+            patched, UI_SPEC, flag_ram=flag_ram,
+            overdrive_en=overdrive_en, min_power=min_power,
+        )
         log.extend(log8)
-    if norm.get("overdrive_level") == "1.3":
+    if overdrive_lv == "1.3":
         buf_od = bytearray(patched)
         for desc in ext_8192.apply_x3_od13(buf_od, UI_SPEC):
             log.append({"addr": UI_SPEC.ext_inj_base, "offset": UI_SPEC.ext_inj_base - UI_SPEC.base,
@@ -2169,7 +2189,9 @@ def _unpatch_keys(patched: bytes, key: int, mode: str = "keybtn2",
                   flag_ram: int | None = None, touch_ui: bool = False,
                   led_mgr: bool = False,
                   anti_replay: bool = False, tx_id: int = 0,
-                  usb_trigger: bool = True) -> bytes:
+                  usb_trigger: bool = True,
+                  overdrive_en: bool = True,
+                  min_stops: int = 4) -> bytes:
     buf = bytearray(_unpatch_core_only(patched))
     ar_send_addr = 0
     ar_font_addr = 0
@@ -2200,7 +2222,8 @@ def _unpatch_keys(patched: bytes, key: int, mode: str = "keybtn2",
                 UI_SPEC, touch_ui=touch_ui, led_mgr=led_mgr, key_page_addr=key_page_addr):
             o = _off(addr)
             buf[o:o + len(before)] = before
-    for addr, before, _after, _desc in x3_family._ext_ui_patched_regions(UI_SPEC, flag_ram=flag_ram):
+    for addr, before, _after, _desc in x3_family._ext_ui_patched_regions(
+            UI_SPEC, flag_ram=flag_ram, overdrive_en=overdrive_en, min_stops=min_stops):
         o = _off(addr)
         buf[o:o + len(before)] = before
     for addr, before, _after, _desc in x3_family._version_patched_regions(UI_SPEC):
@@ -2210,6 +2233,7 @@ def _unpatch_keys(patched: bytes, key: int, mode: str = "keybtn2",
         for addr, before, _after, _desc in x3_family._usb_trigger_patched_regions(UI_SPEC):
             o = _off(addr)
             buf[o:o + len(before)] = before
+    x3_family._restore_boot_clamp_minpwr(buf, UI_SPEC)
     return bytes(buf)
 
 
@@ -2219,7 +2243,9 @@ def _key_expected_diff_offsets(key: int, mode: str = "keybtn2",
                                led_mgr: bool = False,
                                anti_replay: bool = False,
                                tx_id: int = 0,
-                               usb_trigger: bool = True) -> set:
+                               usb_trigger: bool = True,
+                               overdrive_en: bool = True,
+                               min_stops: int = 4) -> set:
     offs: set = set()
     regions = _btn_patched_regions(key, mode, flag_ram=flag_ram, sync_save=touch_ui)
     if usb_trigger:
@@ -2243,7 +2269,9 @@ def _key_expected_diff_offsets(key: int, mode: str = "keybtn2",
     if led_mgr or touch_ui:
         regions = regions + x3_family._led_patched_regions(
             UI_SPEC, touch_ui=touch_ui, led_mgr=led_mgr, key_page_addr=key_page_addr)
-    regions = regions + x3_family._ext_ui_patched_regions(UI_SPEC, flag_ram=flag_ram)
+    regions = regions + x3_family._ext_ui_patched_regions(
+        UI_SPEC, flag_ram=flag_ram, overdrive_en=overdrive_en, min_stops=min_stops,
+    )
     regions = regions + x3_family._version_patched_regions(UI_SPEC)
     for addr, before, after, _desc in regions:
         base_off = _off(addr)
@@ -3012,18 +3040,21 @@ def verify_keys(patched: bytes, key: int, mode: str = "keybtn2",
             led_mgr = (x3_family._decode_bw(UI_SPEC, patched, UI_SPEC.page_switch) == UI_SPEC.led_inj_base)
         anti_replay, tx_id = x3_family.detect_ar_from_image(UI_SPEC, patched)
         usb_trigger = x3_family.detect_usb_trigger_from_image(UI_SPEC, patched)
-        o_ext = _off(UI_SPEC.ext_inj_base)
-        unlock_8192 = bool(
-            ext_8192.MINPWR_ROLLER_OPTS_8192.encode("ascii") in patched[o_ext:o_ext + UI_SPEC.ext_inj_size]
-        )
+        min_power, overdrive_lv = x3_family.detect_power_range_from_image(UI_SPEC, patched)
     else:
-        norm = common.normalize_options(DEVICE, options)
+        norm = x3_family.normalize_x3_options(DEVICE, options)
         touch_ui = bool(norm.get("touch_ui", True))
         led_mgr = bool(norm.get("led_mgr", True))
         anti_replay = bool(norm.get("anti_replay", True) and UI_SPEC.has_anti_replay)
         tx_id = int(norm.get("tx_id", 0)) & 0x03
         usb_trigger = bool(norm.get("usb_trigger", True))
-        unlock_8192 = bool(norm.get("unlock_8192", False))
+        min_power = str(norm.get("min_power", "1024"))
+        if min_power not in ext_8192.X3_MIN_POWER_STOPS:
+            min_power = "1024"
+        overdrive_lv = str(norm.get("overdrive_level", "1.1"))
+    n_stops, _max_code, bc_imm = ext_8192.X3_MIN_POWER_STOPS[min_power]
+    overdrive_en = (overdrive_lv != "off")
+    use_ext8192 = (n_stops >= 5)
     flag_ram = UI_SPEC.persisted_key_ram if touch_ui else LEGACY_KEY_ON_FLAG_RAM
     cfg = _btn_cfg(mode)
     ar_send_addr = 0
@@ -3082,30 +3113,29 @@ def verify_keys(patched: bytes, key: int, mode: str = "keybtn2",
     orig = _unpatch_keys(patched, key, mode, flag_ram=flag_ram,
                          touch_ui=touch_ui, led_mgr=led_mgr,
                          anti_replay=anti_replay, tx_id=tx_id,
-                         usb_trigger=usb_trigger)
-    if unlock_8192:
+                         usb_trigger=usb_trigger,
+                         overdrive_en=overdrive_en, min_stops=min(4, n_stops))
+    if use_ext8192:
         orig_buf = bytearray(orig)
         o_ext = _off(UI_SPEC.ext_inj_base)
         orig_buf[o_ext:o_ext + UI_SPEC.ext_inj_size] = b"\xff" * UI_SPEC.ext_inj_size
-        bc_off = _off(UI_SPEC.boot_clamp_fn)
-        idx = orig_buf.find(bytes.fromhex("a3f13d004628"), bc_off, bc_off + 0x100)
-        if idx != -1:
-            orig_buf[idx + 4] = 0x3B
+        x3_family._restore_boot_clamp_minpwr(orig_buf, UI_SPEC)
         orig = bytes(orig_buf)
     results.append((common.sha256_hex(orig) == DEVICE["sha256"],
                     "还原原厂镜像 sha256 精确匹配（补丁区域外 0 改动）"))
-    if not unlock_8192:
+    if not use_ext8192 and bc_imm == 0x3B and overdrive_lv != "1.3":
         diffs = [i for i in range(len(patched)) if patched[i] != orig[i]]
         expected = (_expected_diff_offsets(key, flag_ram=flag_ram, led_mgr=led_mgr,
                                            anti_replay=anti_replay, ar_send_addr=ar_send_addr)
                     | _key_expected_diff_offsets(key, mode, flag_ram=flag_ram,
                                                  touch_ui=touch_ui, led_mgr=led_mgr,
                                                  anti_replay=anti_replay, tx_id=tx_id,
-                                                 usb_trigger=usb_trigger))
+                                                 usb_trigger=usb_trigger,
+                                                 overdrive_en=overdrive_en, min_stops=min(4, n_stops)))
         results.append((set(diffs) == expected,
-                        "与原厂差异 %d 字节，全部落在补丁区（越界 %d，touch_ui=%s, led_mgr=%s, anti_replay=%s, tx_id=%d, usb_trigger=%s）"
+                        "与原厂差异 %d 字节，全部落在补丁区（越界 %d，touch_ui=%s, led_mgr=%s, anti_replay=%s, tx_id=%d, usb_trigger=%s, min=1/%s, max=%s）"
                         % (len(diffs), len([d for d in diffs if d not in expected]),
-                           touch_ui, led_mgr, anti_replay, tx_id, usb_trigger)))
+                           touch_ui, led_mgr, anti_replay, tx_id, usb_trigger, min_power, overdrive_lv)))
     try:
         import unicorn  # noqa: F401
         uc_ver = getattr(unicorn, "__version__", "?")
@@ -3173,10 +3203,15 @@ def verify_keys(patched: bytes, key: int, mode: str = "keybtn2",
         results.extend(x3_family.verify_led_suite(
             UI_SPEC, patched, key, flag_ram=flag_ram, touch_ui=touch_ui,
             anti_replay=anti_replay, tx_id=tx_id))
-    if unlock_8192:
-        results.extend(ext_8192.verify_x3_8192(patched, UI_SPEC))
+    if use_ext8192:
+        results.extend(ext_8192.verify_x3_8192(
+            patched, UI_SPEC, overdrive_en=overdrive_en, min_power=min_power,
+        ))
     else:
-        results.extend(x3_family.verify_ext_ui_suite(UI_SPEC, orig, patched, key, flag_ram=flag_ram))
+        results.extend(x3_family.verify_ext_ui_suite(
+            UI_SPEC, orig, patched, key, flag_ram=flag_ram,
+            overdrive_en=overdrive_en, min_power=min_power,
+        ))
     if anti_replay:
         results.extend(x3_family.verify_ar_suite(
             UI_SPEC, patched, key, flag_ram=flag_ram,

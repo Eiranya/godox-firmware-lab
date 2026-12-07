@@ -639,7 +639,7 @@ def apply(data: bytes, key: int, mode: str = "keybtn",
     if mode == "fixed":
         return apply_fixed(data, key)
     key = common.validate_key(key)
-    norm = common.normalize_options(DEVICE, options)
+    norm = x3_family.normalize_x3_options(DEVICE, options)
     touch_ui = bool(norm.get("touch_ui", True))
     led_mgr = bool(norm.get("led_mgr", True))
     flag_ram = UI_SPEC.persisted_key_ram if touch_ui else LEGACY_KEY_ON_FLAG_RAM
