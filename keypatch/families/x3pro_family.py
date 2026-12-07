@@ -162,6 +162,7 @@ class X3ProExtras:
     dist_tick_orig: int = 0      # SetView_DistanceView vtable+0x24 原值（含 Thumb bit）
     dist_hl_bl2: int = 0         # SetView_DistanceView::vt+0x38 清除 Row 1 高亮的 4B `bl di_setsel_fn` 地址
     di_setsel_fn: int = 0        # DistanceItem::setSelected 地址
+    sv_setup_r4_delta: int = 0   # SetView::setupScreen 到达 sv_setup_tail 前 r4 相对 this 的偏移（S=0x3000, C/N/F/O=0）
 
 
 # ===========================================================================
@@ -2162,9 +2163,19 @@ def build_injection(spec: X3ProSpec, key: int, touch_ui: bool = True,
         a.pop(0x10, pc=True)
 
         # SetView::setupScreen 尾部钩子：设置第 15 项图标=2、click_id=17 与中/英文标题（锁频模式 / KEY Mode）
+        # 安全校验：核对原厂镜像 sv_setup_tail 前 36 B 内是否执行了 `add.w r4, r4, #0x3000` (04f54054，如 X3 Pro S)
+        _sv_orig = base_image if base_image is not None else _load_firmware_from_relpath(spec.image)
+        _sv_pre = bytes(_sv_orig[_off(spec, ex.sv_setup_tail - 0x24):_off(spec, ex.sv_setup_tail)])
+        _has_r4_add3000 = bytes.fromhex("04f54054") in _sv_pre
+        _expect_r4_delta = 0x3000 if _has_r4_add3000 else 0
+        if ex.sv_setup_r4_delta != _expect_r4_delta:
+            raise ValueError(
+                "%s sv_setup_r4_delta=0x%X 与原厂 SetView::setupScreen 尾部指令不符（应为 0x%X）"
+                % (spec.model, ex.sv_setup_r4_delta, _expect_r4_delta)
+            )
         a.label("inj_sv_setup_tail")
-        _emit_addr(6, 0x5800)
-        a.add_reg(6, 4, 6)           # r6 = item (SetView + 0x5800)
+        _emit_addr(6, 0x5800 - ex.sv_setup_r4_delta)
+        a.add_reg(6, 4, 6)           # r6 = item (SetView + 0x5800；S 版 r4=SetView+0x3000 故加 0x2800)
         a.mov(0, 6)
         a.movs(1, 2)                 # icon 2 (RF 无线图标)
         a.bl(ex.sv_item_set_icon)
@@ -2553,7 +2564,8 @@ def build_injection(spec: X3ProSpec, key: int, touch_ui: bool = True,
             a.strb(3, 1, 0)
             a.movs(3, 7)
             a.strb(3, 0, 0)             # [page_id_ram] = 7 (SetView_DistanceView)
-            a.b_w(ex.enc_clk_p1_tail)   # 清旋钮子索引并退出（r2=enc_state_ram）
+            a.mov(1, 2)                 # 同时置 r1=r2=enc_state_ram（C/S/F/O 尾用 strh [r1]，N 尾用 strh [r2]）
+            a.b_w(ex.enc_clk_p1_tail)   # 清旋钮子索引并退出
             a.label("ecp1_chk4")
             a.cmp_imm(3, 4)             # 原厂引闪距离 idx=4 -> page=7
             a.bne("ecp1_orig")
@@ -3997,7 +4009,10 @@ def _check_dedicated_key_ui_and_dist(spec: X3ProSpec, patched: bytes, key: int,
                     % (sv_item, item_vt, item_touch, item_xy & 0xFFFF, item_xy >> 16, item_cb, tick_cache,
                        ("scroll_add", sv_view + 0x98, sv_item) in sv_calls)))
 
-        # 2b) SetView::setupScreen tail (CN=0, EN=1)
+        # 2b) SetView::setupScreen 真实尾部指令段 -> inj_sv_setup_tail (CN=0, EN=1)
+        #     从原厂末尾收尾指令前起跑（S 版含 0x0808BE40 `add.w r4, r4, #0x3000`，其余含 6 条 strb [r5,...]），
+        #     确保任何编译器寄存器分配差异都会在 Unicorn 中立即暴露！
+        sv_setup_pre = ex.sv_setup_tail - (0x24 if ex.sv_setup_r4_delta else 0x1A)
         for lang_v, exp_cn, exp_en, exp_vis_cn, exp_vis_en in (
             (0, "锁频模式", "", 1, 0),
             (1, "", "KEY Mode", 0, 1),
@@ -4009,8 +4024,9 @@ def _check_dedicated_key_ui_and_dist(spec: X3ProSpec, patched: bytes, key: int,
             uc.mem_write(sp_s + 0x24 + 32, struct.pack("<I", sentinel | 1))
             uc.reg_write(UC_ARM_REG_SP, sp_s)
             uc.reg_write(UC_ARM_REG_R4, sv_view)
+            uc.reg_write(UC_ARM_REG_R5, sv_view + 0x3000)
             uc.reg_write(UC_ARM_REG_CPSR, 0x01000000)
-            uc.emu_start(ex.sv_setup_tail | 1, sentinel, count=20000)
+            uc.emu_start(sv_setup_pre | 1, sentinel, count=20000)
             got_cn = _read_u16(sv_item + 0x3AC)
             got_en = _read_u16(sv_item + 0x384)
             v_en = uc.mem_read(sv_item + 0x1B1, 1)[0]
@@ -4018,11 +4034,13 @@ def _check_dedicated_key_ui_and_dist(spec: X3ProSpec, patched: bytes, key: int,
             ok_st = (
                 ("set_icon", sv_item, 2) in sv_calls
                 and ("set_cid", sv_item, 17) in sv_calls
+                and ("inv", sv_item + 0x18C) in sv_calls
+                and ("inv", sv_item + 0x1D8) in sv_calls
                 and v_cn == exp_vis_cn and v_en == exp_vis_en
                 and (got_cn == exp_cn if lang_v == 0 else got_en == exp_en)
             )
-            out.append((ok_st, "SetView::setupScreen(%s): cid=17 icon=2 vis=(cn:%d,en:%d) txt=%r"
-                        % ("中文" if lang_v == 0 else "English", v_cn, v_en,
+            out.append((ok_st, "SetView::setupScreen(%s, r4_delta=0x%X): cid=17 icon=2 item=0x%08X vis=(cn:%d,en:%d) txt=%r"
+                        % ("中文" if lang_v == 0 else "English", ex.sv_setup_r4_delta, sv_item, v_cn, v_en,
                            got_cn if lang_v == 0 else got_en)))
     finally:
         uc.hook_del(h_sv)
@@ -4308,23 +4326,27 @@ def _check_dedicated_key_ui_and_dist(spec: X3ProSpec, patched: bytes, key: int,
         finally:
             uc.hook_del(h_svhl)
 
-        # 6c) Encoder_Click page=1 旋钮按下确认：idx=14 -> KEY_PAGE=1 & page=7；idx=4 -> KEY_PAGE=0 走原厂引闪距离
+        # 6c) Encoder_Click page=1 旋钮按下确认：idx=14 -> KEY_PAGE=1 & page=7 且全程跑完 enc_clk_p1_tail 清零旋钮状态；idx=4 -> KEY_PAGE=0 走原厂引闪距离
         p1_clk_fn = struct.unpack_from("<I", patched, _off(spec, ex.enc_clk_p1_slot))[0] & ~1
         page_ram = 0x20000087
         uc.mem_write(page_ram, b"\x01")
-        uc.mem_write(ex.enc_state_ram, bytes([0, 14]))
+        uc.mem_write(ex.enc_state_ram, bytes([1, 14]))
+        uc.mem_write(ex.enc_sub_ram, b"\x01")
         uc.mem_write(KEY_PAGE_FLAG_RAM, b"\x00")
         uc.mem_write(KEY_UI_READY_RAM, b"\x01")
+        uc.mem_write(KEY_DIST_ENC_REQ_RAM, b"\x02")
         uc.reg_write(UC_ARM_REG_SP, stack_top)
         uc.reg_write(UC_ARM_REG_R0, page_ram)
         uc.reg_write(UC_ARM_REG_CPSR, 0x01000000)
-        uc.emu_start(p1_clk_fn | 1, ex.enc_clk_p1_tail, count=200)
+        uc.emu_start(p1_clk_fn | 1, ex.enc_clk_ret, count=200)
         ok_ec1_14 = (
-            (uc.reg_read(UC_ARM_REG_PC) & ~1) == ex.enc_clk_p1_tail
+            (uc.reg_read(UC_ARM_REG_PC) & ~1) == ex.enc_clk_ret
             and uc.mem_read(page_ram, 1)[0] == 7
             and uc.mem_read(KEY_PAGE_FLAG_RAM, 1)[0] == 1
             and uc.mem_read(KEY_UI_READY_RAM, 1)[0] == 0
-            and uc.reg_read(UC_ARM_REG_R2) == ex.enc_state_ram
+            and uc.mem_read(KEY_DIST_ENC_REQ_RAM, 1)[0] == 0
+            and struct.unpack("<H", uc.mem_read(ex.enc_state_ram, 2))[0] == 0
+            and uc.mem_read(ex.enc_sub_ram, 1)[0] == 0
         )
         # idx=4 (原厂引闪距离)
         uc.mem_write(ex.enc_state_ram, bytes([0, 4]))

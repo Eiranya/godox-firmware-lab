@@ -201,6 +201,7 @@ SPEC = x3pro_family.X3ProSpec(
         dist_tick_orig=0x0804F705,
         dist_hl_bl2=0x08088DF8,
         di_setsel_fn=0x0807B018,
+        sv_setup_r4_delta=0x3000,
     ),
 )
 
