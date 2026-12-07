@@ -348,9 +348,15 @@ class StudioApiTest(unittest.TestCase):
         self.assertEqual(x3u["proto_version"], 1)
         self.assertEqual(len(x3u["items"]), 6)
 
+        x3c_item = next((it for it in x3u["items"] if it.get("model") == "x3c"), None)
+        self.assertIsNotNone(x3c_item)
         status, bin_raw, _ = request(self.port, "/api/x3-usb/download/x3c")
-        self.assertEqual(status, 200)
-        self.assertEqual(len(bin_raw), 1021468)
+        if x3c_item.get("available"):
+            self.assertEqual(status, 200)
+            self.assertEqual(len(bin_raw), 1021468)
+        else:
+            # CI 仓库不含原厂固件，无本地预生成固件时接口应明确返回 404
+            self.assertEqual(status, 404)
 
     def test_unknown_api(self):
         status, parsed, _, _ = jrequest(self.port, "/api/nope")

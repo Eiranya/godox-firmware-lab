@@ -1598,16 +1598,24 @@ SPEC = cm0_flash.Cm0FlashSpec(
 
 def apply(data: bytes, key: int, options: dict | None = None) -> tuple[bytes, list[dict]]:
     norm = common.normalize_options(DEVICE, options)
+    eff_od11 = bool(norm.get("overdrive_11", True)) and norm.get("overdrive_level") != "off"
+    eff_ar = bool(norm.get("anti_replay", True))
     if norm.get("unlock_8192"):
-        base_opts = {**norm, "unlock_1024": True, "overdrive_11": True,
-                     "ui_redesign": True, "anti_replay": True}
+        base_opts = {
+            **norm,
+            "unlock_1024": True,
+            "overdrive_11": eff_od11,
+            "anti_replay": eff_ar,
+        }
         patched, log = cm0_flash.apply(SPEC, data, key, options=base_opts)
-        patched, log8 = ext_8192.apply_ad200a_8192(patched)
+        patched, log8 = ext_8192.apply_ad200a_8192(
+            patched, overdrive_11=eff_od11, anti_replay=eff_ar,
+        )
         log.extend(log8)
     else:
-        eff_opts = ({**norm, "overdrive_11": False} if norm.get("overdrive_level") == "off" else options)
+        eff_opts = ({**norm, "overdrive_11": False} if not eff_od11 else options)
         patched, log = cm0_flash.apply(SPEC, data, key, options=eff_opts)
-    if (norm.get("overdrive_11") or norm.get("unlock_8192")) and norm.get("overdrive_level") == "1.3":
+    if eff_od11 and norm.get("overdrive_level") == "1.3":
         buf_od = bytearray(patched)
         for desc in ext_8192.apply_ad200a_od13(buf_od):
             log.append({"addr": 0x0800D280, "offset": 0x0800D280 - SPEC.base,
@@ -1620,15 +1628,21 @@ def verify(patched: bytes, key: int, options: dict | None = None) -> list[tuple[
     if options is not None:
         norm = common.normalize_options(DEVICE, options)
         unlock_8192 = bool(norm.get("unlock_8192", False))
+        eff_od11 = bool(norm.get("overdrive_11", True)) and norm.get("overdrive_level") != "off"
+        eff_ar = bool(norm.get("anti_replay", True))
         eff_opts = ({**norm, "overdrive_11": False}
-                    if (not unlock_8192 and norm.get("overdrive_level") == "off") else options)
+                    if (not unlock_8192 and not eff_od11) else options)
     else:
         unlock_8192 = (patched[0x080050B4 - SPEC.base] == ext_8192.PWR_MIN_8192)
+        eff_od11 = None
+        eff_ar = None
         eff_opts = None
     if unlock_8192:
         res8 = [(len(patched) == SPEC.image_size,
                  "固件长度 %d 字节（应为 %d，原位补丁）" % (len(patched), SPEC.image_size))]
-        res8.extend(ext_8192.verify_ad200a_8192(patched))
+        res8.extend(ext_8192.verify_ad200a_8192(
+            patched, overdrive_11=eff_od11, anti_replay=eff_ar,
+        ))
         return res8
     is_od13, patched_chk, od13_res = ext_8192.check_and_revert_ad200a_od13(patched)
     if is_od13:

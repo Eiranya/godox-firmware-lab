@@ -742,10 +742,15 @@
     var u = (state.flasher && state.flasher.unified) || {};
     var mp = String(u.min_power || '1024');
     var xp = String(u.max_power || '1.1');
+    var isExpMin = (mp === '2048' || mp === '4096' || mp === '8192');
     var minEl = $('opt-min-power');
     var maxEl = $('opt-max-power');
     var badgeEl = $('opt-pwr-range-badge');
-    if (minEl && minEl.value !== mp) minEl.value = mp;
+    var warn8192 = $('opt-8192-warn');
+    if (minEl) {
+      if (minEl.value !== mp) minEl.value = mp;
+      minEl.classList.toggle('is-danger', isExpMin);
+    }
     if (maxEl) {
       if (maxEl.value !== xp) maxEl.value = xp;
       maxEl.classList.toggle('is-danger', xp === '1.3');
@@ -754,8 +759,9 @@
       var minTxt = mp === 'stock' ? '1/256' : ('1/' + mp);
       var maxTxt = xp === 'stock' ? '1/1' : (xp + '/1');
       badgeEl.textContent = minTxt + ' ~ ' + maxTxt;
-      badgeEl.classList.toggle('is-danger', xp === '1.3');
+      badgeEl.classList.toggle('is-danger', xp === '1.3' || isExpMin);
     }
+    if (warn8192) warn8192.classList.toggle('hidden', !isExpMin);
   }
 
   function setGlobalPowerRange(minP, maxP) {
@@ -839,6 +845,8 @@
       '</div>' +
       groups.map(function (g) {
         var hasOd13 = false;
+        var has8192Flash = false;
+        var has8192Trig = false;
         var rows = g.opts.map(function (opt) {
           var oid = optionIdOf(opt);
           var label = opt.label || opt.title || opt.name || oid;
@@ -846,6 +854,8 @@
           var defVal = optionDefaultOf(opt);
           var curVal = getDeviceOptionValue(g.dev.id, opt);
           if (oid === 'overdrive_level' && String(curVal) === '1.3') hasOd13 = true;
+          if (oid === 'unlock_8192' && !!curVal) has8192Flash = true;
+          if (oid === 'min_power' && (String(curVal) === '2048' || String(curVal) === '4096' || String(curVal) === '8192')) has8192Trig = true;
           var isChoice = Array.isArray(opt.choices) && opt.choices.length > 0;
           var isBool = !isChoice && (opt.type === 'bool' || opt.type === 'boolean' || typeof defVal === 'boolean');
           var controlHtml = '';
@@ -879,8 +889,13 @@
             '</label>';
         }).join('');
         var od13Warn = hasOd13
-          ? '<div class="dev-opt-danger-note">' + ico('alert', 13) + ' 1.3/1 娱乐超频：拉长 IGBT 导通压榨余电，严禁高频连闪，烧机自负。</div>'
+          ? '<div class="dev-opt-danger-note" role="alert">' + ico('alert', 13) + ' <strong>1.3/1 娱乐超频提醒：</strong>拉长 IGBT 导通压榨余电，严禁高频连闪，烧机自负。</div>'
           : '';
+        var p8192Warn = has8192Flash
+          ? '<div class="dev-opt-danger-note" role="alert">' + ico('alert', 13) + ' <strong>1/4096 &amp; 1/8192 实验功能特殊提醒：</strong>极短微脉宽逼近硬件与灯管极限。若刷入后出现黑屏不开机、仅响一声无显示、按键无响应或屏幕背面芯片位置异常发热，请<strong>立即拔出电池彻底断电</strong>（切勿持续通电以防损坏主板），随后改刷关闭 1/8192 的稳定固件或原厂固件，风险自担。</div>'
+          : (has8192Trig
+            ? '<div class="dev-opt-danger-note" role="alert">' + ico('alert', 13) + ' <strong>1/2048~1/8192 实验档位提醒：</strong>需搭配支持对应档位的闪光灯实验固件；灯端试刷如遇黑屏或主板发热请立即拔电池断电并回刷稳定版。</div>'
+            : '');
         return '' +
           '<div class="dev-options-card">' +
             '<div class="dev-options-card-head">' +
@@ -889,6 +904,7 @@
             '</div>' +
             '<div class="switch-list">' + rows + '</div>' +
             od13Warn +
+            p8192Warn +
           '</div>';
       }).join('');
 
@@ -918,7 +934,9 @@
           if (!val) setDeviceOptionValue(did, 'overdrive_level', 'off');
           else if (curLv === 'off') setDeviceOptionValue(did, 'overdrive_level', '1.1');
         }
-        if (oid === 'overdrive_level' || oid === 'overdrive_11') renderDeviceOptions();
+        if (oid === 'overdrive_level' || oid === 'overdrive_11' || oid === 'unlock_8192' || oid === 'min_power') {
+          renderDeviceOptions();
+        }
       });
     });
     updateOptionSummary();
@@ -3495,12 +3513,18 @@
     var keyRow = $('fl-direct-key-row');
     var chips = $('fl-feature-chips');
     var odWarn = $('fl-cfg-od-warn');
+    var p8192Warn = $('fl-cfg-8192-warn');
 
     if (watchEl) watchEl.checked = !!state.flasher.watchUsb;
     if (autoEl) autoEl.checked = !!state.flasher.autoFlash;
     if (keyEl && keyEl.value !== (state.flasher.directKey || '')) keyEl.value = state.flasher.directKey || '';
     var u = state.flasher.unified || {};
-    if (minPwrEl) minPwrEl.value = String(u.min_power || '1024');
+    var curMin = String(u.min_power || '1024');
+    var isExpMin = (curMin === '2048' || curMin === '4096' || curMin === '8192');
+    if (minPwrEl) {
+      minPwrEl.value = curMin;
+      minPwrEl.classList.toggle('is-danger', isExpMin);
+    }
     if (maxPwrEl) {
       maxPwrEl.value = String(u.max_power || '1.1');
       maxPwrEl.classList.toggle('is-danger', u.max_power === '1.3');
@@ -3515,6 +3539,7 @@
     if (keyRow) keyRow.classList.toggle('hidden', isStock);
     if (chips) chips.classList.toggle('hidden', isStock);
     if (odWarn) odWarn.classList.toggle('hidden', isStock || u.max_power !== '1.3');
+    if (p8192Warn) p8192Warn.classList.toggle('hidden', isStock || !isExpMin);
     Array.prototype.forEach.call(document.querySelectorAll('[data-fl-kind]'), function (b) {
       b.classList.toggle('is-active', b.getAttribute('data-fl-kind') === state.flasher.directKind);
     });
@@ -3744,9 +3769,10 @@
     var minP = u.min_power || '1024';
     if (has.min_power) {
       var x3Min = (minP === 'stock') ? '256' : minP;
-      caps.push({ text: '1/' + x3Min, cls: x3Min === '256' ? '' : 'is-pwr' });
+      var x3Cls = (x3Min === '2048' || x3Min === '4096' || x3Min === '8192') ? 'is-hot' : (x3Min === '256' ? '' : 'is-pwr');
+      caps.push({ text: '1/' + x3Min, cls: x3Cls });
     } else if ((minP === '2048' || minP === '4096' || minP === '8192') && has.unlock_8192) {
-      caps.push({ text: '1/8192', cls: 'is-pwr' });
+      caps.push({ text: '1/8192 实验', cls: 'is-hot' });
     } else if ((minP === '2048' || minP === '4096' || minP === '8192' || minP === '1024') && has.unlock_1024) {
       caps.push({ text: '1/1024', cls: 'is-pwr' });
     } else if (minP === '512' && has.unlock_512) {

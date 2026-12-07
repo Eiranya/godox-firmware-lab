@@ -2479,8 +2479,12 @@ def apply(data: bytes, key: int, options: dict | None = None) -> tuple[bytes, li
     opts = common.normalize_options(DEVICE, options)
     unlock_8192 = bool(opts.get("unlock_8192", False))
     if unlock_8192:
+        # 1/8192 复用 CAVE_MD1 钩子与 CC_INIT 尾洞，基础层必须启用 overdrive_11 + anti_replay；
+        # 当用户把最高功率选为 off 时，不能让 _all_patches 跳过 CAVE_MD1 入口（否则 1/1 脉宽越界成垃圾值）。
+        eff_lv = "1.3" if opts.get("overdrive_level") == "1.3" else "1.1"
         opts = {**opts, "unlock_512": True, "unlock_1024": True,
-                "overdrive_11": True, "ui_redesign": True, "anti_replay": True}
+                "overdrive_11": True, "overdrive_level": eff_lv,
+                "ui_redesign": True, "anti_replay": True}
     elif opts.get("overdrive_level") == "off":
         opts = {**opts, "overdrive_11": False}
 

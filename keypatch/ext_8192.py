@@ -48,16 +48,17 @@ X3_MIN_POWER_OPTION = {
     "description": (
         "自定义机内 Min.Power 滚轮与功率调节可下探的最低档位："
         "【1/256】为原厂默认范围；【1/512】【1/1024】适配多数增强灯固件（默认 1/1024）；"
-        "【1/2048 / 1/4096 / 1/8192】为实验性超低功率档位（小数 -1.0~-3.0），需搭配支持对应档位的闪光灯固件。"
+        "【1/2048 / 1/4096 / 1/8192】为高风险实验性超低功率档位（小数 -1.0~-3.0），需搭配支持对应档位的闪光灯固件；"
+        "灯端试刷如遇黑屏不开机或芯片位置发热，请立即拔电池断电并回刷稳定版。"
     ),
     "type": "enum",
     "choices": [
         {"value": "256", "label": "1/256（原厂范围）"},
         {"value": "512", "label": "1/512"},
         {"value": "1024", "label": "1/1024（默认）"},
-        {"value": "2048", "label": "1/2048（实验）"},
-        {"value": "4096", "label": "1/4096（实验）"},
-        {"value": "8192", "label": "1/8192（实验）"},
+        {"value": "2048", "label": "1/2048（实验·高风险）"},
+        {"value": "4096", "label": "1/4096（实验·高风险）"},
+        {"value": "8192", "label": "1/8192（实验·高风险）"},
     ],
     "default": "1024",
     "filename_tag": {
@@ -74,13 +75,14 @@ UNLOCK_8192_OPTION = {
     "id": "unlock_8192",
     "label": "实验：解锁 1/4096 & 1/8192 超低功率（含 1/2048）",
     "description": (
-        "在 1/1024 基础上进一步下探至 1/2048 (0x6E) / 1/4096 (0x78) / 1/8192 (0x82)，"
-        "X3 滚轮与屏幕完整显示 1/2048~1/8192（小数 -1.0~-3.0），AD100 Pro OLED 清晰显示 4 位数（最低 14us），"
-        "AD200 Pro / VerA 段码屏显示 1/048、1/096、1/192（4 灯头自适应缩放，最低 22/26/75/64us，HSS/热累计防越界）。"
-        "注：极短脉宽接近灯管起弧下限，实拍如遇老灯管偶发漏闪建议止步 1/4096。"
+        "高风险实验功能：在 1/1024 基础上进一步下探至 1/2048 (0x6E) / 1/4096 (0x78) / 1/8192 (0x82)，"
+        "AD100 Pro OLED 清晰显示 4 位数（最低 14us），AD200 / AD200 Pro / VerA 段码屏显示 1/048、1/096、1/192（最低 22~75us）。"
+        "【特殊安全提醒】极短微脉宽逼近硬件与灯管极限；若刷入后出现黑屏不开机、仅响一声无显示、按键无响应或屏幕背面芯片位置异常发热，"
+        "请立即拔出电池彻底断电（切勿持续通电以防损坏主板），随后改刷关闭 1/8192 的稳定固件或原厂固件，一切风险自担。"
     ),
     "type": "bool",
     "default": False,
+    "risk": "high",
     "filename_tag": {True: "8192", False: ""},
 }
 
@@ -1398,7 +1400,17 @@ def verify_ad200_8192(patched: bytes) -> list[tuple[bool, str]]:
 # ===========================================================================
 # 4. Godox AD200 Pro Version A
 # ===========================================================================
-def apply_ad200a_8192(base_patched: bytes) -> tuple[bytes, list[dict]]:
+# 0x0800D580..0x0800D61F (160 B) 由抗重放 AR_AUX_CAVE 占用（CC2500_Init / SetChannel 开机必调）；
+# 0x0800D624..0x0800D687 (100 B) 为永久失活色温表尾端零填充空闲区，与 AR_AUX_CAVE 零重叠。
+_AD200A_P8192_CAVE = 0x0800D624
+
+
+def apply_ad200a_8192(
+    base_patched: bytes,
+    *,
+    overdrive_11: bool = True,
+    anti_replay: bool = True,
+) -> tuple[bytes, list[dict]]:
     from devices import ad200a
     from families import cm0_flash
     buf = bytearray(base_patched)
@@ -1413,6 +1425,26 @@ def apply_ad200a_8192(base_patched: bytes) -> tuple[bytes, list[dict]]:
     a.emit(cm0_flash.t_ldrb_reg(0, 3, 0)); a.emit(cm0_flash.t_cmp_imm(0, 0x50))
     a.branch("bls", "th_ok"); a.emit(cm0_flash.t_movs_imm(0, 0x50))
     a.label("th_ok"); a.emit(cm0_flash.t_ldrb_reg(0, 1, 0)); a.emit(cm0_flash.t_bx_lr())
+
+    if not overdrive_11:
+        # 关闭 1.1/1 时，0x0800B2DA 需回调 _CAVE_BASE 内的 rf 限幅子程序（上限放开至 0x82）
+        a.label("rf")
+        a.emit(cm0_flash.t_uxtb(1, 0))
+        a.emit(cm0_flash.t_cmp_imm(1, 0x68))
+        a.branch("beq", "rf_m")
+        a.emit(cm0_flash.t_movs_imm(1, 0x50))
+        a.branch("b", "rf_chk")
+        a.label("rf_m")
+        a.emit(cm0_flash.t_movs_imm(1, PWR_MIN_8192))
+        a.label("rf_chk")
+        a.emit(cm0_flash.t_strb_reg(2, 0, 6))
+        a.emit(cm0_flash.t_cmp_reg(2, 1))
+        a.branch("bls", "rf_ret")
+        a.emit(cm0_flash.t_cmp_imm(2, 0xFF))
+        a.branch("beq", "rf_ret")
+        a.emit(cm0_flash.t_strb_reg(1, 0, 6))
+        a.label("rf_ret")
+        a.emit(cm0_flash.t_bx_lr())
 
     a.label("disp")
     a.emit(cm0_flash.t_uxtb(0, 0)); a.emit(cm0_flash.t_cmp_imm(0, 13))
@@ -1433,7 +1465,7 @@ def apply_ad200a_8192(base_patched: bytes) -> tuple[bytes, list[dict]]:
         1, 6, 0,  8, 0, 0,  4, 0, 0,  2, 0, 0,  1, 0, 0,
     ]))
     cave_blob = a.finish()
-    assert len(cave_blob) <= len(ad200a._CAVE_ORIG_196)
+    assert len(cave_blob) <= len(ad200a._CAVE_ORIG_196), len(cave_blob)
     _put(ad200a._CAVE_BASE, cave_blob)
     labels = dict(a.labels)
 
@@ -1443,10 +1475,21 @@ def apply_ad200a_8192(base_patched: bytes) -> tuple[bytes, list[dict]]:
     a_dp.branch("beq", 0x080051AC); a_dp.branch("b", 0x08005148); a_dp.emit(cm0_flash.t_nop())
     _put(0x08005104, a_dp.finish())
 
-    for addr, _orig_b, new_b, _desc in ad200a._build_od11_patches(PWR_MIN_8192, has_power_tier=True):
-        _put(addr, new_b)
+    if overdrive_11:
+        for addr, _orig_b, new_b, _desc in ad200a._build_od11_patches(PWR_MIN_8192, has_power_tier=True):
+            _put(addr, new_b)
+    else:
+        a_rf = cm0_flash.Asm(0x0800B2DA)
+        a_rf.bl(labels["rf"])
+        a_rf.branch("b", 0x0800B356)
+        while len(a_rf.code) < 16:
+            a_rf.emit(cm0_flash.t_nop())
+        _put(0x0800B2DA, a_rf.finish())
+        for addr in (0x080045E0, 0x0800AB42):
+            assert buf[addr - BASE] == 0x64, f"unexpected byte at 0x{addr:08X}: 0x{buf[addr - BASE]:02X}"
+            buf[addr - BASE] = PWR_MIN_8192
 
-    P8192_CAVE = 0x0800D580
+    P8192_CAVE = _AD200A_P8192_CAVE
     ap = cm0_flash.Asm(P8192_CAVE)
     ap.label("lookup_8192")
     ap.emit(cm0_flash.t_movs_imm(2, 0))
@@ -1478,11 +1521,23 @@ def apply_ad200a_8192(base_patched: bytes) -> tuple[bytes, list[dict]]:
     ap.align4()
     ap.label("lit_ttl0"); ap.word(ad200a._TTL_HEAD0_1024)
     p8_blob = ap.finish()
-    assert len(p8_blob) <= 266
+    assert P8192_CAVE + len(p8_blob) <= 0x0800D688, (hex(P8192_CAVE), len(p8_blob))
+    if anti_replay:
+        # 严格校验绝不覆写 AR_AUX_CAVE (0x0800D580..0x0800D61F)
+        cur_tail = bytes(buf[P8192_CAVE - BASE:P8192_CAVE - BASE + len(p8_blob)])
+        assert cur_tail == b"\x00" * len(p8_blob), (
+            f"AD200Pro VerA 1/8192 代码洞 0x{P8192_CAVE:08X} 与抗重放区重叠! cur={cur_tail[:16].hex(' ')}"
+        )
     _put(P8192_CAVE, p8_blob)
 
     am = cm0_flash.Asm(0x0800617E)
-    am.emit(cm0_flash.t_push(0, lr=True)); am.bl(P8192_CAVE); am.bl(ad200a._OD11_CAVE_BASE); am.emit(cm0_flash.t_pop(0, pc=True))
+    am.emit(cm0_flash.t_push(0, lr=True))
+    am.bl(P8192_CAVE)
+    if overdrive_11:
+        am.bl(ad200a._OD11_CAVE_BASE)
+    else:
+        am.emit(cm0_flash.t_nop()); am.emit(cm0_flash.t_nop())
+    am.emit(cm0_flash.t_pop(0, pc=True))
     _put(0x0800617E, am.finish())
 
     at = cm0_flash.Asm(0x08004B2E)
@@ -1496,23 +1551,77 @@ def apply_ad200a_8192(base_patched: bytes) -> tuple[bytes, list[dict]]:
     return bytes(buf), [{
         "addr": P8192_CAVE,
         "offset": P8192_CAVE - BASE,
-        "before": "0xFF (%d B)" % len(p8_blob),
+        "before": "0x00 (%d B)" % len(p8_blob),
         "after": "1/8192 cave (%d B)" % len(p8_blob),
-        "desc": "实验：解锁 AD200Pro VerA 4 灯头 1/2048~1/8192 + 段码 1/048,1/096,1/192",
+        "desc": "实验：解锁 AD200Pro VerA 4 灯头 1/2048~1/8192 + 段码 1/048,1/096,1/192（避让 0x0800D580 抗重放区）",
     }]
 
 
-def verify_ad200a_8192(patched: bytes) -> list[tuple[bool, str]]:
+def verify_ad200a_8192(
+    patched: bytes,
+    *,
+    overdrive_11: bool | None = None,
+    anti_replay: bool | None = None,
+) -> list[tuple[bool, str]]:
     from devices import ad200a
     from families import cm0_flash
-    b_lim = patched[0x080050B4 - ad200a.SPEC.base]
-    static_res = [(b_lim == PWR_MIN_8192,
-                   "AD200Pro VerA 1/8192 静态检查：功率下限 0x080050B4 = 0x%02X（期望 0x82）" % b_lim)]
+    BASE = ad200a.SPEC.base
+    b_lim = patched[0x080050B4 - BASE]
+    if overdrive_11 is None:
+        # 0x08006184: 开启 1.1/1 时为 BL _OD11_CAVE_BASE，关闭时为双 NOP (00 bf 00 bf)
+        overdrive_11 = (patched[0x08006184 - BASE:0x08006188 - BASE] != b"\x00\xbf\x00\xbf")
+    if anti_replay is None:
+        anti_replay = (patched[0x0800CEA1 - BASE] == 0x02)
+    static_res = [
+        (b_lim == PWR_MIN_8192,
+         "AD200Pro VerA 1/8192 静态检查：功率下限 0x080050B4 = 0x%02X（期望 0x82）" % b_lim),
+    ]
+    if anti_replay:
+        # 严检 0x0800D580 AR_AUX_CAVE 完整无损（绝不被 8192 覆盖导致开机硬错）
+        ar_hdr = patched[0x0800D580 - BASE:0x0800D584 - BASE]
+        ar_setch_hdr = patched[0x0800D59E - BASE:0x0800D5A0 - BASE]
+        static_res.append((
+            ar_hdr != b"\x00\x22\x02\x29" and ar_setch_hdr == b"\xf0\xb5",
+            "AD200Pro VerA 1/8192 防冲突检查：0x0800D580 抗重放启动区完好无损（AR_AUX 与 0x0800D624 零重叠）",
+        ))
     try:
-        from unicorn.arm_const import UC_ARM_REG_R0
+        from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_MODE_MCLASS, UC_HOOK_CODE
+        from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_SP, UC_ARM_REG_LR, UC_ARM_REG_PC
     except Exception:  # noqa: BLE001
         static_res.append((True, "警告: 当前 Python 未安装 unicorn，跳过 1/8192 模拟执行验证（静态检查已通过）"))
         return static_res
+
+    # 1) 启动关键路径 Unicorn 实测：CC2500_Init / SetChannel / SyncFn 在 flag=0/1/2 均零硬错完整返回
+    sp = ad200a.SPEC
+    ar = sp.anti_replay
+    stubs_a = {sp.write_reg, sp.write_cmd, sp.delay_us, ar.write_fifo_fn, ar.read_fifo_fn}
+    boot_ok = True
+    SENT = 0x20000F00
+    for flag in (0, 1, 2):
+        uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
+        uc.mem_map(0x08000000, 0x20000); uc.mem_write(BASE, patched)
+        uc.mem_map(0x20000000, 0x4000)
+        uc.mem_map(0x40000000, 0x10000000)
+        uc.mem_map(0x50000000, 0x100000)
+        uc.mem_write(SENT, b"\xfe\xe7")
+        uc.mem_write(sp.key_flag_addr, bytes([flag]))
+        hit_p8 = [False]
+        def _hk(u, addr, _sz, _):
+            if _AD200A_P8192_CAVE <= addr < 0x0800D688:
+                hit_p8[0] = True
+            if addr in stubs_a:
+                u.reg_write(UC_ARM_REG_PC, u.reg_read(UC_ARM_REG_LR) | 1)
+        uc.hook_add(UC_HOOK_CODE, _hk)
+        for fn in (ar.cc_init_fn, ar.set_ch_fn, sp.sync_fn):
+            uc.reg_write(UC_ARM_REG_SP, 0x20003800)
+            uc.reg_write(UC_ARM_REG_LR, SENT | 1)
+            uc.reg_write(UC_ARM_REG_R0, 5)
+            uc.emu_start(fn | 1, SENT, count=50000)
+            if (uc.reg_read(UC_ARM_REG_PC) & ~1) != SENT or uc.reg_read(UC_ARM_REG_SP) != 0x20003800 or hit_p8[0]:
+                boot_ok = False
+    static_res.append((boot_ok, "Unicorn 启动链实测：CC2500_Init / SetChannel / SyncFn (flag=0/1/2) 全返回且零串入 1/8192 洞"))
+
+    # 2) 4 灯头 1/8192~1/1 脉宽实测
     heads = [
         ("H0", 0, 0, {0x82: 22, 0x78: 28, 0x6E: 35, 0x64: 42, 0x00: 5300}),
         ("H1", 2, 0, {0x82: 26, 0x78: 34, 0x6E: 42, 0x64: 50, 0x00: 5000}),
@@ -1531,16 +1640,19 @@ def verify_ad200a_8192(patched: bytes) -> list[tuple[bool, str]]:
         if got != exp:
             ok_all = False
         summary.append(f"{name}:{got[0x82]}/{got[0x78]}/{got[0x6E]}/{got[0x64]}us")
+    static_res.append((ok_all, "Unicorn 1/8192 4灯头脉宽: " + ", ".join(summary)))
+
     ram_od = {0x2000004A: b"\x00", 0x20000068: b"\x00", 0x2000000A: b"\x00",
               0x2000000C: b"\x00", 0x20000041: b"\x01", 0x2000034B: b"\x00", ad200a._OD11_BASE: b"\x01"}
     pw_od = cm0_flash.run_uc_call(patched, 0x08006154, ram_init=ram_od).reg_read(UC_ARM_REG_R0) & 0xFFFF
-    is_od13 = bytes.fromhex("11214843") in patched[0x0800D280 - 0x08003000:0x0800D280 - 0x08003000 + 448]
-    want_od = (5300 * (17 if is_od13 else 13)) >> 3
-    od_tag = "1.3/1" if is_od13 else "1.1/1"
-    return [
-        (ok_all, "Unicorn 1/8192 4灯头脉宽: " + ", ".join(summary)),
-        (pw_od == want_od, f"Unicorn 1/8192 {od_tag} 满放脉宽 H0={pw_od}us"),
-    ]
+    if overdrive_11:
+        is_od13 = bytes.fromhex("11214843") in patched[0x0800D280 - BASE:0x0800D280 - BASE + 448]
+        want_od = (5300 * (17 if is_od13 else 13)) >> 3
+        od_tag = "1.3/1" if is_od13 else "1.1/1"
+        static_res.append((pw_od == want_od, f"Unicorn 1/8192 {od_tag} 满放脉宽 H0={pw_od}us"))
+    else:
+        static_res.append((pw_od == 5300, f"Unicorn 1/8192 关闭超频(1/1 原厂) H0={pw_od}us (期望 5300us)"))
+    return static_res
 
 
 # ===========================================================================
