@@ -109,7 +109,7 @@ def _cmd_flash(args: argparse.Namespace) -> int:
     print(f"[固件] {fw.filename} | 协议={fw.protocol} ({fw.format_id}) | 净负载={fw.payload_size:,} B")
 
     if args.dry_run and not args.device:
-        devices = scan_devices(probe_g3=True)
+        devices = scan_devices(probe_g3=True, force_probe=True)
         if any(d.protocol == fw.protocol for d in devices):
             dev = _pick_device(devices, None, fw.protocol)
         else:
@@ -127,12 +127,17 @@ def _cmd_flash(args: argparse.Namespace) -> int:
                 g3_device_id=fw.model_hint if fw.g3_is_v2_container else "",
             )
     else:
-        devices = scan_devices(probe_g3=True)
+        devices = scan_devices(probe_g3=True, force_probe=True)
         try:
             dev = _pick_device(devices, args.device, fw.protocol)
         except RuntimeError as exc:
             print(f"[错误] {exc}")
             return 1
+
+    print(
+        f"[硬件] {dev.description} | {dev.protocol} | 0x{dev.vid:04X}:0x{dev.pid:04X}"
+        + (f" | V2.0 ID='{dev.g3_device_id}'" if dev.g3_v2 else " | 底层不上报型号(请务必核对机身型号与卡口)")
+    )
 
     compat = check_compatibility(fw, dev, force=args.force)
     for w in compat["warnings"]:

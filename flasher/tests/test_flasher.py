@@ -808,8 +808,9 @@ class TestCliAndStudioApi(unittest.TestCase):
                     urllib.request.urlopen(amb_req, timeout=5)
                 self.assertEqual(ctx_409.exception.code, 409)
 
-                # 8b. 队列中标记 ad100 已完成，仅剩 x3pro 唯一待刷 -> 自动识别并成功演练
-                auto_req = urllib.request.Request(
+                # 8b. 队列中标记 ad100 已完成，仅剩 x3pro 唯一待刷：
+                #     因 G3 Legacy 底层不上报型号，未携带 user_confirmed_model 必须 409 拦截防误刷！
+                unconfirmed_req = urllib.request.Request(
                     f"{base}/api/flasher/direct-flash",
                     data=json.dumps({
                         "mode": "patch",
@@ -822,10 +823,30 @@ class TestCliAndStudioApi(unittest.TestCase):
                     headers={"Content-Type": "application/json"},
                     method="POST",
                 )
+                with self.assertRaises(urllib.error.HTTPError) as ctx_unconf:
+                    urllib.request.urlopen(unconfirmed_req, timeout=5)
+                self.assertEqual(ctx_unconf.exception.code, 409)
+
+                # 8c. 用户显式核对型号后传 user_confirmed_model=True -> 允许演练通过
+                auto_req = urllib.request.Request(
+                    f"{base}/api/flasher/direct-flash",
+                    data=json.dumps({
+                        "mode": "patch",
+                        "key": "D798",
+                        "usb_device_id": "g3:sim0",
+                        "queue": ["x3pro", "ad100"],
+                        "done": ["ad100"],
+                        "user_confirmed_model": True,
+                        "dry_run": True,
+                    }).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
                 with urllib.request.urlopen(auto_req, timeout=10) as resp:
                     auto_res = json.loads(resp.read().decode("utf-8"))
                 self.assertTrue(auto_res["ok"])
                 self.assertEqual(auto_res["device_id"], "x3pro")
+                self.assertFalse(auto_res.get("hardware_verified"))
                 self.assertTrue(bool(auto_res.get("usb_hardware_key")))
                 for _ in range(40):
                     with urllib.request.urlopen(f"{base}/api/flasher/status/{auto_res['job']['job_id']}", timeout=5) as resp:
@@ -834,6 +855,51 @@ class TestCliAndStudioApi(unittest.TestCase):
                         break
                     time.sleep(0.05)
                 self.assertEqual(st["status"], "done")
+
+                # 8d. 硬件指纹变更（拔线换机）必须 409 拦截
+                swap_req = urllib.request.Request(
+                    f"{base}/api/flasher/direct-flash",
+                    data=json.dumps({
+                        "device_id": "x3pro",
+                        "mode": "patch",
+                        "key": "D798",
+                        "usb_device_id": "g3:sim0",
+                        "expected_hardware_key": "G3:0483:572B:DIFFERENT_HW",
+                        "user_confirmed_model": True,
+                        "dry_run": True,
+                    }).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx_swap:
+                    urllib.request.urlopen(swap_req, timeout=5)
+                self.assertEqual(ctx_swap.exception.code, 409)
+
+                # 8e. 注入 G3 V2.0 硬件 (V480S)，即便显式指定 device_id='x3pro' 也必须 409 强拦截防变砖！
+                fake_v480s = DeviceInfo(
+                    "g3:simv2", "G3", 0x0483, 0x572B, "win_hid", "hid://simv2", "Godox G3 V2.0 (V480S)",
+                    driver_status="ready", g3_v2=True, g3_device_id="V480S",
+                    hardware_key="G3:0483:572B:v2=1:V480S::0000:hid://simv2",
+                )
+                srv.remember_flasher_devices([fake_v480s])
+                wrong_model_req = urllib.request.Request(
+                    f"{base}/api/flasher/direct-flash",
+                    data=json.dumps({
+                        "device_id": "x3pro",
+                        "mode": "patch",
+                        "key": "D798",
+                        "usb_device_id": "g3:simv2",
+                        "user_confirmed_model": True,
+                        "dry_run": True,
+                    }).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx_wrong:
+                    urllib.request.urlopen(wrong_model_req, timeout=5)
+                self.assertEqual(ctx_wrong.exception.code, 409)
+                # 清空模拟硬件缓存，避免后续 dry_run 演练仍被 V480S 防变砖规则拦截
+                srv.remember_flasher_devices([])
 
                 # 9. 验证 T.hiery iT32 贡献署名 + /api/key/random-ar + 独立 128-bit ar_secret 直刷差异
                 with urllib.request.urlopen(f"{base}/api/devices", timeout=5) as resp:
@@ -1086,13 +1152,17 @@ class TestAutoMatchAndUnifiedConfig(unittest.TestCase):
         m_v2 = match_connected_device(usb_v2, catalog, queue_ids=[], done_ids=[])
         self.assertEqual(m_v2["confidence"], "hardware_exact")
         self.assertTrue(m_v2["auto_flash_safe"])
+        self.assertTrue(m_v2["hardware_verified"])
+        self.assertFalse(m_v2["requires_manual_confirm"])
         self.assertEqual(m_v2["matched_device_id"], "it30proc")
 
-        # 2) 跨代队列 [x3pro(G3), ad200_v1(G2)] 接入 G2 -> queue_exact 唯一锁定 ad200_v1
+        # 2) 跨代队列 [x3pro(G3), ad200_v1(G2)] 接入 G2 -> queue_exact，但防变砖铁律禁止自动刷写！
         usb_g2 = {"protocol": "G2", "vid_int": 0x0483, "pid_int": 0xDF11, "driver_status": "ready"}
         m_g2 = match_connected_device(usb_g2, catalog, queue_ids=["x3pro", "ad200_v1"], done_ids=[])
         self.assertEqual(m_g2["confidence"], "queue_exact")
-        self.assertTrue(m_g2["auto_flash_safe"])
+        self.assertFalse(m_g2["auto_flash_safe"])
+        self.assertFalse(m_g2["hardware_verified"])
+        self.assertTrue(m_g2["requires_manual_confirm"])
         self.assertEqual(m_g2["matched_device_id"], "ad200_v1")
 
         # 3) 同代双设备 [x3pro(G3), ad100(G3)] 接入 G3 Legacy -> 严禁瞎猜，必须 queue_ambiguous
@@ -1106,10 +1176,11 @@ class TestAutoMatchAndUnifiedConfig(unittest.TestCase):
         self.assertIsNone(m_amb["matched_device_id"])
         self.assertEqual(m_amb["candidates"], ["x3pro", "ad100"])
 
-        # 4) 其中一台标为 done 后，剩下 1 台同代 -> 自动升级为 queue_exact
+        # 4) 其中一台标为 done 后，剩下 1 台同代 -> queue_exact，但 G3 Legacy 仍严禁 auto_flash_safe
         m_next = match_connected_device(usb_g3, catalog, queue_ids=["x3pro", "ad100"], done_ids=["x3pro"])
         self.assertEqual(m_next["confidence"], "queue_exact")
-        self.assertTrue(m_next["auto_flash_safe"])
+        self.assertFalse(m_next["auto_flash_safe"])
+        self.assertTrue(m_next["requires_manual_confirm"])
         self.assertEqual(m_next["matched_device_id"], "ad100")
 
         # 5) 驱动未就绪时即使唯一识别也不允许 auto_flash_safe
@@ -1117,6 +1188,155 @@ class TestAutoMatchAndUnifiedConfig(unittest.TestCase):
         m_nodrv = match_connected_device(usb_nodrv, catalog)
         self.assertEqual(m_nodrv["confidence"], "hardware_exact")
         self.assertFalse(m_nodrv["auto_flash_safe"])
+
+
+class TestAntiBrickSafetyInterlocks(unittest.TestCase):
+    """零原厂固件依赖（CI 必跑）的全面防变砖识别与底层互锁回归测试套件。"""
+
+    def test_strict_g3_device_id_blocks_substring_collisions(self) -> None:
+        from flasher.firmware_probe import g3_device_id_matches_text
+
+        # 所有高危子串撞车场景必须严格返回 False
+        must_reject = [
+            ("XR", "XRS_V1.04.bin"),
+            ("XRS", "XR_V1.04.bin"),
+            ("X3Pro", "X3pro_S_v1.11_app.bin"),
+            ("X3Pro", "X3pro_C_v1.22_app.bin"),
+            ("X3", "X3_S_v1.25_app.bin"),
+            ("X3", "X3pro_S_v1.11_app.bin"),
+            ("AD200", "AD200ProII_V1.05.bin"),
+            ("AD200", "AD200pro_V1.60.bin"),
+            ("V1", "V100C_V1.11.bin"),
+            ("V1", "V1C_V2.0.bin"),
+            ("V1", "V1midN_V1.01.bin"),
+            ("V480S", "iT30ProSiT30SV480S_V1.07.bin"),
+            ("V480S", "iT30ProS_V1.07.bin"),
+            ("X2TC_Z01", "X2TC_Z02_V1.01.bin"),
+        ]
+        for hw_id, tgt in must_reject:
+            self.assertFalse(
+                g3_device_id_matches_text(hw_id, tgt),
+                f"防子串误匹配失败: 硬件 '{hw_id}' 绝不能匹配 '{tgt}'",
+            )
+
+        # 所有合法官方命名变体必须精确通过
+        must_accept = [
+            ("iT30ProC", "iT30ProC_V1.02.bin"),
+            ("iT30ProS", "iT30ProSiT30SV480S_V1.07.bin"),
+            ("iT30ProS", "iT30ProS_V1.07.bin"),
+            ("V480S", "V480S_V1.03.bin"),
+            ("iT32", "iT32_V1.18.bin"),
+            ("iT32", "iT32_V1.18_王者荣耀.bin"),
+            ("X3ProS", "X3pro_S_v1.11_app.bin"),
+            ("X2TC_Z02", "X2TC_Z02_V1.01.bin"),
+            ("X2TC", "X2TC_Z02_V1.01.bin"),
+            ("XR", "XR_V1.04.bin"),
+            ("XRS", "XRS_V1.04.bin"),
+            ("AD100Pro", "AD100Pro_V1.2.bin"),
+        ]
+        for hw_id, tgt in must_accept:
+            self.assertTrue(
+                g3_device_id_matches_text(hw_id, tgt),
+                f"合法型号匹配被误拒: 硬件 '{hw_id}' 应匹配 '{tgt}'",
+            )
+
+    def test_hardware_reported_id_never_falls_through_to_queue(self) -> None:
+        from flasher.auto_match import match_connected_device
+
+        catalog = [
+            {"id": "x3pro", "model": "X3 Pro-C", "name": "Godox X3 Pro-C", "container_builtin": False, "firmware": {"path": "devices/x3pro/firmware/X3pro_C_v1.22_app.bin"}},
+            {"id": "x3pros", "model": "X3 Pro S", "name": "Godox X3 Pro S", "container_builtin": False, "firmware": {"path": "devices/x3pros/firmware/X3pro_S_v1.11_app.bin"}},
+            {"id": "it32", "model": "iT32", "name": "Godox iT32", "container_builtin": True, "firmware": {"path": "devices/it32/firmware/iT32_V1.18.bin"}},
+            {"id": "it32_wz", "model": "iT32 王者荣耀版", "name": "Godox iT32 王者荣耀版", "container_builtin": True, "firmware": {"path": "devices/it32/firmware/iT32_V1.18_WZ.bin"}},
+            {"id": "v480s", "model": "V480 S", "name": "Godox V480 S", "container_builtin": True, "firmware": {"path": "devices/v480s/firmware/V480S_V1.03.bin"}},
+            {"id": "it30pros", "model": "iT30Pro S", "name": "Godox iT30Pro S", "container_builtin": True, "firmware": {"path": "devices/it30pros/firmware/iT30ProS_V1.07.bin"}},
+        ]
+
+        # 1) 未知新型号 V2.0 设备插入，尽管队列里只有 1 台 x3pro，也绝不允许跌落成 queue_exact！
+        usb_unknown = {
+            "protocol": "G3", "vid_int": 0x0483, "pid_int": 0x572B,
+            "g3_v2": True, "g3_device_id": "FutureModel999", "driver_status": "ready",
+        }
+        m_unk = match_connected_device(usb_unknown, catalog, queue_ids=["x3pro"])
+        self.assertEqual(m_unk["confidence"], "hardware_mismatch")
+        self.assertFalse(m_unk["auto_flash_safe"])
+        self.assertTrue(m_unk["blocked"])
+        self.assertIsNone(m_unk["matched_device_id"])
+
+        # 2) iT32 硬件接入：未在队列区分标准/王者版 -> hardware_ambiguous（绝不瞎猜）
+        usb_it32 = {
+            "protocol": "G3", "vid_int": 0x0483, "pid_int": 0x572B,
+            "g3_v2": True, "g3_device_id": "iT32", "driver_status": "ready",
+        }
+        m_it32_amb = match_connected_device(usb_it32, catalog, queue_ids=[])
+        self.assertEqual(m_it32_amb["confidence"], "hardware_ambiguous")
+        self.assertFalse(m_it32_amb["auto_flash_safe"])
+        self.assertEqual(set(m_it32_amb["candidates"]), {"it32", "it32_wz"})
+
+        # 3) 队列明确只选了 it32_wz -> 收敛为 hardware_exact
+        m_it32_wz = match_connected_device(usb_it32, catalog, queue_ids=["it32_wz"])
+        self.assertEqual(m_it32_wz["confidence"], "hardware_exact")
+        self.assertTrue(m_it32_wz["auto_flash_safe"])
+        self.assertEqual(m_it32_wz["matched_device_id"], "it32_wz")
+
+        # 4) V480S 硬件绝不撞到 iT30ProS
+        usb_v480s = {
+            "protocol": "G3", "vid_int": 0x0483, "pid_int": 0x572B,
+            "g3_v2": True, "g3_device_id": "V480S", "driver_status": "ready",
+        }
+        m_v480 = match_connected_device(usb_v480s, catalog, queue_ids=["it30pros"])
+        self.assertEqual(m_v480["confidence"], "hardware_exact")
+        self.assertEqual(m_v480["matched_device_id"], "v480s")
+
+        # 5) G3 Legacy 硬件接入，但队列只有原生 V2.0 机型 it32 -> 严禁降级匹配，必须阻断！
+        usb_legacy = {
+            "protocol": "G3", "vid_int": 0x0483, "pid_int": 0x572B,
+            "g3_v2": False, "product_string": "Godox_IAP", "driver_status": "ready",
+        }
+        m_leg_v2 = match_connected_device(usb_legacy, catalog, queue_ids=["it32"])
+        self.assertTrue(m_leg_v2["blocked"])
+        self.assertFalse(m_leg_v2["auto_flash_safe"])
+        self.assertIsNone(m_leg_v2["matched_device_id"])
+
+    def test_g3_live_reprobe_blocks_downgrade_and_swap_before_erase(self) -> None:
+        from flasher.proto_g3 import G3Flasher, G3ProtocolError
+
+        raw_payload = b"\x00\x00\x02\x20\x01\x01\x00\x08" + b"\xAB" * 2040
+        v2_container = pack_g3_v2_container(raw_payload, "iT30ProC_V1.02.bin")
+        fw_raw = inspect_firmware(raw_payload, filename="X3pro_S_v1.11_app.bin")
+        fw_v2 = inspect_firmware(v2_container, filename="iT30ProC_V1.02.bin")
+
+        # 场景 A：上层以为是 G3 Legacy (v2_mode=False)，实际连着 G3 V2.0 (V480S) -> 必须在擦除前中止！
+        mock_v2 = MockG3HidDevice(v2_mode=True, device_id="V480S")
+        with self.assertRaises(G3ProtocolError):
+            G3Flasher(mock_v2).flash(fw_raw, v2_mode=False)
+        self.assertFalse(mock_v2.prepared, "检测到 V2.0/Legacy 冲突时绝不能发送 cmd=0x00 擦除指令！")
+
+        # 场景 B：上层以为是 V2.0 (iT30ProC)，实际实时握手变成 Legacy -> 绝不降级擦除！
+        mock_leg = MockG3HidDevice(v2_mode=False)
+        with self.assertRaises(G3ProtocolError):
+            G3Flasher(mock_leg).flash(fw_v2, v2_mode=True, device_id="iT30ProC")
+        self.assertFalse(mock_leg.prepared, "V2.0 握手丢失时绝不能降级擦除！")
+
+        # 场景 C：上层预期 iT30ProC，实际插成了 V480C -> 必须在擦除前中止！
+        mock_swap = MockG3HidDevice(v2_mode=True, device_id="V480C")
+        with self.assertRaises(G3ProtocolError):
+            G3Flasher(mock_swap).flash(fw_v2, v2_mode=True, device_id="iT30ProC")
+        self.assertFalse(mock_swap.prepared, "检测到换机冲突时绝不能发送擦除指令！")
+
+    def test_g2_flash_layout_overflow_and_partial_bootloader_overlap_blocked(self) -> None:
+        from flasher.proto_g2 import G2ProtocolError, validate_g2_range_against_sectors
+
+        xpro_sectors = parse_dfuse_memory_layout("@Internal Flash  /0x08000000/12*001Ka,52*001Kg")
+        # 1) 合法区间 0x08003000..0x0800FFFF (52KB) -> 通过
+        hits = validate_g2_range_against_sectors(xpro_sectors, 0x08003000, 52 * 1024)
+        self.assertEqual(len(hits), 52)
+        # 2) 越界溢出（如 68KB AD600Pro 试图刷入 64KB XPro-C）-> 必须硬阻断！
+        with self.assertRaises(G2ProtocolError):
+            validate_g2_range_against_sectors(xpro_sectors, 0x08003000, 68100)
+        # 3) 部分跨过只读 Bootloader 区 (0x08002800..0x08004000) -> 必须硬阻断！
+        with self.assertRaises(G2ProtocolError):
+            validate_g2_range_against_sectors(xpro_sectors, 0x08002800, 6144)
 
 
 if __name__ == "__main__":

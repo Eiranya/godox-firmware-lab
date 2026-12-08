@@ -433,9 +433,9 @@
               <input type="checkbox" id="fl-opt-watch" checked>
               <span>自动侦测 USB</span>
             </label>
-            <label class="fl-pill-switch is-accent" title="硬件直认或队列唯一锁定时，2 秒倒计时后自动开刷">
+            <label class="fl-pill-switch is-accent" title="仅对 G3 V2.0 硬件自报唯一型号的新机型生效；G1/G2/G3 Legacy 永远强制人工核对型号防变砖">
               <input type="checkbox" id="fl-opt-autoflash">
-              <span>识别后自动开刷</span>
+              <span>仅 V2.0 硬件直认自动开刷</span>
             </label>
           </div>
         </div>
@@ -677,7 +677,7 @@
           <div class="fl-progress-fill" id="fl-progress-fill" style="width:0%"></div>
         </div>
         <div class="fl-progress-meta">
-          <span id="fl-job-msg">配置统一密钥与待刷队列后，插入处于升级模式的设备即可自动匹配刷写</span>
+          <span id="fl-job-msg">配置统一密钥与待刷队列后接入升级模式设备；G1 / G2 / G3 Legacy 刷前将弹窗强制核对机身型号与卡口防变砖</span>
           <span class="mono" id="fl-job-bytes">—</span>
         </div>
         <pre class="fl-log-terminal mono" id="fl-log-terminal">等待刷写任务…</pre>

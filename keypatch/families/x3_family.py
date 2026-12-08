@@ -441,22 +441,24 @@ def make_device_dict(spec: X3Spec) -> dict:
         "container_name": spec.container_name,
         "notes": (
             "CH+ID 双区分密钥（SYNC = KEY ^ eff_id）+ 独立新增 KEY 设置页（内置「抗重放」开关）+ 物理长按双模 + "
-            "主屏金色 KEY 徽章 + 全 16 组常亮灯管理/HYBRID 闪光模式 + 1/1024~1/1~1.1/1 全功率扩展 + 版本 v9.1.2："
+            "主屏金色 KEY 徽章 + 全 16 组常亮灯管理/HYBRID 闪光模式 + 8 槽位 A/B 原子预设保存/读取 + 1/1024~1/1~1.1/1 全功率扩展 + 版本 v9.1.2："
             "100% 保留原厂「引闪距离 / Trigger Dist」功能不占用，"
             "触摸「设置 -> KEY模式 (KEY Mode) -> KEY ON / KEY OFF / 抗重放」或长按拨轮/M/C (PA9) ≈1.5s 实时联动；"
             "开启「抗重放」后切换 12 字节 SPECK-64/128 滚动码 + 32-bit MAC + CC2500 白化 + 密钥频偏 + 严格单发；"
             "设置页独立新增「LED灯 / LED Lamp」支持 ALL / A-F / 0-9 全部 16 组控制与 HYBRID 闪光联动；"
+            "新增 8 槽位预设（设置网格「预设 / Preset」与下拉快捷栏一键直达，双 2KB 扇区 A/B 掉电原子保护 + CRC16，绝不覆盖语言/亮度/KEY/抗重放）；"
             "功率支持 1/1024 ~ 1/1 ~ 1.1/1（0.0 ~ 10.1，1/1024 自动缩小字号防溢出），设备信息页显示版本 v9.1.2"
         ),
         "usage": {
             "on": "触摸屏「设置 -> KEY模式 (KEY Mode) -> 点击 KEY ON」，或长按拨轮 / M / C ≈1.5 秒（主屏顶部点亮金色 KEY 徽章并以 KEY^eff_id 发 [D5 00]）",
-            "tip": "不占 CH/ID 与「引闪距离」；KEY 选框内置独立「抗重放:关/开」开关；支持 1/1024~1/1~1.1/1 功率；独立「LED灯 (全16组)」与「KEY模式」；版本 v9.1.2",
+            "tip": "不占 CH/ID 与「引闪距离」；KEY 选框内置独立「抗重放:关/开」开关；支持 1/1024~1/1~1.1/1 功率；独立「LED灯 (全16组)」「KEY模式」与「预设 (P1-P8)」；版本 v9.1.2",
             "toggle": "设置 -> KEY模式 (KEY Mode) -> 点击 KEY ON / KEY OFF / 抗重放，或长按拨轮/M/C 约 1.5s（触屏、主屏徽章与物理按键 100% 同步）",
+            "preset": "主屏下拉快捷栏点击「预设 / Preset」或进入「设置 -> 预设 (Page 16)」：支持 P1..P8 共 8 槽位保存/读取/删除，A/B 双扇区掉电保护，读取自动保留亮度/语言/KEY/抗重放并直返主屏生效",
             "on_state": "主屏状态栏显示金色 KEY 徽章；普通 KEY 模式双发（KEY^eff_id + 原厂）；开启「抗重放」后严格单发 12B SPECK-64/128 滚动码加密白化频偏帧",
             "off_state": "静默关闭，主屏 KEY 徽章隐藏，立即恢复当前 ID 原厂同步字 50024/(eff_id+1)（原厂单发）",
-            "indicator": "主屏状态栏顶部显示金色「KEY」徽章；设置末尾独立新增「LED灯 / LED Lamp」与「KEY模式 / KEY Mode（含抗重放开关）」；设备信息显示 v9.1.2",
+            "indicator": "主屏状态栏顶部显示金色「KEY」徽章；设置末尾独立新增「LED灯」「KEY模式」与「预设」；设备信息显示 v9.1.2",
             "side_effect": "独立电源键与「引闪距离 / Trigger Dist」100% 保持原厂行为，零占用任何原有菜单项",
-            "persistence": "是（KEY 开关/抗重放开关/滚动码 Epoch 分别保存于原生 Flash 0x080F7800 独立空闲字节 shadow+0x89 / +0x6E / +0x70 掉电永久记忆）",
+            "persistence": "是（KEY/抗重放/Epoch 保存于 0x080F7800 原生设置区；8 槽位预设保存于独立双扇区 0x080F6000/0x080F6800 A/B 掉电原子持久）",
         },
         "options": opts,
     }
@@ -1986,27 +1988,35 @@ _LED_UI_ITEMS: list[tuple[int, int, int, int, int, int, str, str]] = [
 
 
 def build_led_injection(spec: X3Spec, touch_ui: bool = True, led_mgr: bool = True,
-                        key_page_addr: int = 0) -> tuple[bytes, dict]:
-    """生成设置网格追加格（LED灯 / KEY模式）与常亮灯全 16 组管理界面（spec.led_inj_base 起）。
+                        key_page_addr: int = 0,
+                        preset_page_addr: int = 0,
+                        preset_font_addr: int = 0) -> tuple[bytes, dict]:
+    """生成设置网格追加格（LED灯 / KEY模式 / 预设）与常亮灯全 16 组管理界面（spec.led_inj_base 起）。
 
-    支持全部 3 种非空组合：
-    - `led_mgr=True, touch_ui=True`：Tile 13 (Page 14)=LED灯，Tile 14 (Page 15)=KEY模式；
-    - `led_mgr=True, touch_ui=False`：Tile 13 (Page 14)=LED灯；
-    - `led_mgr=False, touch_ui=True`：Tile 13 (Page 14)=KEY模式。
+    支持全部非空组合：按启用顺序分配 Page 14/15/16（默认 LED=14, KEY=15, 预设=16）。
     """
-    if not (led_mgr or touch_ui):
-        raise ValueError("build_led_injection 至少需要启用 led_mgr 或 touch_ui 之一")
+    use_preset = bool(preset_page_addr)
+    if not (led_mgr or touch_ui or use_preset):
+        raise ValueError("build_led_injection 至少需要启用 led_mgr / touch_ui / preset 之一")
     if led_mgr and not spec.has_led_mgr:
         raise ValueError("%s 尚未配置常亮灯 UI 函数地址" % spec.model)
     if touch_ui and not key_page_addr:
         raise ValueError("启用 touch_ui 时必须传入 key_page_addr")
     a = _Asm(spec.led_inj_base)
 
-    led_page_id = LED_PAGE_ID if led_mgr else None
-    key_page_id = ((LED_PAGE_ID + 1) if led_mgr else LED_PAGE_ID) if touch_ui else None
-    max_page_id = 13 + int(led_mgr) + int(touch_ui)
+    next_pg = LED_PAGE_ID
+    led_page_id = next_pg if led_mgr else None
+    if led_mgr:
+        next_pg += 1
+    key_page_id = next_pg if touch_ui else None
+    if touch_ui:
+        next_pg += 1
+    preset_page_id = next_pg if use_preset else None
+    if use_preset:
+        next_pg += 1
+    max_page_id = next_pg - 1
 
-    # 1) page_switch(win, page) hook：分发 LED 页 / KEY 页，其余交回原厂 tbb
+    # 1) page_switch(win, page) hook：分发 LED 页 / KEY 页 / 预设页，其余交回原厂 tbb
     a.label("hook_pageswitch")
     if led_mgr:
         a.cmp_imm(1, led_page_id)
@@ -2014,12 +2024,18 @@ def build_led_injection(spec: X3Spec, touch_ui: bool = True, led_mgr: bool = Tru
     if touch_ui:
         a.cmp_imm(1, key_page_id)
         a.beq("ps_key_page")
+    if use_preset:
+        a.cmp_imm(1, preset_page_id)
+        a.beq("ps_preset_page")
     a.cmp_imm(1, 13)
     a.bhi("ps_ret")
     a.b_w(spec.page_switch + 4)
     if touch_ui:
         a.label("ps_key_page")
         a.b_w(key_page_addr)
+    if use_preset:
+        a.label("ps_preset_page")
+        a.b_w(preset_page_addr)
     a.label("ps_ret")
     a.bx_lr()
 
@@ -2042,12 +2058,15 @@ def build_led_injection(spec: X3Spec, touch_ui: bool = True, led_mgr: bool = Tru
     if touch_ui:
         a.addr_label(7, "tile_desc_key")
         a.bl("hlp_add_menu_tile")
+    if use_preset:
+        a.addr_label(7, "tile_desc_preset")
+        a.bl("hlp_add_menu_tile")
     # 恢复被覆盖指令 movs r0,#0x5c; movs r1,#4 并返回
     a.movs(0, 0x5C)
     a.movs(1, 4)
     a.pop(0xF8, pc=True)
 
-    # 共用网格磁贴构建子程序：r4=panel, r6=vis_idx(返回时+1), r7=&{icon, cn, en}
+    # 共用网格磁贴构建子程序：r4=panel, r6=vis_idx(返回时+1), r7=&{icon, cn, en, cn_font}
     a.label("hlp_add_menu_tile")
     a.push(0x38, lr=True)             # push {r3,r4,r5,lr} (16B)
     a.sub_sp(16)                      # total 32B (8B对齐)
@@ -2074,7 +2093,7 @@ def build_led_injection(spec: X3Spec, touch_ui: bool = True, led_mgr: bool = Tru
     a.mov(0, 5); a.movs(1, 0xFF); a.movs(2, 0)
     a.bl(spec.lv_obj_set_bg_opa)
 
-    # 顶部大字图标 ("LED" / "KEY")
+    # 顶部大字图标 ("LED" / "KEY" / "PRE")
     a.bl(spec.lv_color_white); a.str_sp(0, 4)
     _emit_addr(a, 0, spec.font_big45_addr); a.str_sp(0, 0)
     a.ldr(0, 7, 0); a.str_sp(0, 8)
@@ -2086,7 +2105,7 @@ def build_led_injection(spec: X3Spec, touch_ui: bool = True, led_mgr: bool = Tru
     _emit_addr(a, 0, spec.ui_busy_ram)
     a.ldrb(0, 0, 3)
     a.cmp_imm(0, 0); a.bne("at_lbl_en")
-    _emit_addr(a, 0, spec.font_cn_addr); a.str_sp(0, 0)
+    a.ldr(0, 7, 12); a.str_sp(0, 0)   # tile_desc.cn_font
     a.ldr(0, 7, 4); a.str_sp(0, 8)
     a.b_w("at_lbl_mk")
     a.label("at_lbl_en")
@@ -2581,6 +2600,10 @@ def build_led_injection(spec: X3Spec, touch_ui: bool = True, led_mgr: bool = Tru
         a.cstr("s_key_icon", KEY_STR_ICON)
         a.cstr("s_key_tile_cn", KEY_STR_TILE_CN)
         a.cstr("s_key_tile_en", KEY_STR_TILE_EN)
+    if use_preset:
+        a.cstr("s_preset_icon", "PRE")
+        a.cstr("s_preset_tile_cn", "预设")
+        a.cstr("s_preset_tile_en", "Preset")
 
     a.align(4)
     if led_mgr:
@@ -2588,11 +2611,19 @@ def build_led_injection(spec: X3Spec, touch_ui: bool = True, led_mgr: bool = Tru
         a.word_label("s_led_icon")
         a.word_label("s_tile_cn")
         a.word_label("s_tile_en")
+        a.emit(struct.pack("<I", spec.font_cn_addr))
     if touch_ui:
         a.label("tile_desc_key")
         a.word_label("s_key_icon")
         a.word_label("s_key_tile_cn")
         a.word_label("s_key_tile_en")
+        a.emit(struct.pack("<I", spec.font_cn_addr))
+    if use_preset:
+        a.label("tile_desc_preset")
+        a.word_label("s_preset_icon")
+        a.word_label("s_preset_tile_cn")
+        a.word_label("s_preset_tile_en")
+        a.emit(struct.pack("<I", preset_font_addr or spec.font_cn_addr))
     if led_mgr:
         a.label("led_ui_table")
         for x, y, w, h, st_off, flags, en_lbl, cn_lbl in _LED_UI_ITEMS:
@@ -2608,6 +2639,7 @@ def build_led_injection(spec: X3Spec, touch_ui: bool = True, led_mgr: bool = Tru
         "hook_set_menu_tile": a.labels["hook_set_menu_tile"],
         "led_page_id": led_page_id,
         "key_page_id": key_page_id,
+        "preset_page_id": preset_page_id,
         "max_page_id": max_page_id,
         "size": len(code),
     }
@@ -2619,22 +2651,27 @@ def build_led_injection(spec: X3Spec, touch_ui: bool = True, led_mgr: bool = Tru
 
 def _led_patched_regions(spec: X3Spec, touch_ui: bool = True,
                          led_mgr: bool = True,
-                         key_page_addr: int = 0) -> list[tuple[int, bytes, bytes, str]]:
-    """返回设置网格追加（LED灯 / KEY模式）与 Page 14/15 全部补丁点清单。"""
+                         key_page_addr: int = 0,
+                         preset_page_addr: int = 0,
+                         preset_font_addr: int = 0) -> list[tuple[int, bytes, bytes, str]]:
+    """返回设置网格追加（LED灯 / KEY模式 / 预设）与 Page 14/15/16 全部补丁点清单。"""
     use_led = bool(led_mgr and spec.has_led_mgr)
     use_ui = bool(touch_ui and spec.has_touch_ui)
-    if not (use_led or use_ui):
+    use_pr = bool(preset_page_addr)
+    if not (use_led or use_ui or use_pr):
         return []
     led_code, layout = build_led_injection(
-        spec, touch_ui=use_ui, led_mgr=use_led, key_page_addr=key_page_addr)
+        spec, touch_ui=use_ui, led_mgr=use_led, key_page_addr=key_page_addr,
+        preset_page_addr=preset_page_addr, preset_font_addr=preset_font_addr)
     b_ps = _Asm(spec.page_switch)
     b_ps.b_w(layout["hook_pageswitch"])
     b_sm = _Asm(spec.set_menu_hook)
     b_sm.bl(layout["hook_set_menu_tile"])
-    n_tiles = 13 + int(use_led) + int(use_ui)
+    n_tiles = 13 + int(use_led) + int(use_ui) + int(use_pr)
     cmp_bytes = bytes([n_tiles, 0x28])
     desc_tiles = " + ".join(([LED_STR_TILE_CN] if use_led else [])
-                            + ([KEY_STR_TILE_CN] if use_ui else []))
+                            + ([KEY_STR_TILE_CN] if use_ui else [])
+                            + (["预设"] if use_pr else []))
     return [
         (spec.page_switch, spec.page_switch_orig, b_ps.build(),
          "page_switch(0x%08X): B.W -> 扩展独立页（%s）" % (spec.page_switch, desc_tiles)),
@@ -3526,6 +3563,12 @@ def _usb_trigger_patched_regions(spec: X3Spec) -> list[tuple[int, bytes, bytes, 
     ]
 
 
+def _load_x3_preset():
+    """延迟加载 X3 8 槽位预设引擎（避免循环导入）。"""
+    import x3_preset  # noqa: E402
+    return x3_preset
+
+
 def _patched_regions(spec: X3Spec, key: int,
                      touch_ui: bool = True,
                      led_mgr: bool = True,
@@ -3533,10 +3576,13 @@ def _patched_regions(spec: X3Spec, key: int,
                      tx_id: int = 0,
                      usb_trigger: bool = True,
                      overdrive_en: bool = True,
-                     min_stops: int = 4) -> list[tuple[int, bytes, bytes, str]]:
+                     min_stops: int = 4,
+                     preset: bool = True) -> list[tuple[int, bytes, bytes, str]]:
     use_ui = bool(touch_ui and spec.has_touch_ui)
     use_led = bool(led_mgr and spec.has_led_mgr)
     use_ar = bool(anti_replay and spec.has_anti_replay)
+    x3_preset = _load_x3_preset()
+    use_preset = bool(preset and x3_preset.has_preset(spec))
     flag_ram = spec.persisted_key_ram if use_ui else spec.legacy_key_on_flag_ram
     ar_send_addr = 0
     ar_font_addr = 0
@@ -3561,9 +3607,18 @@ def _patched_regions(spec: X3Spec, key: int,
         regions.extend(_ui_patched_regions(
             spec, key, anti_replay=use_ar,
             ar_font_addr=ar_font_addr, ar_send_addr=ar_send_addr))
-    if use_led or use_ui:
+    preset_page_addr = 0
+    preset_font_addr = 0
+    if use_preset:
+        preset_page_id = LED_PAGE_ID + int(use_led) + int(use_ui)
+        _pr_code, pr_layout = x3_preset.build_preset_injection(spec, preset_page_id=preset_page_id)
+        preset_page_addr = pr_layout["build_preset_page"]
+        preset_font_addr = pr_layout["font_preset_cn"]
+        regions.extend(x3_preset.preset_patched_regions(spec, preset_page_id=preset_page_id))
+    if use_led or use_ui or use_preset:
         regions.extend(_led_patched_regions(
-            spec, touch_ui=use_ui, led_mgr=use_led, key_page_addr=key_page_addr))
+            spec, touch_ui=use_ui, led_mgr=use_led, key_page_addr=key_page_addr,
+            preset_page_addr=preset_page_addr, preset_font_addr=preset_font_addr))
     if spec.has_ext_ui:
         regions.extend(_ext_ui_patched_regions(
             spec, flag_ram=flag_ram,
@@ -3720,12 +3775,13 @@ def _unpatch(spec: X3Spec, patched: bytes, key: int,
              anti_replay: bool = True, tx_id: int = 0,
              usb_trigger: bool = True,
              overdrive_en: bool = True,
-             min_stops: int = 4) -> bytes:
+             min_stops: int = 4,
+             preset: bool = True) -> bytes:
     buf = bytearray(patched)
     for addr, before, _after, _desc in _patched_regions(
             spec, key, touch_ui=touch_ui, led_mgr=led_mgr,
             anti_replay=anti_replay, tx_id=tx_id, usb_trigger=usb_trigger,
-            overdrive_en=overdrive_en, min_stops=min_stops):
+            overdrive_en=overdrive_en, min_stops=min_stops, preset=preset):
         o = _off(spec, addr)
         buf[o:o + len(before)] = before
     _restore_boot_clamp_minpwr(buf, spec)
@@ -4194,8 +4250,15 @@ def verify_touch_ui_suite(spec: X3Spec, orig: bytes, patched: bytes, key: int,
     key_page_id = (LED_PAGE_ID + 1) if led_mgr else LED_PAGE_ID
     key_tile_idx = (LED_TILE_IDX + 1) if led_mgr else LED_TILE_IDX
     if not led_mgr:
+        x3_preset = _load_x3_preset()
+        has_pr = x3_preset.detect_preset_from_image(spec, patched)
+        pr_pg_a, pr_fnt_a = 0, 0
+        if has_pr:
+            _, pr_lo = x3_preset.build_preset_injection(spec, preset_page_id=LED_PAGE_ID + 1)
+            pr_pg_a, pr_fnt_a = pr_lo["build_preset_page"], pr_lo["font_preset_cn"]
         led_code, led_lo = build_led_injection(
-            spec, touch_ui=True, led_mgr=False, key_page_addr=ui_layout["build_key_page"])
+            spec, touch_ui=True, led_mgr=False, key_page_addr=ui_layout["build_key_page"],
+            preset_page_addr=pr_pg_a, preset_font_addr=pr_fnt_a)
         uc_t, st_t = _uc_led_env(spec, patched, lang=0, brand_mode=0, flag_ram=key_ram)
         sp_caller = UC_STACK - 0x40
         panel_ptr = 0x20050080
@@ -4398,9 +4461,17 @@ def verify_led_suite(spec: X3Spec, patched: bytes, key: int,
         spec, key, anti_replay=use_ar,
         ar_font_addr=ar_font_addr, ar_send_addr=ar_send_addr)[1]["build_key_page"]
         if use_ui else 0)
+    x3_preset = _load_x3_preset()
+    has_pr = x3_preset.detect_preset_from_image(spec, patched)
+    pr_pg_a, pr_fnt_a = 0, 0
+    if has_pr:
+        pr_pg_id = LED_PAGE_ID + 1 + int(use_ui)
+        _, pr_lo = x3_preset.build_preset_injection(spec, preset_page_id=pr_pg_id)
+        pr_pg_a, pr_fnt_a = pr_lo["build_preset_page"], pr_lo["font_preset_cn"]
     led_code, layout = build_led_injection(
-        spec, touch_ui=use_ui, led_mgr=True, key_page_addr=key_page_addr)
-    n_tiles = 14 + int(use_ui)
+        spec, touch_ui=use_ui, led_mgr=True, key_page_addr=key_page_addr,
+        preset_page_addr=pr_pg_a, preset_font_addr=pr_fnt_a)
+    n_tiles = 14 + int(use_ui) + int(has_pr)
     results.append((_decode_bw(spec, patched, spec.page_switch) == layout["hook_pageswitch"],
                     "page_switch(0x%08X) B.W -> 0x%08X" % (spec.page_switch, layout["hook_pageswitch"])))
     results.append((_decode_bl(spec, patched, spec.set_menu_hook) == layout["hook_set_menu_tile"],
@@ -4456,8 +4527,8 @@ def verify_led_suite(spec: X3Spec, patched: bytes, key: int,
                         and c1[4] == 0xA8 and c1[5] == 0xA6
                         and KEY_STR_ICON in lbls and want_key_txt in lbls)
         if not (ok_led_c and ok_key_c
-                and len(st["cards"]) == (1 + int(use_ui))
-                and len(st["ev_cbs"]) == (1 + int(use_ui))
+                and len(st["cards"]) == (1 + int(use_ui) + int(has_pr))
+                and len(st["ev_cbs"]) == (1 + int(use_ui) + int(has_pr))
                 and all(cb == (spec.set_menu_cb | 1) for _, cb in st["ev_cbs"])
                 and bytes(uc.mem_read(0x20042670, 0x50)) == b"\xAA" * 0x50):
             tile_ok = False
@@ -5751,11 +5822,14 @@ def verify(spec: X3Spec, patched: bytes, key: int,
            options: dict | None = None) -> list[tuple[bool, str]]:
     """静态检查 + Unicorn 真实 Thumb-2 执行验证（KEY^eff_id 双发 + 抗重放 12B + 长按开关 + 独立 KEY 设置格 + 常亮灯全16组 + v9.1.2）。"""
     key = common.validate_key(key)
+    x3_preset = _load_x3_preset()
+    has_pr = x3_preset.detect_preset_from_image(spec, patched)
     if options is None:
         touch_ui = bool(spec.has_touch_ui and _decode_bw(spec, patched, spec.boot_clamp_pop) == spec.ui_inj_base)
-        if touch_ui:
-            o_cmp = _off(spec, spec.set_menu_cb_cmp)
-            led_mgr = bool(spec.has_led_mgr and bytes(patched[o_cmp:o_cmp + 2]) == b"\x0f\x28")
+        o_cmp = _off(spec, spec.set_menu_cb_cmp)
+        cmp_val = patched[o_cmp]
+        if touch_ui or has_pr:
+            led_mgr = bool(spec.has_led_mgr and (cmp_val - 13 - int(touch_ui) - int(has_pr)) >= 1)
         else:
             led_mgr = bool(spec.has_led_mgr and _decode_bw(spec, patched, spec.page_switch) == spec.led_inj_base)
         anti_replay, tx_id = detect_ar_from_image(spec, patched)
@@ -5826,7 +5900,7 @@ def verify(spec: X3Spec, patched: bytes, key: int,
     # 3) 还原原厂镜像并校验 sha256 与精确差异集合
     orig = _unpatch(spec, patched, key, touch_ui=touch_ui, led_mgr=led_mgr,
                     anti_replay=anti_replay, tx_id=tx_id, usb_trigger=usb_trigger,
-                    overdrive_en=overdrive_en, min_stops=min(4, n_stops))
+                    overdrive_en=overdrive_en, min_stops=min(4, n_stops), preset=has_pr)
     if use_ext8192:
         orig_buf = bytearray(orig)
         o_ext = _off(spec, spec.ext_inj_base)
@@ -5838,7 +5912,7 @@ def verify(spec: X3Spec, patched: bytes, key: int,
     if not use_ext8192 and bc_imm == 0x3B and overdrive_lv != "1.3":
         regions = _patched_regions(spec, key, touch_ui=touch_ui, led_mgr=led_mgr,
                                    anti_replay=anti_replay, tx_id=tx_id, usb_trigger=usb_trigger,
-                                   overdrive_en=overdrive_en, min_stops=min(4, n_stops))
+                                   overdrive_en=overdrive_en, min_stops=min(4, n_stops), preset=has_pr)
         expected = _expected_diff_offsets(spec, regions)
         diffs = {i for i in range(len(patched)) if orig[i] != patched[i]}
         results.append((diffs == expected,
@@ -6044,6 +6118,11 @@ def verify(spec: X3Spec, patched: bytes, key: int,
         results.extend(verify_hotshoe_shutter_suite(
             spec, patched, key, flag_ram=flag_ram,
             anti_replay=anti_replay, tx_id=tx_id))
+
+    # 5n-3) 8 槽位 A/B 原子预设保存/读取/删除 + 下拉快捷栏 + Page 16 UI 全链实测
+    if has_pr:
+        pr_pg_id = LED_PAGE_ID + int(led_mgr) + int(touch_ui)
+        results.extend(x3_preset.verify_preset_suite(spec, patched, preset_page_id=pr_pg_id))
 
     # 5o) 设备信息页版本标识 v9.1.2 验证
     if spec.has_version_brand:

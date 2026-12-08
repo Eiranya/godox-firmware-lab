@@ -1124,19 +1124,21 @@ class Handler(BaseHTTPRequestHandler):
             force = bool(body.get("force", False))
             dry_run = bool(body.get("dry_run", False))
             usb_dev_id = (body.get("usb_device_id") or "").strip()
+            expected_hw_key = (body.get("expected_hardware_key") or "").strip()
+            user_confirmed = bool(body.get("user_confirmed_model", False))
 
-            devs = self.server.get_remembered_flasher_devices()  # type: ignore[attr-defined]
-            target_dev = next((d for d in devs if d.id == usb_dev_id), None) if usb_dev_id else None
-            if target_dev is None and not dry_run:
-                # 若缓存中没有，实时重扫一次
-                devs = mgr.list_devices(probe_g3=True)
+            if dry_run:
+                devs = self.server.get_remembered_flasher_devices()  # type: ignore[attr-defined]
+            else:
+                # 实机刷写前强制实时重新探测 USB（禁用陈旧缓存，杜绝换线错刷与 V2.0 误降级）
+                devs = mgr.list_devices(probe_g3=True, force_probe=True)
                 self.server.remember_flasher_devices(devs)  # type: ignore[attr-defined]
-                if usb_dev_id:
-                    target_dev = next((d for d in devs if d.id == usb_dev_id), None)
-                else:
-                    matched = [d for d in devs if d.protocol == fw.protocol]
-                    if len(matched) == 1:
-                        target_dev = matched[0]
+
+            target_dev = next((d for d in devs if d.id == usb_dev_id), None) if usb_dev_id else None
+            if target_dev is None and not usb_dev_id:
+                matched = [d for d in devs if d.protocol == fw.protocol]
+                if len(matched) == 1:
+                    target_dev = matched[0]
             if target_dev is None:
                 if dry_run:
                     target_dev = DeviceInfo(
@@ -1158,6 +1160,26 @@ class Handler(BaseHTTPRequestHandler):
                         status=400,
                     )
 
+            live_hw_key = target_dev.to_dict().get("hardware_key", "")
+            if expected_hw_key and live_hw_key and expected_hw_key != live_hw_key:
+                raise ApiError(
+                    "检测到当前连接的 USB 设备已发生变更或重新插拔，已中止刷写防误刷！请重新扫描并核对机身型号。",
+                    status=409,
+                )
+
+            hw_verified = bool(
+                target_dev.protocol == "G3"
+                and target_dev.g3_v2
+                and (target_dev.g3_device_id or "").strip()
+            )
+            if not dry_run and not hw_verified and not user_confirmed:
+                raise ApiError(
+                    f"当前 {target_dev.protocol} 设备底层协议不上报具体机型与卡口，必须人工核对机身型号一致并确认后才允许写入！",
+                    status=409,
+                    confirmation_required=True,
+                    usb_device=target_dev.to_dict(),
+                )
+
             try:
                 job = mgr.start_job(fw, target_dev, verify=verify, force=force, dry_run=dry_run)
             except (ValueError, RuntimeError) as exc:
@@ -1166,7 +1188,7 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if method == "POST" and path == "/api/flasher/direct-flash":
-            # 免导出内存中一键直刷：支持统一配置自动翻译选项 + 自动按连接硬件与队列识别唯一机型
+            # 免导出内存中一键直刷：支持统一配置自动翻译选项 + 防变砖实时硬件核验与人工确认闸门
             from flasher.auto_match import map_unified_options, match_connected_device
 
             body = self._read_json()
@@ -1180,6 +1202,8 @@ class Handler(BaseHTTPRequestHandler):
             dry_run = bool(body.get("dry_run", False))
             auto_fetch = True if body.get("auto_fetch", True) is None else bool(body.get("auto_fetch", True))
             usb_dev_id = (body.get("usb_device_id") or "").strip()
+            expected_hw_key = (body.get("expected_hardware_key") or "").strip()
+            user_confirmed = bool(body.get("user_confirmed_model", False))
             explicit_opts = body.get("options") if isinstance(body.get("options"), dict) else None
             unified_cfg = body.get("unified_config") if isinstance(body.get("unified_config"), dict) else None
             queue_ids = [str(x) for x in (body.get("queue") or []) if x]
@@ -1188,22 +1212,33 @@ class Handler(BaseHTTPRequestHandler):
             catalog_rows = _device_rows()
             known = {row["id"]: row for row in catalog_rows}
 
-            # 若未显式指定 device_id，则尝试按已连接 USB 设备自动唯一匹配（后端强制防误刷校验）
-            devs_now = self.server.get_remembered_flasher_devices()  # type: ignore[attr-defined]
+            # 实机刷写前永远实时重扫 USB（force_probe=True），绝不复用陈旧缓存；演练模式允许用已注入缓存
+            if dry_run:
+                devs_now = self.server.get_remembered_flasher_devices()  # type: ignore[attr-defined]
+            else:
+                devs_now = mgr.list_devices(probe_g3=True, force_probe=True)
+                self.server.remember_flasher_devices(devs_now)  # type: ignore[attr-defined]
+
+            # 若未显式指定 device_id：仅允许硬件自报唯一核验 (hardware_exact) 或已显式人工确认的 queue_exact
             if not device_id:
-                if not devs_now and not dry_run:
-                    devs_now = mgr.list_devices(probe_g3=True)
-                    self.server.remember_flasher_devices(devs_now)  # type: ignore[attr-defined]
                 pick_usb = next((d for d in devs_now if d.id == usb_dev_id), None) if usb_dev_id else (devs_now[0] if len(devs_now) == 1 else None)
                 if pick_usb is None:
                     raise ApiError("未指定目标机型，且当前未检测到唯一已连接的 USB 设备")
                 mres = match_connected_device(
                     pick_usb.to_dict(), catalog_rows, queue_ids=queue_ids, done_ids=done_ids, repo_root=REPO
                 )
-                if not mres.get("matched_device_id") or not mres.get("auto_flash_safe"):
+                can_resolve = bool(
+                    mres.get("matched_device_id")
+                    and (
+                        mres.get("auto_flash_safe")
+                        or (mres.get("confidence") == "queue_exact" and user_confirmed)
+                    )
+                )
+                if not can_resolve:
                     raise ApiError(
-                        mres.get("reason") or "无法唯一确认设备型号，请手动确认防误刷",
+                        mres.get("reason") or "无法唯一确认设备型号，请人工核对机身型号确认防误刷",
                         status=409,
+                        confirmation_required=bool(mres.get("matched_device_id") and mres.get("requires_manual_confirm")),
                         match=mres,
                     )
                 device_id = str(mres["matched_device_id"])
@@ -1220,7 +1255,8 @@ class Handler(BaseHTTPRequestHandler):
                     if r.get("ok") and r.get("status") == "downloaded":
                         fetched.append(device_id)
                         self._clear_sim_cache()
-                    known = {row["id"]: row for row in _device_rows()}
+                    catalog_rows = _device_rows()
+                    known = {row["id"]: row for row in catalog_rows}
                 if not known[device_id]["firmware"]["matches"]:
                     raise ApiError(
                         f"{known[device_id]['name']} 原厂固件未就绪（请联网自动拉取或在界面上传原厂固件）",
@@ -1240,6 +1276,11 @@ class Handler(BaseHTTPRequestHandler):
             expected = info.get("sha256")
             if expected and _sha256(src) != expected:
                 raise ApiError(f"{device_id} 原厂固件 SHA-256 不匹配，已中止刷写")
+
+            src_probe = inspect_firmware(src, filename=os.path.basename(src_path))
+            expected_g3_v2: bool | None = (
+                bool(src_probe.g3_is_v2_container) if src_probe.protocol == "G3" else None
+            )
 
             if mode == "stock":
                 out_bytes = src
@@ -1280,17 +1321,16 @@ class Handler(BaseHTTPRequestHandler):
             # 同步缓存一份 token 以便用户刷完需要打包 V2.0 容器或复刷
             token = self.server.store_flasher_firmware(fw, f"direct:{device_id}:{mode}")  # type: ignore[attr-defined]
 
-            devs = self.server.get_remembered_flasher_devices()  # type: ignore[attr-defined]
-            target_dev = next((d for d in devs if d.id == usb_dev_id), None) if usb_dev_id else None
-            if target_dev is None and not dry_run:
-                devs = mgr.list_devices(probe_g3=True)
-                self.server.remember_flasher_devices(devs)  # type: ignore[attr-defined]
-                if usb_dev_id:
-                    target_dev = next((d for d in devs if d.id == usb_dev_id), None)
-                else:
-                    matched = [d for d in devs if d.protocol == fw.protocol]
-                    if len(matched) == 1:
-                        target_dev = matched[0]
+            target_dev = next((d for d in devs_now if d.id == usb_dev_id), None) if usb_dev_id else None
+            if target_dev is None and not usb_dev_id:
+                matched = [d for d in devs_now if d.protocol == fw.protocol]
+                if len(matched) == 1:
+                    target_dev = matched[0]
+                elif len(matched) > 1 and not dry_run:
+                    raise ApiError(
+                        f"当前同时连接了 {len(matched)} 台 {fw.protocol} USB 设备，请在左侧明确选定目标设备防误刷！",
+                        status=409,
+                    )
 
             if target_dev is None:
                 if dry_run:
@@ -1304,7 +1344,7 @@ class Handler(BaseHTTPRequestHandler):
                         description=f"虚拟 {fw.protocol} 演练设备 ({known[device_id]['model']})",
                         driver_status="ready",
                         driver_message="模拟演练模式（不触碰真实硬件）",
-                        g3_v2=fw.g3_is_v2_container,
+                        g3_v2=bool(expected_g3_v2) if expected_g3_v2 is not None else fw.g3_is_v2_container,
                         g3_device_id=fw.model_hint if fw.g3_is_v2_container else "",
                     )
                 else:
@@ -1314,14 +1354,75 @@ class Handler(BaseHTTPRequestHandler):
                         status=400,
                     )
 
+            live_hw_key = target_dev.to_dict().get("hardware_key", "")
+            if expected_hw_key and live_hw_key and expected_hw_key != live_hw_key:
+                raise ApiError(
+                    "检测到当前连接的 USB 设备已变更或重新插拔（硬件指纹不一致），已中止刷写防误刷！请重新核对设备。",
+                    status=409,
+                )
+
+            # 无论是否显式传入 device_id，始终对照实时硬件自报身份执行防变砖互锁
+            live_match = match_connected_device(
+                target_dev.to_dict(),
+                catalog_rows,
+                queue_ids=[device_id],
+                done_ids=[],
+                repo_root=REPO,
+            )
+            if not force and target_dev.backend != "dry_run":
+                if live_match.get("confidence") == "hardware_mismatch":
+                    raise ApiError(
+                        live_match.get("reason") or "硬件自报型号与所选目标不匹配，已阻止刷写防变砖！",
+                        status=409,
+                        match=live_match,
+                    )
+                if live_match.get("confidence") == "hardware_exact" and live_match.get("matched_device_id") != device_id:
+                    raise ApiError(
+                        f"型号严重冲突！实际接入的硬件直报为「{live_match.get('matched_model')}」({live_match.get('matched_device_id')})，"
+                        f"而你准备刷入的是「{known[device_id]['model']}」({device_id})。已强制拦截防变砖！",
+                        status=409,
+                        match=live_match,
+                    )
+                if live_match.get("confidence") == "hardware_ambiguous" and device_id not in (live_match.get("candidates") or []):
+                    raise ApiError(
+                        f"型号冲突！硬件直报型号不属于所选目标「{known[device_id]['model']}」，已强制拦截防变砖！",
+                        status=409,
+                        match=live_match,
+                    )
+
+            hw_exact_ok = bool(
+                live_match.get("hardware_verified")
+                and (
+                    live_match.get("matched_device_id") == device_id
+                    or device_id in (live_match.get("candidates") or [])
+                )
+            )
+            if not dry_run and not hw_exact_ok and not user_confirmed:
+                raise ApiError(
+                    f"目标「{known[device_id]['model']}」({target_dev.protocol}) 底层协议不上报具体机型与卡口，"
+                    "必须人工核对机身型号与卡口完全一致并确认后才允许写入！",
+                    status=409,
+                    confirmation_required=True,
+                    match=live_match,
+                    usb_device=target_dev.to_dict(),
+                )
+
             try:
-                job = mgr.start_job(fw, target_dev, verify=verify, force=force, dry_run=dry_run)
+                job = mgr.start_job(
+                    fw,
+                    target_dev,
+                    verify=verify,
+                    force=force,
+                    dry_run=dry_run,
+                    expected_g3_v2=expected_g3_v2,
+                )
             except (ValueError, RuntimeError) as exc:
                 raise ApiError(str(exc), status=400)
             self._send_json({
                 "ok": True,
                 "device_id": device_id,
-                "usb_hardware_key": target_dev.to_dict().get("hardware_key", ""),
+                "usb_hardware_key": live_hw_key,
+                "hardware_verified": hw_exact_ok,
                 "applied_options": dev_opts or {},
                 "token": token,
                 "mode": mode,

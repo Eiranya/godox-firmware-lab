@@ -74,6 +74,7 @@ def flash_firmware(
     verify: bool = False,
     force: bool = False,
     dry_run: bool = False,
+    expected_g3_v2: bool | None = None,
     transport: HidTransport | DfuControlTransport | None = None,
     progress_cb: Callable[[FlashProgress], None] | None = None,
     log_cb: Callable[[str], None] | None = None,
@@ -103,7 +104,7 @@ def flash_firmware(
             emit_log(msg)
 
     # 1. 安全预检
-    compat = check_compatibility(fw, dev, force=force)
+    compat = check_compatibility(fw, dev, force=force, expected_g3_v2=expected_g3_v2)
     for w in compat["warnings"]:
         emit_log(f"[注意] {w}")
     if not compat["compatible"]:
@@ -229,6 +230,7 @@ class FlasherManager:
         verify: bool = False,
         force: bool = False,
         dry_run: bool = False,
+        expected_g3_v2: bool | None = None,
         transport: HidTransport | DfuControlTransport | None = None,
     ) -> FlashJob:
         with self._lock:
@@ -238,7 +240,7 @@ class FlasherManager:
                     raise RuntimeError("当前已有刷写任务正在执行，请等待完成后再启动新任务")
 
             # 先做同步预检，不兼容直接拒绝，不创建无效后台线程
-            compat = check_compatibility(fw, dev, force=force)
+            compat = check_compatibility(fw, dev, force=force, expected_g3_v2=expected_g3_v2)
             if not compat["compatible"]:
                 raise ValueError("；".join(compat["reasons"]))
 
@@ -277,6 +279,7 @@ class FlasherManager:
                     verify=verify,
                     force=force,
                     dry_run=dry_run,
+                    expected_g3_v2=expected_g3_v2,
                     transport=transport,
                     progress_cb=on_progress,
                     log_cb=on_log,

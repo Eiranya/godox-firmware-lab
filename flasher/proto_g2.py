@@ -116,6 +116,54 @@ def parse_dfuse_memory_layout(desc: str) -> list[FlashSector]:
     return sectors
 
 
+def validate_g2_range_against_sectors(
+    sectors: list[FlashSector], start: int, size: int
+) -> list[int]:
+    """严格核验写入区间 [start, start+size) 完全落在可擦可写 Flash 扇区内，杜绝越界或误擦 Bootloader。"""
+    if size <= 0:
+        return []
+    end = start + size
+    if not sectors:
+        return []
+
+    min_addr = min(s.start for s in sectors)
+    max_addr = max(s.end for s in sectors)
+    if start < min_addr or end > max_addr:
+        raise G2ProtocolError(
+            f"固件目标区间 0x{start:08X}..0x{end:08X}（{size}B）超出设备 Flash 物理边界 "
+            f"0x{min_addr:08X}..0x{max_addr:08X}（{(max_addr - min_addr) // 1024}KB），已禁止擦除写入以防变砖"
+        )
+
+    overlapping = [s for s in sectors if s.start < end and s.end > start]
+    if not overlapping:
+        raise G2ProtocolError(
+            f"目标地址 0x{start:08X}..0x{end:08X} 未命中任何有效 Flash 扇区，已拒绝擦除"
+        )
+
+    protected = [s for s in overlapping if not (s.erasable and s.writable)]
+    if protected:
+        p0 = protected[0]
+        raise G2ProtocolError(
+            f"目标地址 0x{start:08X}..0x{end:08X} 触及只读/受保护 Bootloader 分区 "
+            f"(0x{p0.start:08X}..0x{p0.end:08X})，已拒绝擦除写入以防变砖"
+        )
+
+    # 校验区间连续覆盖无空洞
+    ordered = sorted(overlapping, key=lambda s: s.start)
+    covered = start
+    for s in ordered:
+        if s.start > covered:
+            raise G2ProtocolError(
+                f"目标地址 0x{start:08X}..0x{end:08X} 在 0x{covered:08X} 处存在未映射 Flash 空洞，已拒绝擦除"
+            )
+        covered = max(covered, min(end, s.end))
+    if covered < end:
+        raise G2ProtocolError(
+            f"目标地址 0x{start:08X}..0x{end:08X} 尾部 0x{covered:08X}..0x{end:08X} 超出可写 Flash，已拒绝擦除"
+        )
+    return [s.start for s in ordered]
+
+
 def select_sectors_for_range(
     sectors: list[FlashSector], start: int, size: int, *, fallback_page_size: int = 2048
 ) -> list[int]:
@@ -124,14 +172,7 @@ def select_sectors_for_range(
         return []
     end = start + size
     if sectors:
-        overlapping = [s for s in sectors if s.start < end and s.end > start]
-        if overlapping:
-            erasable_hits = [s.start for s in overlapping if s.erasable]
-            if erasable_hits:
-                return erasable_hits
-            raise G2ProtocolError(
-                f"目标地址 0x{start:08X}..0x{end:08X} 全部落入只读/受保护 Flash 分区，已拒绝擦除"
-            )
+        return validate_g2_range_against_sectors(sectors, start, size)
     # 若无法从描述符读出映射（极少见驱动限制），退回到按页对齐逐页擦除
     first = (start // fallback_page_size) * fallback_page_size
     addrs: list[int] = []
@@ -204,8 +245,20 @@ class G2Flasher:
         """ST DfuSe 规范：每次 DNLOAD 后执行 GETSTATUS；若 DNBUSY 则按 bwPollTimeout 等待再查。"""
         deadline = time.monotonic() + timeout_sec
         min_wait = max(0.005, min_poll_ms / 1000.0)
+        transient_errs = 0
         while True:
-            status, poll_ms, state = self.get_status(timeout_ms=5000)
+            try:
+                status, poll_ms, state = self.get_status(timeout_ms=5000)
+                transient_errs = 0
+            except TransportError as exc:
+                transient_errs += 1
+                if transient_errs > 2 or time.monotonic() >= deadline:
+                    raise G2ProtocolError(
+                        f"G2 {action_desc} 等待设备响应超时（{exc}）。"
+                        "请检查是否已拆下电池、换 USB-A 转 C 数据线插后置 USB 2.0 口或使用 Zadig 切至 WinUSB。"
+                    ) from exc
+                time.sleep(0.1)
+                continue
             if state == STATE_DFU_DNBUSY:
                 if time.monotonic() > deadline:
                     raise G2ProtocolError(f"G2 {action_desc} 超时")
@@ -234,8 +287,8 @@ class G2Flasher:
             try:
                 self.dnload(0, cmd)
                 # STM32F0/F1 从同 Bank Flash 跑自定义 Bootloader 时擦页会短暂停顿 USB，
-                # 即使 bwPollTimeout=0 也至少等待 25ms 再轮询第二次 GETSTATUS。
-                self._wait_dnload_done(f"擦除扇区 0x{addr:08X}", timeout_sec=15.0, min_poll_ms=25)
+                # 即使 bwPollTimeout=0 也至少等待 50ms 再轮询第二次 GETSTATUS，防止 USB 阻塞。
+                self._wait_dnload_done(f"擦除扇区 0x{addr:08X}", timeout_sec=15.0, min_poll_ms=50)
                 return
             except G2ProtocolError as exc:
                 last_exc = exc

@@ -4412,9 +4412,15 @@ select,
   border-color: rgba(52, 211, 153, 0.36);
   background: rgba(52, 211, 153, 0.08);
 }
+.fl-match-box.is-confirm,
 .fl-match-box.is-ambiguous {
-  border-color: rgba(251, 191, 36, 0.36);
-  background: rgba(251, 191, 36, 0.08);
+  border-color: rgba(251, 191, 36, 0.42);
+  background: rgba(251, 191, 36, 0.09);
+}
+.fl-match-box.is-danger {
+  border-color: rgba(248, 113, 113, 0.52);
+  background: rgba(248, 113, 113, 0.12);
+  color: #fecaca;
 }
 .fl-match-reason {
   font-size: 11.5px;
@@ -4679,7 +4685,59 @@ select,
   flex-shrink: 0;
 }
 .fl-q-badge.is-done { background: rgba(52, 211, 153, 0.16); color: #86efac; }
-.fl-q-badge.is-matched { background: rgba(111, 168, 165, 0.22); color: #7dd3cf; }
+.fl-q-badge.is-matched { background: rgba(52, 211, 153, 0.18); color: #6ee7b7; }
+.fl-q-badge.is-confirm { background: rgba(251, 191, 36, 0.18); color: #fde68a; }
+.fl-confirm-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin: 12px 0;
+}
+.fl-confirm-pane {
+  padding: 12px 13px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  background: rgba(255, 255, 255, 0.03);
+}
+.fl-confirm-pane.is-target {
+  border-color: rgba(251, 191, 36, 0.40);
+  background: rgba(251, 191, 36, 0.07);
+}
+.fl-confirm-lbl {
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  color: #9ca3af;
+  margin-bottom: 5px;
+}
+.fl-confirm-main {
+  font-size: 17px;
+  font-weight: 700;
+  color: #ffffff;
+  margin-bottom: 6px;
+  word-break: break-word;
+}
+.fl-confirm-meta {
+  font-size: 12px;
+  color: #cbd5e1;
+  line-height: 1.55;
+}
+.fl-confirm-warn {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 11px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(248, 113, 113, 0.48);
+  background: rgba(248, 113, 113, 0.12);
+  color: #fecaca;
+  font-size: 12.5px;
+  line-height: 1.55;
+  margin-bottom: 14px;
+}
+.fl-confirm-warn strong { color: #ffffff; }
+@media (max-width: 640px) {
+  .fl-confirm-grid { grid-template-columns: 1fr; }
+}
 .fl-q-actions {
   display: inline-flex;
   align-items: center;

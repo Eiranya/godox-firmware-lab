@@ -24,7 +24,7 @@ import struct
 import time
 from typing import Callable
 
-from flasher.firmware_probe import FirmwareInfo
+from flasher.firmware_probe import FirmwareInfo, g3_device_id_matches_firmware
 from flasher.usb_transport import HidTransport
 
 G3_REPORT_SIZE = 65      # 1B ReportID (0x00) + 64B HID payload
@@ -110,30 +110,53 @@ def pad_g3_block(chunk: bytes) -> bytes:
     return chunk + b"\xFF" * (G3_BLOCK_SIZE - len(chunk))
 
 
-def probe_g3_device(transport: HidTransport, *, timeout_ms: int = 250) -> tuple[bool, str]:
-    """向已打开的 G3 HID 设备发送两次 `AA 55 A0` 探测帧，判定 Legacy vs V2.0。
+def probe_g3_device(
+    transport: HidTransport,
+    *,
+    timeout_ms: int = 420,
+    retries: int = 2,
+) -> tuple[bool, str]:
+    """向已打开的 G3 HID 设备发送 `AA 55 A0` 探测帧，可靠判定 Legacy vs V2.0。
 
+    先排空残留 HID 输入包，再执行最多 ``retries`` 轮握手（首轮连发 2 次 0xA0，与原厂
+    FUN_00407ff0 保持一致；若首轮未响应再补发 1 轮，杜绝新插设备因枚举延迟被误判降级为 Legacy）。
     返回 ``(is_v2, device_id)``。
     """
-    frame = build_g3_frame(G3_CMD_PROBE)
-    # 与原厂 FUN_00407ff0 保持一致：连续发送 2 次 A0 探针
-    transport.write_report(frame)
-    transport.write_report(frame)
+    # 清空 HID 缓冲区可能残留的旧报告，避免吞掉 0xA1 回包
+    for _ in range(4):
+        stale = transport.read_report(timeout_ms=5)
+        if not stale:
+            break
+        parsed_stale = parse_g3_response(stale)
+        if parsed_stale is not None and parsed_stale[0] == G3_RESP_PROBE_V2:
+            raw_id = parsed_stale[1][:32].split(b"\x00", 1)[0]
+            dev_id = raw_id.decode("utf-8", errors="replace").strip()
+            if dev_id:
+                return True, dev_id
 
-    deadline = time.monotonic() + (timeout_ms / 1000.0)
-    while time.monotonic() < deadline:
-        rem_ms = max(10, int((deadline - time.monotonic()) * 1000))
-        raw = transport.read_report(timeout_ms=min(rem_ms, 80))
-        if not raw:
-            continue
-        parsed = parse_g3_response(raw)
-        if parsed is None:
-            continue
-        cmd, payload = parsed
-        if cmd == G3_RESP_PROBE_V2:
-            raw_id = payload[:32].split(b"\x00", 1)[0]
-            dev_id = raw_id.decode("utf-8", errors="replace")
-            return True, dev_id
+    frame = build_g3_frame(G3_CMD_PROBE)
+    rounds = max(1, int(retries))
+    per_round_ms = max(80, int(timeout_ms) // rounds)
+    for rnd in range(rounds):
+        # 首轮连续发送 2 次 A0 探针（与原厂 FUN_00407ff0 一致）；重试轮补发 1 次
+        send_n = 2 if rnd == 0 else 1
+        for _ in range(send_n):
+            transport.write_report(frame)
+
+        deadline = time.monotonic() + (per_round_ms / 1000.0)
+        while time.monotonic() < deadline:
+            rem_ms = max(10, int((deadline - time.monotonic()) * 1000))
+            raw = transport.read_report(timeout_ms=min(rem_ms, 80))
+            if not raw:
+                continue
+            parsed = parse_g3_response(raw)
+            if parsed is None:
+                continue
+            cmd, payload = parsed
+            if cmd == G3_RESP_PROBE_V2:
+                raw_id = payload[:32].split(b"\x00", 1)[0]
+                dev_id = raw_id.decode("utf-8", errors="replace").strip()
+                return True, dev_id
     return False, ""
 
 
@@ -188,24 +211,48 @@ class G3Flasher:
             if progress_cb:
                 progress_cb(stage, done, tot, msg)
 
-        # 1. 若调用方未传入探测结果，自动执行 A0 握手
-        if v2_mode is None:
-            report("init", 0, total_bytes, "正在探测 G3 协议版本 (A0 握手)...")
-            v2_mode, detected_id = probe_g3_device(self.tx)
-            if not device_id:
-                device_id = detected_id
+        # 1. 开刷前永远对真实打开的 HID 句柄执行实时 A0 握手复核（防缓存陈旧/插错设备/误降级）
+        expected_v2 = v2_mode
+        expected_id = (device_id or "").strip()
+        report("init", 0, total_bytes, "正在开刷前实时复核 G3 硬件协议与型号 ID (A0 握手)...")
+        live_v2, live_id = probe_g3_device(self.tx, timeout_ms=420, retries=2)
+        live_id = (live_id or "").strip()
 
-        # 2. 再次安全复核 V2.0 设备与容器匹配（防绕过预检直接调用）
+        if expected_v2 is False and live_v2:
+            raise G3ProtocolError(
+                f"硬件实时复核冲突：此前状态为 G3 Legacy，但当前实际接入的是 G3 V2.0 设备 ('{live_id or '未知'}')！"
+                "已中止擦除写入以防降级变砖，请重新扫描设备。"
+            )
+        if expected_v2 is True and not live_v2:
+            raise G3ProtocolError(
+                f"硬件实时复核失败：预期为 G3 V2.0 设备 ('{expected_id or '未知'}')，"
+                "但开刷前 A0 握手未收到 V2.0 响应。已拒绝降级按 Legacy 写入以防变砖，请重新插拔数据线！"
+            )
+        if live_v2 and expected_id and live_id and live_id.lower() != expected_id.lower():
+            raise G3ProtocolError(
+                f"硬件实时复核发现设备已更换：预期 '{expected_id}'，实测 '{live_id}'，已中止刷写防变砖！"
+            )
+
+        v2_mode = live_v2
+        device_id = live_id or expected_id
+
+        # 2. 再次安全复核 V2.0 设备与容器/文件名严格主干匹配（防绕过预检直接调用）
         if v2_mode and not force:
-            if fw.g3_is_v2_container:
-                if device_id and device_id not in fw.g3_container_name:
+            if not device_id or not g3_device_id_matches_firmware(device_id, fw):
+                if fw.g3_is_v2_container:
                     raise G3ProtocolError(
-                        f"G3 V2.0 设备 ID '{device_id}' 与容器内嵌名 '{fw.g3_container_name}' 不匹配"
+                        f"G3 V2.0 设备 ID '{device_id or '未知'}' 与固件容器内嵌名 "
+                        f"'{fw.g3_container_name}'（文件 '{fw.filename}'）不匹配，已阻止写入！"
                     )
-            elif device_id and device_id not in fw.filename:
                 raise G3ProtocolError(
-                    f"G3 V2.0 设备 '{device_id}' 需要对应 V2.0 容器固件（或显式启用强制模式）"
+                    f"G3 V2.0 设备 '{device_id or '未知'}' 需要匹配的 V2.0 容器固件"
+                    f"（当前裸文件 '{fw.filename}' 主干不匹配，已阻止写入）"
                 )
+        elif (not v2_mode) and fw.g3_is_v2_container and not force:
+            raise G3ProtocolError(
+                f"固件 '{fw.filename}' 为 G3 V2.0 容器（内嵌名 '{fw.g3_container_name}'），"
+                "但实测设备未响应 V2.0 握手（表现为 G3 Legacy）。已拒绝降级擦写以防变砖！"
+            )
 
         total_blocks = (total_bytes + G3_BLOCK_SIZE - 1) // G3_BLOCK_SIZE
         if not v2_mode and total_blocks > 4096:

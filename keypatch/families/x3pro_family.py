@@ -37,6 +37,7 @@ if _KEYPATCH_DIR not in sys.path:
 
 import antireplay  # noqa: E402
 import common  # noqa: E402
+import ext_8192  # noqa: E402
 import x3pro_led_prog as _led_prog  # noqa: E402
 
 # ===========================================================================
@@ -193,6 +194,19 @@ class X3ProExtras:
     enc12_inc_cmp: int = 0       # Encoder_Inc sub_page==0x12 `cmp r2, #8; bls.w ...; movs r2, #8` 地址
     enc12_clk_cmp: int = 0       # Encoder_Click sub_page==0x12 `cmp r4, #8; bhi exit` 地址
     enc12_clk_exit: int = 0      # Encoder_Click sub_page==0x12 公共退出地址
+    # 可定制功率下限 (1/256..1/8192) & 上限 (1/1, 1.1/1, 1.3/1) + 滚轮动态项数 + 开机/预设持久化保护
+    step_wheel_n_addr: int = 0   # SetView_StepBase::ctor `movs r1, #6` (06 21) -> 2 * n_stops
+    step_item_upd: int = 0       # StepItem::updateItem (10 b5 04 46 32 b9 05 29)
+    step_sel_fn: int = 0         # SetView_Step::onMinPowerSelect (10 b5 04 46 05 29 3c d8)
+    step_sync_fn: int = 0        # SetView_Step::vt[0x3C] (38 b5 04 46 c0 6b 01 21)
+    step_anim_fn: int = 0        # ScrollWheel::animateToItem (called at step_sync_fn+0x38)
+    enc_step_cw_cmp: int = 0     # Encoder_CW Step 页 `cmp r0,#5; it hs; movhs r0,#5` (052828bf0520)
+    unpack_grp_cmp: int = 0      # unpack_group `cmp r3,#0x5b; it hs; movhs r3,#0x46` (5b2b28bf4623)
+    unpack_syscfg_cmp: int = 0   # unpack_syscfg `cmp r2,#0x14` (14 2a)
+    unpack_multi_cmp: int = 0    # unpack_settings Multi `cmp.w lr/ip,#0x5b` (be/bc f1 5b 0f)
+    preset_grp_cmp: int = 0      # preset unpack_group `cmp r3,#0x5b; it hs; movhs r3,#0x46`
+    preset_multi_cmp: int = 0    # preset unpack_multi `cmp r3,#0x5b; it hs; movhs r3,#0x46`
+    preset_syscfg_cmp: int = 0   # preset unpack_syscfg `cmp r2,#0x14` (14 2a)
 
 
 # ===========================================================================
@@ -374,19 +388,20 @@ def make_device_dict(spec: X3ProSpec) -> dict:
             "开启抗重放后发射 12B SPECK-64/128 滚动码 + 32-bit MAC + CC2500 硬件白化 + 密钥频偏 + 严格纯单发（640us 击穿 esp-sdr）；"
             "主屏左上角实时高亮金黄色 KEY 锁定徽标（KEY 1..32 <-> CH 1..32，零豆腐块），机内版本号升级为 v9.1.2；"
             "主屏下滑快捷菜单底部新增原生「预设 / Preset」直达入口（保留全部 9 格原厂快捷卡片，支持触屏点选与旋钮选中确认，从下滑菜单进入预设后返回直达主屏）；"
-            "支持 M 档功率范围拓展 1/1024 ~ 1/1 ~ 1.1/1（保留标准 1/1 不跳档，1/1024 自动动态切换 Font[16] 彻底消除越界裁切）；"
+            "支持 M 档最低功率自选 1/256 ~ 1/8192（默认 1/1024，Min.Power 滚轮与旋钮动态扩展至全档位，小数模式支持 0.0 ~ -3.0，开机与预设读取完整保留不回退）"
+            "及最高功率自选 1/1 原厂 / 1.1/1 / 1.3/1（保留标准 1/1 不跳档，4 位分数与负小数自动动态切换 Font[16] 彻底消除越界裁切与缺字）；"
             "默认启用「常亮灯管理 / LED Lamp Mgr」菜单重构 + Font[4/33/43] 零拷贝字形补全（含抗/放/开/:），"
             "并无冲突集成 x3pro_led_prog 四合一常亮灯引擎（HYBRID 闪光同步/1800-10000K/16步灯光编程/三品牌 BLE）"
         ),
         "usage": {
             "on": "触摸屏/旋钮：设置 -> 滑/旋至底部独立第 15 项「锁频模式 / KEY Mode」-> 点选或旋钮确认 KEY ON / KEY OFF 与「抗重放:关/开」；原厂「引闪距离 / Trigger Dist」与开关键长按关机 100% 保留可用",
-            "tip": "不占用 CH、ID 或引闪距离，支持 CH+ID 双区分（KEY ^ ID）；开启抗重放后自动切纯单发 12B 滚动码防录包重放；主屏下滑快捷菜单底行可一键直达「预设 / Preset」（触屏/旋钮均支持，退出直返主屏）；支持 1/1024 ~ 1/1 ~ 1.1/1（1/1024 自动缩小字号不截断）与 HYBRID 闪光同步常亮灯",
+            "tip": "不占用 CH、ID 或引闪距离，支持 CH+ID 双区分（KEY ^ ID）；开启抗重放后自动切纯单发 12B 滚动码防录包重放；主屏下滑快捷菜单底行可一键直达「预设 / Preset」（触屏/旋钮均支持，退出直返主屏）；支持自定义 1/256..1/8192 与 1/1..1.3/1（Min.Power 滚轮与旋钮实时可选全档位，开机与预设读取不回退）与 HYBRID 闪光同步常亮灯",
             "toggle": "触摸屏或侧边旋钮进入独立「锁频模式 / KEY Mode」页切换 KEY ON / KEY OFF / 抗重放（若关闭 touch_ui 选项，则回退为长按 PA6 约 1.5s 切换）",
             "on_state": "主屏左上角实时切换为金黄色 KEY 1..32，发 1 帧无闪光提示短帧 [D5 00] 让密钥灯嘀响；抗重放关闭时双发（KEY^ID + 当前ID普通SYNC），抗重放开启时严格纯单发 12B SPECK-64/128 加密帧",
             "off_state": "静默关闭、主屏恢复白色 CH 1..32 并立即将 CC2500 切回当前 ID 普通同步字与出厂寄存器状态",
-            "indicator": "主屏左上角金黄色 KEY + 频道号实时指示锁定状态；设置底端新增独立「锁频模式 / KEY Mode」；版本号显示 v9.1.2；最小功率支持 1/1024 且完整居中无裁切",
-            "side_effect": "完全不占用原厂「引闪距离 / Trigger Dist」与电源键长按关机；仅重命名「闪光灯模式」为「常亮灯管理」、Min.Power 第 3 档升级为 1/1024、版本号改为 v9.1.2",
-            "persistence": "是（KEY_ON / 抗重放开关 / 滚动 Epoch 均存于 0x20000D38 224B 持久化区尾部 0x20000E14..0x20000E17，经原厂 Flash 环形区掉电记忆）",
+            "indicator": "主屏左上角金黄色 KEY + 频道号实时指示锁定状态；设置底端新增独立「锁频模式 / KEY Mode」；版本号显示 v9.1.2；最小功率滚轮支持至 1/8192 (小数 -3.0) 且完整居中无裁切",
+            "side_effect": "完全不占用原厂「引闪距离 / Trigger Dist」与电源键长按关机；仅重命名「闪光灯模式」为「常亮灯管理」、扩展 Min.Power 滚轮档位、版本号改为 v9.1.2",
+            "persistence": "是（KEY_ON / 抗重放开关 / 滚动 Epoch 存于 0x20000E14..0x20000E17；1/1024..1/8192 与 1.1/1..1.3/1 均已放行开机解包与预设读取校验，掉电不回退）",
         },
         "options": [
             {
@@ -425,6 +440,8 @@ def make_device_dict(spec: X3ProSpec) -> dict:
                 "risk": "low",
                 "filename_tag": {False: "nolp"},
             },
+            dict(ext_8192.X3_MIN_POWER_OPTION),
+            dict(ext_8192.OVERDRIVE_LEVEL_OPTION),
         ],
     }
 
@@ -1025,22 +1042,53 @@ def build_font_extension(orig_image: bytes, base: int, glist_va: int, gdata_va: 
 
 
 # ===========================================================================
-# 共享扩展代码/补丁生成：主屏 KEY 锁定徽标 + 功率 1/1024~1/1~1.1/1 + led_prog 叠加
+# 共享扩展代码/补丁生成：主屏 KEY 锁定徽标 + 可定制功率 1/256..1/8192 & 1/1..1.3/1 + 滚轮/持久化修复
 # ===========================================================================
+_X3PRO_MIN_POWER_MAP: dict[str, tuple[int, int]] = {
+    # key -> (n_stops, max_pwr_code)
+    "256":  (2, 0x50),
+    "512":  (3, 0x5A),
+    "1024": (4, 0x64),
+    "2048": (5, 0x6E),
+    "4096": (6, 0x78),
+    "8192": (7, 0x82),
+}
+_X3PRO_NSTOPS_TO_MINP: dict[int, str] = {v[0]: k for k, v in _X3PRO_MIN_POWER_MAP.items()}
+
+
+def _resolve_x3pro_power_opts(min_power: str = "1024",
+                              overdrive_level: str = "1.1") -> tuple[str, int, int, str, bool]:
+    mp = str(min_power or "1024").strip()
+    if mp not in _X3PRO_MIN_POWER_MAP:
+        mp = "1024"
+    n_stops, max_pwr = _X3PRO_MIN_POWER_MAP[mp]
+    od = str(overdrive_level or "1.1").strip().lower()
+    if od not in ("off", "1.1", "1.3"):
+        od = "1.1"
+    return mp, n_stops, max_pwr, od, (od != "off")
+
+
 def build_extras_blob(ex: X3ProExtras, orig_image: bytes, base: int,
                       tgfx_get_text: int, flag_ram: int, cave_va: int,
                       touch_ui: bool = True,
-                      power_ext: bool = True) -> tuple[bytes, dict]:
-    """在 `cave_va` 生成主屏 KEY 锁定指示 + 功率扩展（1/1024~1/1~1.1/1）+ Font[4] 扩展数据块。
+                      power_ext: bool = True,
+                      min_power: str = "1024",
+                      overdrive_level: str = "1.1") -> tuple[bytes, dict]:
+    """在 `cave_va` 生成主屏 KEY 锁定指示 + 可定制功率扩展（1/256..1/8192 & 1/1..1.3/1）+ Font[4] 扩展数据块。
 
     独立汇编返回 `(blob_bytes, info_dict)`，供 x3pro_family / x3pro.py / x3pros.py 共用。
     """
+    mp_str, n_stops, max_pwr, od_lv, overdrive_en = _resolve_x3pro_power_opts(min_power, overdrive_level)
     a = _Asm(cave_va)
     info: dict = {}
 
     def _emit_addr(reg: int, addr: int) -> None:
         a.movw(reg, addr & 0xFFFF)
         a.movt(reg, (addr >> 16) & 0xFFFF)
+
+    def _pad_cstr(s: bytes, size: int) -> bytes:
+        assert len(s) < size
+        return s + b"\x00" * (size - len(s))
 
     # ---- 先放短常量字符串（4B 对齐，后续直接 movw/movt 零前向引用）----
     str_topbar_key = 0
@@ -1051,20 +1099,41 @@ def build_extras_blob(ex: X3ProExtras, orig_image: bytes, base: int,
         a.emit("KEY\x00".encode("utf-16le"))      # 8 B UTF-16LE
         info["str_topbar_key"] = str_topbar_key
 
-    str_1024 = str_1_1 = str_div1 = str_10_1 = str_1_1_div1 = 0
+    str_1slash = str_empty = str_fmt_0d = str_fmt_neg = 0
+    str_od_main = str_div1 = str_od_dec = str_od_gl = 0
+    tbl_den4 = tbl_step_frac = tbl_step_dec = 0
     if power_ext:
         while len(a.buf) % 4:
             a.emit(b"\xff")
-        str_1024 = a.here()
-        a.emit(b"1024\x00\x00\x00\x00")           # 8 B ASCII (4B aligned)
-        str_1_1 = a.here()
-        a.emit(b"1.1\x00")                        # 4 B ASCII
+        od_main_s = b"1.3" if od_lv == "1.3" else (b"1.1" if overdrive_en else b"1")
+        od_dec_s = b"10.3" if od_lv == "1.3" else (b"10.1" if overdrive_en else b"10.0")
+        od_gl_s = b"1.3/1" if od_lv == "1.3" else (b"1.1/1" if overdrive_en else b"1/1")
+
+        str_1slash = a.here()
+        a.emit(b"1/\x00\x00")                     # 4 B
+        str_empty = a.here()
+        a.emit(b"\x00\x00\x00\x00")               # 4 B
+        str_fmt_0d = a.here()
+        a.emit(b"0.%d\x00\x00\x00\x00")           # 8 B
+        str_fmt_neg = a.here()
+        a.emit(b"-%d.%d\x00\x00")                 # 8 B
+        str_od_main = a.here()
+        a.emit(_pad_cstr(od_main_s, 8))           # 8 B
         str_div1 = a.here()
-        a.emit(b"/1\x00\x00")                     # 4 B ASCII
-        str_10_1 = a.here()
-        a.emit(b"10.1\x00\x00\x00\x00")           # 8 B ASCII
-        str_1_1_div1 = a.here()
-        a.emit(b"1.1/1\x00\x00\x00")              # 8 B ASCII
+        a.emit(b"/1\x00\x00")                     # 4 B
+        str_od_dec = a.here()
+        a.emit(_pad_cstr(od_dec_s, 8))            # 8 B
+        str_od_gl = a.here()
+        a.emit(_pad_cstr(od_gl_s, 8))             # 8 B
+        tbl_den4 = a.here()
+        for s_d in (b"1024", b"2048", b"4096", b"8192"):
+            a.emit(_pad_cstr(s_d, 8))             # 4 * 8 = 32 B
+        tbl_step_frac = a.here()
+        for s_f in (b"     128", b"     256", b"     512", b"    1024", b"    2048", b"    4096", b"    8192"):
+            a.emit(_pad_cstr(s_f, 12))            # 7 * 12 = 84 B
+        tbl_step_dec = a.here()
+        for s_v in (b"  3.0", b"  2.0", b"  1.0", b"  0.0", b" -1.0", b" -2.0", b" -3.0"):
+            a.emit(_pad_cstr(s_v, 8))             # 7 * 8 = 56 B
 
     # ---- 模块 A：主屏左上角 KEY 锁定状态清晰指示（touch_ui=True 时生效）----
     if touch_ui:
@@ -1087,15 +1156,11 @@ def build_extras_blob(ex: X3ProExtras, orig_image: bytes, base: int,
         a.b_w(tgfx_get_text + 4)
 
         # A2) Screen1_1View::vt[47] 尾跳 hook（r0 = TopBar*，r1/r2/r3 自由，尾跳原 invalidate）
-        # TopBar 内部偏移 5/5 卡口完全一致：
-        #   CH_num   = TopBar + 0x58 (color @ +0x88, 原厂 0xFFFFFFFF)
-        #   CH_label = TopBar + 0xA4 (xy @ +0xA8, w @ +0xAC, color @ +0xD4, 原厂 0xFFFAF7F7)
         a.label("inj_topbar_key")
         _emit_addr(1, flag_ram)
         a.ldrb(1, 1)
         a.cmp_imm(1, 0)
         a.beq("tb_key_off")
-        # KEY ON -> 金黄色 'KEY' (x=2, y=15, w=44 -> x=2..46 完整显示 K/E/Y 不截断且不碰 CH 数字 x=46) + 金黄色频道数字
         _emit_addr(2, 0x000F0002)
         a.str_w_imm12(2, 0, 0xA8)
         a.movs(2, 44)
@@ -1105,7 +1170,6 @@ def build_extras_blob(ex: X3ProExtras, orig_image: bytes, base: int,
         a.str_w_imm12(2, 0, 0x88)
         a.b_w(ex.topbar_inv_tgt)
         a.label("tb_key_off")
-        # KEY OFF -> 逐像素恢复原厂白色 'CH' (x=14, y=15, w=31) + 白色频道数字
         _emit_addr(2, 0x000F000E)
         a.str_w_imm12(2, 0, 0xA8)
         a.movs(2, 31)
@@ -1130,43 +1194,213 @@ def build_extras_blob(ex: X3ProExtras, orig_image: bytes, base: int,
             a.label("tick_kb_noop")
             a.bx_lr()
 
-    # ---- 模块 B：M 档功率范围拓展 1/1024 (0x64) ~ 1/1 (0x00) ~ 1.1/1 (0xFE) ----
+    # ---- 模块 B：M 档功率范围可定制拓展 1/256..1/8192 ~ 1/1 ~ 1.1/1 | 1.3/1 ----
     if power_ext:
-        # B1) Model::setGroupParam（允许 <= 0x64 或 == 0xFE）
+        # B1) Model::setGroupParam（允许 <= max_pwr；开启超频时允许 0xFE）
         a.label("inj_sgp")
-        a.cmp_imm(3, 0x64)
+        a.cmp_imm(3, max_pwr)
         a.bls("sgp_accept")
-        a.cmp_imm(3, 0xFE)
-        a.beq("sgp_accept")
+        if overdrive_en:
+            a.cmp_imm(3, 0xFE)
+            a.beq("sgp_accept")
         a.b_w(ex.sgp_rej)
         a.label("sgp_accept")
         a.b_w(ex.sgp_cmp + 4)
 
-        # B2) Model::setSetting Min.Power（兼容原厂 0x46/0x50/0x5A + 新增 0x64）
+        # B2) Model::setSetting Min.Power（精确放行 0x46, 0x50, ..., max_pwr，零额外寄存器污染）
         a.label("inj_minp")
-        a.cmp_imm(2, 0x64)
-        a.beq("minp_accept")
-        a.cmp_imm(2, 0x5A)
-        a.beq("minp_accept")
+        for st_idx in range(n_stops):
+            a.cmp_imm(2, 0x46 + st_idx * 10)
+            a.beq("minp_accept")
         a.b_w(ex.minp_cmp + 4)
         a.label("minp_accept")
         a.b_w(ex.minp_ok)
 
-        # B3) step/min_power codec_get（同时兼容旧存档 0x5A 与新 0x64 -> 均映射至第 3 档 +2）
+        # B3) pwr_codec_get（g_sys_cfg[0]=dec, [1]=min_pwr -> 滚轮索引 0..2*n_stops-1）
         a.label("inj_codec_get")
-        a.cmp_imm(3, 0x64)
-        a.beq("cg_add2")
-        a.cmp_imm(3, 0x5A)
-        a.beq("cg_add2")
-        a.bx_lr()
-        a.label("cg_add2")
-        a.adds_imm8(0, 2)
+        _emit_addr(3, ex.g_sys_cfg)
+        a.ldrb(2, 3, 0)                           # dec_mode
+        a.ldrb(0, 3, 1)                           # min_power
+        a.cmp_imm(0, 0x46)
+        a.bcc("cg_zero")
+        a.subs_imm8(0, 0x46)
+        a.movs(1, 10)
+        a.udiv(0, 0, 1)
+        a.cmp_imm(0, n_stops - 1)
+        a.bls("cg_dec")
+        a.movs(0, n_stops - 1)
+        a.b_w("cg_dec")
+        a.label("cg_zero")
+        a.movs(0, 0)
+        a.label("cg_dec")
+        a.cmp_imm(2, 0)
+        a.beq("cg_ret")
+        a.adds_imm8(0, n_stops)
+        a.label("cg_ret")
         a.uxtb(0, 0)
         a.bx_lr()
 
+        # B3b) pwr_codec_set(r0=idx 0..2*n_stops-1) -> 写 g_sys_cfg[0..1]
+        a.label("inj_codec_set")
+        a.cmp_imm(0, n_stops * 2)
+        a.bcs("cs_ret")
+        a.movs(1, 0)
+        a.cmp_imm(0, n_stops)
+        a.bcc("cs_wr")
+        a.movs(1, 1)
+        a.subs_imm8(0, n_stops)
+        a.label("cs_wr")
+        a.mul10(2, 0)
+        a.adds_imm8(2, 0x46)
+        a.lsls_imm(2, 2, 8)
+        a.orrs(2, 1)
+        _emit_addr(3, ex.g_sys_cfg)
+        a.strh(2, 3, 0)
+        a.label("cs_ret")
+        a.bx_lr()
+
+        # B3c) StepItem::updateItem(r0=this, r1=idx, r2=wheel) —— 修复原厂写死 6 项 ASCII "     512"！
+        if ex.step_item_upd:
+            a.label("inj_step_item_upd")
+            a.push(0x10, lr=True)                 # push {r4, lr}
+            a.mov(4, 0)
+            a.cmp_imm(2, 0)
+            a.beq("siu_minp")
+            a.b_w(ex.step_item_upd + 0x14)        # r2!=0 -> 原厂 Step 0.3/0.1 滚轮
+            a.label("siu_minp")
+            a.cmp_imm(1, n_stops * 2)
+            a.bcs("siu_ret")
+            a.push(0x60)                          # push {r5, r6}（保持 8B 栈对齐）
+            a.mov(5, 1)
+            a.cmp_imm(5, n_stops)
+            a.bcs("siu_dec")
+            # 分数行: r4+0xD8 = "1/", r4+0xC4 = tbl_step_frac[r5] (stride 12)
+            a.add_w_imm12(0, 4, 0xD8)
+            a.movs(1, 10)
+            _emit_addr(2, str_1slash)
+            a.bl(ex.snprintf_fn)
+            a.add_w_imm12(0, 4, 0xC4)
+            a.movs(1, 10)
+            a.lsls_imm(3, 5, 1)
+            a.add_reg(5, 5, 3)                    # r5 * 3
+            a.lsls_imm(5, 5, 2)                   # r5 * 12
+            _emit_addr(2, tbl_step_frac)
+            a.add_reg(2, 2, 5)
+            a.bl(ex.snprintf_fn)
+            a.pop(0x60)
+            a.pop(0x10, pc=True)
+            a.label("siu_dec")
+            # 小数行: r4+0xD8 = "", r4+0xC4 = tbl_step_dec[r5 - n_stops] (stride 8)
+            a.subs_imm8(5, n_stops)
+            a.add_w_imm12(0, 4, 0xD8)
+            a.movs(1, 10)
+            _emit_addr(2, str_empty)
+            a.bl(ex.snprintf_fn)
+            a.add_w_imm12(0, 4, 0xC4)
+            a.movs(1, 10)
+            a.lsls_imm(5, 5, 3)                   # * 8
+            _emit_addr(2, tbl_step_dec)
+            a.add_reg(2, 2, 5)
+            a.bl(ex.snprintf_fn)
+            a.pop(0x60)
+            a.label("siu_ret")
+            a.pop(0x10, pc=True)
+
+        # B3d) SetView_Step::onMinPowerSelect(r0=this, r1=idx) —— 动态映射 0..2*n_stops-1
+        if ex.step_sel_fn:
+            a.label("inj_step_sel")
+            a.push(0x70, lr=True)                 # push {r4, r5, r6, lr}
+            a.mov(4, 0)
+            a.cmp_imm(1, n_stops * 2)
+            a.bcs("ss_ret")
+            a.movs(5, 0)                          # dec_mode = 0
+            a.cmp_imm(1, n_stops)
+            a.bcc("ss_calc")
+            a.movs(5, 1)                          # dec_mode = 1
+            a.subs_imm8(1, n_stops)
+            a.label("ss_calc")
+            a.mul10(6, 1)
+            a.adds_imm8(6, 0x46)                  # r6 = min_power
+            a.ldr_imm(0, 4, 0x3C)
+            a.ldr_imm(3, 0, 0)
+            a.ldr_imm(3, 3, 0x14)
+            a.movs(1, 0)
+            a.mov(2, 5)
+            a.blx(3)                              # presenter->setSetting(0, dec_mode)
+            a.ldr_imm(0, 4, 0x3C)
+            a.ldr_imm(3, 0, 0)
+            a.ldr_imm(3, 3, 0x14)
+            a.movs(1, 1)
+            a.mov(2, 6)
+            a.blx(3)                              # presenter->setSetting(1, min_power)
+            a.label("ss_ret")
+            a.pop(0x70, pc=True)
+
+        # B3e) SetView_Step::vt[0x3C] (step_sync_fn) —— 进入页面时精准滚到当前档位
+        if ex.step_sync_fn and ex.step_anim_fn:
+            a.label("inj_step_sync")
+            a.push(0x38, lr=True)                 # push {r3, r4, r5, lr}（与原厂 +0x3C 帧一致）
+            a.mov(4, 0)
+            a.ldr_imm(0, 4, 0x3C)
+            a.movs(1, 1)
+            a.ldr_imm(3, 0, 0)
+            a.ldr_imm(3, 3, 0x10)
+            a.blx(3)                              # min_power
+            a.uxtb(0, 0)
+            a.cmp_imm(0, 0x46)
+            a.bcc("ssy_zero")
+            a.subs_imm8(0, 0x46)
+            a.movs(1, 10)
+            a.udiv(5, 0, 1)
+            a.cmp_imm(5, n_stops - 1)
+            a.bls("ssy_dec")
+            a.movs(5, n_stops - 1)
+            a.b_w("ssy_dec")
+            a.label("ssy_zero")
+            a.movs(5, 0)
+            a.label("ssy_dec")
+            a.ldr_imm(0, 4, 0x3C)
+            a.movs(1, 0)
+            a.ldr_imm(3, 0, 0)
+            a.ldr_imm(3, 3, 0x10)
+            a.blx(3)                              # dec_mode
+            a.uxtb(0, 0)
+            a.cmp_imm(0, 1)
+            a.bne("ssy_anim")
+            a.adds_imm8(5, n_stops)
+            a.label("ssy_anim")
+            a.add_w_imm12(0, 4, 0x98)
+            a.mov(1, 5)
+            a.movs(2, 0x14)
+            a.bl(ex.step_anim_fn)
+            a.b_w(ex.step_sync_fn + 0x3C)
+
+        # B3f) 开机与预设解包功率校验桩（叶函数零 LR 破坏！允许 0x00..max_pwr + 0xFE，保护掉电/预设记忆）
+        def _emit_leaf_pwr_chk(lbl: str, ret_va: int, allow_od: bool) -> None:
+            a.label(lbl)
+            a.cmp_imm(3, max_pwr)
+            a.bls(lbl + "_ok")
+            if allow_od and overdrive_en:
+                a.cmp_imm(3, 0xFE)
+                a.beq(lbl + "_ok")
+            elif allow_od:
+                a.cmp_imm(3, 0xFE)
+                a.bne(lbl + "_rst")
+                a.movs(3, 0x00)                   # 关闭超频时旧 0xFE 优雅回落 1/1
+                a.b_w(ret_va)
+            a.label(lbl + "_rst")
+            a.movs(3, 0x46)
+            a.label(lbl + "_ok")
+            a.b_w(ret_va)
+
+        if ex.unpack_grp_cmp:
+            _emit_leaf_pwr_chk("inj_ug_chk", ex.unpack_grp_cmp + 6, allow_od=True)
+        if ex.preset_grp_cmp:
+            _emit_leaf_pwr_chk("inj_pg_chk", ex.preset_grp_cmp + 6, allow_od=True)
+        if ex.preset_multi_cmp:
+            _emit_leaf_pwr_chk("inj_pm_chk", ex.preset_multi_cmp + 6, allow_od=False)
+
         # B4) 核心旋钮/ALL 功率调整 PWR_ADJ(grp=r0, delta=r1)：保留标准 1/1 (0x00) 绝不跳档！
-        #   delta > 0: 0x01/0x03 -> 原厂 -> 0x00 (1/1); 0x00 -> 0xFE (1.1/1); 0xFE -> 0xFE
-        #   delta < 0: 0xFE -> 0x00 (1/1); 其余走原厂（动态读 g_sys_cfg[1]，支持 0x64 = 1/1024）
         a.label("inj_pwr_adj")
         a.push(0x30, lr=True)                     # push {r4, r5, lr}
         _emit_addr(4, ex.g_groups)
@@ -1184,22 +1418,38 @@ def build_extras_blob(ex: X3ProExtras, orig_image: bytes, base: int,
         a.strb(2, 3, 1)
         a.pop(0x30, pc=True)
         a.label("adj_up")
-        a.cmp_imm(2, 0xFE)
-        a.beq("adj_ret")
-        a.cmp_imm(2, 0x00)
-        a.bne("adj_orig")
-        a.movs(2, 0xFE)
-        a.strb(2, 3, 1)
+        if overdrive_en:
+            a.cmp_imm(2, 0xFE)
+            a.beq("adj_ret")
+            a.cmp_imm(2, 0x00)
+            a.bne("adj_orig")
+            a.movs(2, 0xFE)
+            a.strb(2, 3, 1)
+        else:
+            a.cmp_imm(2, 0xFE)
+            a.bne("adj_up_no_fe")
+            a.movs(2, 0x00)
+            a.strb(2, 3, 1)
+            a.b_w("adj_ret")
+            a.label("adj_up_no_fe")
+            a.cmp_imm(2, 0x00)
+            a.bne("adj_orig")
         a.label("adj_ret")
         a.pop(0x30, pc=True)
         a.label("adj_orig")
         a.b_w(ex.pwr_adj + 6)                     # 跳回原厂 add.w r3, r0, r0, lsl #2
 
-        # B5) ALL 组上调触顶判断（只有到达 0xFE = 1.1/1 才算触顶）
+        # B5) ALL 组上调触顶判断（开启超频 -> 0xFE 才触顶；关闭超频 -> 0x00/0xFE 触顶）
         a.label("inj_all_top")
         a.ldrb(1, 3, 1)
-        a.cmp_imm(1, 0xFE)
-        a.beq("all_top_hit")
+        if overdrive_en:
+            a.cmp_imm(1, 0xFE)
+            a.beq("all_top_hit")
+        else:
+            a.cmp_imm(1, 0x00)
+            a.beq("all_top_hit")
+            a.cmp_imm(1, 0xFE)
+            a.beq("all_top_hit")
         a.b_w(ex.pwr_all_top + 2)
         a.label("all_top_hit")
         a.b_w(ex.pwr_all_top_tgt)
@@ -1216,52 +1466,127 @@ def build_extras_blob(ex: X3ProExtras, orig_image: bytes, base: int,
         a.movs(3, 0x00)
         a.b_w(ex.pm_fn + 0x62)
         a.label("pm_up")
-        a.cmp_imm(5, 0xFE)
-        a.beq("pm_set_fe")
-        a.cmp_imm(5, 0x00)
-        a.bne("pm_orig")
-        a.label("pm_set_fe")
-        a.movs(3, 0xFE)
-        a.b_w(ex.pm_fn + 0x62)
+        if overdrive_en:
+            a.cmp_imm(5, 0xFE)
+            a.beq("pm_set_top")
+            a.cmp_imm(5, 0x00)
+            a.bne("pm_orig")
+            a.label("pm_set_top")
+            a.movs(3, 0xFE)
+            a.b_w(ex.pm_fn + 0x62)
+        else:
+            a.cmp_imm(5, 0xFE)
+            a.beq("pm_set_zero")
+            a.cmp_imm(5, 0x00)
+            a.bne("pm_orig")
+            a.label("pm_set_zero")
+            a.movs(3, 0x00)
+            a.b_w(ex.pm_fn + 0x62)
         a.label("pm_orig")
         a.cmp_imm(6, 0)
         a.b_w(ex.pm_fn + 0x26)
 
-        # B7) GroupCard::render（支持 0x64='1/1024'|'0.0' 与 0xFE='1.1/1'|'10.1'，动态切换 Font[16] 彻底消除 1024 越界裁切！）
+        # B7) GroupCard::render（支持 1/1024..1/8192 +0.x、小数 0.0..-3.0 与 1.1/1 | 1.3/1 | 1/1）
+        #     所有 4 位分母与负小数均动态切换 Font[16]（已实证含 '-0123456789.' 且宽 <= 254px，零裁切零缺字！）
         sh = ex.gc_shift
         has_gc_scale = bool(ex.gc_orig_tid and ex.gc_small_tid)
         a.label("inj_gc_render")
         a.cmp_imm(5, 0xFE)
-        a.beq("gc_fe")
-        a.cmp_imm(5, 0x64)
-        a.bne("gc_clamp_orig")
-        # r5 == 0x64 (1/1024): 十进制走原厂 100-r2 -> "0.0"（仅保护 r5 <= r7 防进度条负值）
+        a.bne("gc_not_fe")
+        a.b_w("gc_fe")
+        a.label("gc_not_fe")
+        a.cmp_imm(5, 0x5B)
+        a.bcc("gc_go_orig")
+        a.cmp_imm(5, 0x82)
+        a.bls("gc_ext")
+        a.label("gc_go_orig")
+        a.b_w("gc_clamp_orig")
+
+        a.label("gc_ext")
         a.cmp_ip_0()
-        a.bne("gc_clamp_orig")
-        # 分数模式 1/1024: '1/' + '1024'，动态切换 Font[16] (H=65 CENTER, 136px <= 254px，零裁切！)
+        a.beq("gc_ext_frac")
+        # 十进制模式: 0x5B..0x64 (0.9..0.0) 走原厂 Font[44]; 0x65..0x82 (-0.1..-3.0) 走 Font[16] "-%d.%d"
+        a.cmp_imm(5, 0x64)
+        a.bls("gc_go_orig")
         if has_gc_scale:
             a.movw(3, ex.gc_small_tid)
             a.strh_w_imm12(3, 4, 0x22C + sh)
+        a.mov(0, 5)
+        a.subs_imm8(0, 100)                       # d = pwr - 100 (1..30)
+        a.movs(1, 10)
+        a.udiv(3, 0, 1)                           # ip = 0..3
+        a.mul10(1, 3)
+        a.sub_reg(0, 0, 1)                        # fp = 0..9
+        a.str_sp(0, 0)                            # [sp+0] = fp
         a.add_w_imm12(0, 4, 0x594 + sh)
         a.movs(1, 10)
-        _emit_addr(2, str_1024)
+        _emit_addr(2, str_fmt_neg)
+        a.bl(ex.snprintf_fn)
+        a.movs(3, 0)
+        a.strb_w_imm12(3, 4, 0x1DD + sh)
+        a.strb_w_imm12(3, 4, 0x2BD + sh)
+        a.strb_w_imm12(3, 4, 0x271 + sh)
+        _emit_addr(3, 0x001A0052 if has_gc_scale else 0x000A005D)
+        a.str_w_imm12(3, 4, 0x204 + sh)
+        a.b_w("gc_bar_clamp")
+
+        a.label("gc_ext_frac")
+        # 分数模式 0x5B..0x82: 1/1024..1/8192 (+0.1..+0.9) 动态切换 Font[16]
+        if has_gc_scale:
+            a.movw(3, ex.gc_small_tid)
+            a.strh_w_imm12(3, 4, 0x22C + sh)
+        a.mov(0, 5)
+        a.subs_imm8(0, 91)                        # x = pwr - 91 (0..39)
+        a.movs(1, 10)
+        a.udiv(2, 0, 1)                           # q = 0..3
+        a.mul10(1, 2)
+        a.sub_reg(0, 0, 1)                        # x % 10
+        a.movs(6, 9)
+        a.sub_reg(6, 6, 0)                        # rem = 0..9 (0=整档)
+        a.lsls_imm(2, 2, 3)                       # q * 8
+        _emit_addr(3, tbl_den4)
+        a.add_reg(2, 3, 2)
+        a.add_w_imm12(0, 4, 0x594 + sh)
+        a.movs(1, 10)
         a.bl(ex.snprintf_fn)
         a.movs(3, 1)
         a.strb_w_imm12(3, 4, 0x1DD + sh)          # '1/' visible = 1
+        a.cmp_imm(6, 0)
+        a.bne("gc_ext_frac_plus")
         a.movs(3, 0)
         a.strb_w_imm12(3, 4, 0x2BD + sh)          # '+' visible = 0
         a.strb_w_imm12(3, 4, 0x271 + sh)          # dec visible = 0
         _emit_addr(3, 0x00330020)
         a.str_w_imm12(3, 4, 0x1BC + sh)           # '1/' xy=(32, 51)
         _emit_addr(3, 0x001A0052 if has_gc_scale else 0xFFF70052)
-        a.str_w_imm12(3, 4, 0x204 + sh)           # '1024' Font[16] xy=(82, 26) 居中对齐
+        a.str_w_imm12(3, 4, 0x204 + sh)           # '1024..8192' Font[16] xy=(82, 26)
+        a.b_w("gc_bar_clamp")
+
+        a.label("gc_ext_frac_plus")
+        a.add_w_imm12(0, 4, 0x5A8 + sh)
+        a.movs(1, 10)
+        _emit_addr(2, str_fmt_0d)
+        a.mov(3, 6)
+        a.bl(ex.snprintf_fn)
+        a.movs(3, 1)
+        a.strb_w_imm12(3, 4, 0x2BD + sh)          # '+' visible = 1
+        a.strb_w_imm12(3, 4, 0x271 + sh)          # '0.x' visible = 1
+        _emit_addr(3, 0x0033001A)
+        a.str_w_imm12(3, 4, 0x1BC + sh)           # '1/' xy=(26, 51)
+        _emit_addr(3, 0x001A003C if has_gc_scale else 0xFFF7004C)
+        a.str_w_imm12(3, 4, 0x204 + sh)           # '1024..8192' xy=(60, 26)
+        _emit_addr(3, 0x0040012A)
+        a.str_w_imm12(3, 4, 0x29C + sh)           # '+' xy=(298, 64)
+        _emit_addr(3, 0x00330148)
+        a.str_w_imm12(3, 4, 0x250 + sh)           # '0.x' xy=(328, 51)
+        a.label("gc_bar_clamp")
         a.cmp_reg(5, 7)
         a.bls("gc_bar")
         a.mov(5, 7)
         a.label("gc_bar")
         a.b_w(ex.gc_fn + 0x9E)
 
-        # r5 == 0xFE (1.1/1): 分数模式恢复 Font[44] "1.1" (181px <= 254px) + Font[30] "/1"；十进制 "10.1" (254px)
+        # r5 == 0xFE (1.1/1 | 1.3/1 | 1/1): 分数恢复 Font[44] + Font[30] "/1"；十进制 "10.1" | "10.3" | "10.0"
         a.label("gc_fe")
         if has_gc_scale:
             a.movw(3, ex.gc_orig_tid)
@@ -1270,7 +1595,7 @@ def build_extras_blob(ex: X3ProExtras, orig_image: bytes, base: int,
         a.bne("gc_fe_dec")
         a.add_w_imm12(0, 4, 0x594 + sh)
         a.movs(1, 10)
-        _emit_addr(2, str_1_1)
+        _emit_addr(2, str_od_main)
         a.bl(ex.snprintf_fn)
         a.add_w_imm12(0, 4, 0x5A8 + sh)
         a.movs(1, 10)
@@ -1282,23 +1607,23 @@ def build_extras_blob(ex: X3ProExtras, orig_image: bytes, base: int,
         a.movs(3, 1)
         a.strb_w_imm12(3, 4, 0x271 + sh)          # '/1' (dec widget, Font[30]) visible = 1
         _emit_addr(3, 0xFFF70048)
-        a.str_w_imm12(3, 4, 0x204 + sh)           # '1.1' xy=(72, -9)
+        a.str_w_imm12(3, 4, 0x204 + sh)
         _emit_addr(3, 0x00330128)
-        a.str_w_imm12(3, 4, 0x250 + sh)           # '/1' xy=(296, 51)
+        a.str_w_imm12(3, 4, 0x250 + sh)
         a.movs(5, 0)                              # 进度条满格
         a.b_w(ex.gc_fn + 0x9E)
 
         a.label("gc_fe_dec")
         a.add_w_imm12(0, 4, 0x594 + sh)
         a.movs(1, 10)
-        _emit_addr(2, str_10_1)
+        _emit_addr(2, str_od_dec)
         a.bl(ex.snprintf_fn)
         a.movs(3, 0)
         a.strb_w_imm12(3, 4, 0x1DD + sh)
         a.strb_w_imm12(3, 4, 0x2BD + sh)
         a.strb_w_imm12(3, 4, 0x271 + sh)
         _emit_addr(3, 0x000A005D)
-        a.str_w_imm12(3, 4, 0x204 + sh)           # '10.1' xy=(93, 10) 同原厂 '10.0'
+        a.str_w_imm12(3, 4, 0x204 + sh)
         a.movs(5, 0)
         a.b_w(ex.gc_fn + 0x9E)
 
@@ -1314,18 +1639,16 @@ def build_extras_blob(ex: X3ProExtras, orig_image: bytes, base: int,
         a.b_w(ex.gc_fn + 0x1E)
 
         # B8) Screen1_1View::vt[+0x5c] 功率数字格式化（r4=power, r5=buf, r6=out_digits*, r0=dec_mode）
-        #     动态切换大字 TextArea 字体 tid（1/1024 分数与 10.1 十进制 -> Font[16] H=65 LEFT <= 223px；其余恢复 Font[44] H=128）
         has_fmt_scale = bool(ex.fmt_orig_tid and ex.fmt_small_tid)
         if has_fmt_scale:
-            # 叶辅助子程 fmt_set_tid(r2 = target_tid, r5 = buf)，严格保护 r0/r4/r5/r6，零栈操作！
             a.label("fmt_set_tid")
             _emit_addr(1, ex.fmt_ta_delta)
-            a.sub_reg(1, 5, 1)                    # r1 = ta = r5 - fmt_ta_delta
+            a.sub_reg(1, 5, 1)
             a.lsrs_imm(3, 1, 24)
-            a.cmp_imm(3, 0x20)                    # 仅在有效 SRAM 0x20xxxxxx 范围内操作
+            a.cmp_imm(3, 0x20)
             a.bne("fst_ret")
             a.ldrh_w_imm12(3, 1, 0x2C)
-            a.push(0x10)                          # push {r4}
+            a.push(0x10)
             a.movw(4, ex.fmt_orig_tid)
             a.cmp_reg(3, 4)
             a.beq("fst_write")
@@ -1343,20 +1666,49 @@ def build_extras_blob(ex: X3ProExtras, orig_image: bytes, base: int,
         a.uxtb(0, 0)
         a.cmp_imm(4, 0xFE)
         a.beq("fmt_fe")
-        a.cmp_imm(4, 0x64)
-        a.bne("fmt_orig")
+        a.cmp_imm(4, 0x5B)
+        a.bcc("fmt_orig")
+        a.cmp_imm(4, 0x82)
+        a.bhi("fmt_orig")
         a.cmp_imm(0, 0)
-        a.bne("fmt_dec_restore")
+        a.bne("fmt_ext_dec")
+        # 分数 0x5B..0x82 -> "1024"/"2048"/"4096"/"8192", Font[16], digits=4
         if has_fmt_scale:
             a.movw(2, ex.fmt_small_tid)
             a.bl("fmt_set_tid")
+        a.mov(0, 4)
+        a.subs_imm8(0, 91)
+        a.movs(1, 10)
+        a.udiv(2, 0, 1)
+        a.lsls_imm(2, 2, 3)
+        _emit_addr(3, tbl_den4)
+        a.add_reg(2, 3, 2)
         a.mov(0, 5)
         a.movs(1, 10)
-        _emit_addr(2, str_1024)
         a.bl(ex.snprintf_fn)
         a.movs(3, 4)
         a.strb(3, 6, 0)
         a.b_w(ex.fmt_fn + 0x64)
+
+        a.label("fmt_ext_dec")
+        a.cmp_imm(4, 0x64)
+        a.bls("fmt_dec_restore")
+        if has_fmt_scale:
+            a.movw(2, ex.fmt_small_tid)
+            a.bl("fmt_set_tid")
+        a.mov(0, 4)
+        a.subs_imm8(0, 100)
+        a.movs(1, 10)
+        a.udiv(3, 0, 1)
+        a.mul10(1, 3)
+        a.sub_reg(0, 0, 1)
+        a.str_sp(0, 0)
+        a.mov(0, 5)
+        a.movs(1, 10)
+        _emit_addr(2, str_fmt_neg)
+        a.bl(ex.snprintf_fn)
+        a.b_w(ex.fmt_fn + 0x64)
+
         a.label("fmt_fe")
         a.cmp_imm(0, 0)
         a.bne("fmt_fe_dec")
@@ -1365,9 +1717,9 @@ def build_extras_blob(ex: X3ProExtras, orig_image: bytes, base: int,
             a.bl("fmt_set_tid")
         a.mov(0, 5)
         a.movs(1, 10)
-        _emit_addr(2, str_1_1)
+        _emit_addr(2, str_od_main)
         a.bl(ex.snprintf_fn)
-        a.movs(3, 3)
+        a.movs(3, 3 if overdrive_en else 1)
         a.strb(3, 6, 0)
         a.b_w(ex.fmt_fn + 0x64)
         a.label("fmt_fe_dec")
@@ -1376,7 +1728,7 @@ def build_extras_blob(ex: X3ProExtras, orig_image: bytes, base: int,
             a.bl("fmt_set_tid")
         a.mov(0, 5)
         a.movs(1, 10)
-        _emit_addr(2, str_10_1)
+        _emit_addr(2, str_od_dec)
         a.bl(ex.snprintf_fn)
         a.b_w(ex.fmt_fn + 0x64)
         a.label("fmt_orig")
@@ -1393,24 +1745,66 @@ def build_extras_blob(ex: X3ProExtras, orig_image: bytes, base: int,
         a.label("fmt_dec")
         a.b_w(ex.fmt_fn + 0x3C)
 
-        # B9) 主屏 4 行列表 GroupListItem 功率格式化钩子（r4=this, r5=pwr, r1=dec_mode）
-        #     修复 0xFE (1.1/1) 越界查表显示 '1/LED?0.6' -> 分数模式显示 '1.1/1'，十进制显示 '10.1'，隐藏 1/ 与 +0.x！
+        # B9) 主屏 4 行列表 GroupListItem 功率格式化钩子（r4=this, r5=pwr, r2=pwr, r1=dec_mode）
+        #     支持 0xFE (1.1/1|1.3/1|10.1|10.3)、0x5B..0x82 分数 (1/1024..1/8192 +0.x) 与小数 (-0.1..-3.0)！
         if ex.gl_pwr_fn:
             a.label("inj_gl_pwr")
             a.add_w_imm12(0, 4, 0x660)
             a.cmp_imm(5, 0xFE)
-            a.bne("gl_orig")
+            a.beq("gl_fe")
+            a.cmp_imm(5, 0x5B)
+            a.bcc("gl_orig")
+            a.cmp_imm(5, 0x82)
+            a.bhi("gl_orig")
+            a.cmp_imm(1, 0)
+            a.bne("gl_ext_dec")
+            # 分数 0x5B..0x82: r6 = (0 if xmod==9 else xmod+1), 写 denominator 后直落原厂 +0x3C (宽字布局 + +0.x)
+            a.mov(1, 5)
+            a.subs_imm8(1, 91)
+            a.movs(2, 10)
+            a.udiv(3, 1, 2)                       # q = 0..3
+            a.mul10(2, 3)
+            a.sub_reg(1, 1, 2)                    # xmod = 0..9
+            a.cmp_imm(1, 9)
+            a.bne("gl_has_frac")
+            a.movs(6, 0)
+            a.b_w("gl_do_den")
+            a.label("gl_has_frac")
+            a.adds_imm3(6, 1, 1)                  # r6 = 1..9 -> 原厂计算 10 - r6 = 9..1
+            a.label("gl_do_den")
+            a.lsls_imm(3, 3, 3)
+            _emit_addr(2, tbl_den4)
+            a.add_reg(2, 2, 3)
+            a.movs(1, 10)
+            a.bl(ex.snprintf_fn)
+            a.b_w(ex.gl_pwr_fn + 0x3C)            # 原厂宽字坐标 + 处理 +0.x 并返回
+            a.label("gl_ext_dec")
+            a.cmp_imm(5, 0x64)
+            a.bls("gl_orig")
+            a.mov(1, 5)
+            a.subs_imm8(1, 100)
+            a.movs(2, 10)
+            a.udiv(3, 1, 2)
+            a.mul10(2, 3)
+            a.sub_reg(1, 1, 2)
+            a.str_sp(1, 0)
+            a.movs(1, 10)
+            _emit_addr(2, str_fmt_neg)
+            a.bl(ex.snprintf_fn)
+            a.movs(5, 0)
+            a.b_w(ex.gl_pwr_fn + 0xE6)
+            a.label("gl_fe")
             a.cmp_imm(1, 0)
             a.bne("gl_fe_dec")
-            _emit_addr(2, str_1_1_div1)
+            _emit_addr(2, str_od_gl)
             a.b_w("gl_fe_fmt")
             a.label("gl_fe_dec")
-            _emit_addr(2, str_10_1)
+            _emit_addr(2, str_od_dec)
             a.label("gl_fe_fmt")
             a.movs(1, 10)
             a.bl(ex.snprintf_fn)
-            a.movs(5, 0)                          # 令 gl_pwr_fn+0xF8 (cbnz r5) 选用宽字居中坐标 (10.0 同款)
-            a.b_w(ex.gl_pwr_fn + 0xE6)            # 隐藏 '1'、'/'、'+'、'.x' 并更新 [r4,#0x220] 后返回
+            a.movs(5, 0)
+            a.b_w(ex.gl_pwr_fn + 0xE6)
             a.label("gl_orig")
             a.b_w(ex.gl_pwr_fn + 0x0C)
 
@@ -1428,7 +1822,9 @@ def build_extras_blob(ex: X3ProExtras, orig_image: bytes, base: int,
     blob = a.build()
     for k in (
         "inj_tg_get", "inj_topbar_key", "inj_tick_key_badge",
-        "inj_sgp", "inj_minp", "inj_codec_get",
+        "inj_sgp", "inj_minp", "inj_codec_get", "inj_codec_set",
+        "inj_step_item_upd", "inj_step_sel", "inj_step_sync",
+        "inj_ug_chk", "inj_pg_chk", "inj_pm_chk",
         "inj_pwr_adj", "inj_all_top", "inj_pm", "inj_gc_render", "inj_fmt_pwr", "inj_gl_pwr",
     ):
         if k in a.labels:
@@ -1439,13 +1835,18 @@ def build_extras_blob(ex: X3ProExtras, orig_image: bytes, base: int,
 def build_extras_regions(ex: X3ProExtras, orig_image: bytes, base: int,
                          tgfx_get_text: int, extra_info: dict,
                          touch_ui: bool = True,
-                         power_ext: bool = True) -> list[tuple[int, bytes, bytes, str]]:
-    """生成主屏 KEY 指示 + 功率扩展 1/1024~1/1~1.1/1 + 版本号 v9.1.2 的全部原位补丁点。"""
+                         power_ext: bool = True,
+                         min_power: str = "1024",
+                         overdrive_level: str = "1.1") -> list[tuple[int, bytes, bytes, str]]:
+    """生成主屏 KEY 指示 + 可定制功率扩展 (1/256..1/8192 & 1/1..1.3/1) + 版本号 v9.1.2 的全部原位补丁点。"""
+    mp_str, n_stops, max_pwr, od_lv, overdrive_en = _resolve_x3pro_power_opts(min_power, overdrive_level)
     regions: list[tuple[int, bytes, bytes, str]] = []
 
-    def _bw(src: int, dst: int) -> bytes:
+    def _bw(src: int, dst: int, pad_nops: int = 0) -> bytes:
         asm = _Asm(src)
         asm.b_w(dst)
+        for _ in range(pad_nops):
+            asm.nop()
         return asm.build()
 
     if ex.ver_addr and ex.ver_orig:
@@ -1480,53 +1881,109 @@ def build_extras_regions(ex: X3ProExtras, orig_image: bytes, base: int,
             ))
 
     if power_ext:
-        def _movw_r2(val: int) -> bytes:
-            asm = _Asm(0)
-            asm.movw(2, val)
-            return asm.build()
-
+        od_tag = "1.3/1" if od_lv == "1.3" else ("1.1/1" if overdrive_en else "1/1")
         sgp_orig = bytes.fromhex("5a2b53d8")
         minp_orig = bytes.fromhex("5a2a4cd0")
-        cg_orig = bytes.fromhex("5a2b04bf")
-        # ALL_TOP 原 4B = `ldrb r1, [r3, #1]` (59 78) + `cbz r1, at_top` (2B 相对偏移)
         at_off = ex.pwr_all_top_tgt - (ex.pwr_all_top + 4)
         assert 0 <= at_off <= 126 and at_off % 2 == 0
         at_cbz_hw = 0xB100 | (((at_off >> 6) & 1) << 9) | (((at_off >> 1) & 0x1F) << 3) | 1
         all_top_orig = bytes.fromhex("5978") + struct.pack("<H", at_cbz_hw)
-        # PWR_ADJ 原前 4B = `push {r4,r5,lr}; ldr r4,[pc,#...]`
         adj_orig = bytes.fromhex("30b55a4c")
 
         regions += [
             (ex.sgp_cmp, sgp_orig, _bw(ex.sgp_cmp, extra_info["inj_sgp"]),
-             "Model::setGroupParam 放开 M 档功率 0x00..0x64(1/1024) & 0xFE(1.1/1)"),
+             "Model::setGroupParam 放开 M 档功率 0x00..0x%02X(1/%s)%s"
+             % (max_pwr, mp_str, " & 0xFE(%s)" % od_tag if overdrive_en else "")),
             (ex.minp_cmp, minp_orig, _bw(ex.minp_cmp, extra_info["inj_minp"]),
-             "Model::setSetting Min.Power 放开 0x64(1/1024)（兼容 0x46/0x50/0x5A）"),
-            (ex.pwr_codec_cmp + 8, cg_orig, _bw(ex.pwr_codec_cmp + 8, extra_info["inj_codec_get"]),
-             "Min.Power codec_get 兼容 0x5A/0x64 映射第 3 档"),
-            (ex.pwr_codec_5a01, bytes.fromhex("45f60122"), _movw_r2(0x6401),
-             "Min.Power codec_set 十进制第 3 档 0x5A01 -> 0x6401(1/1024)"),
-            (ex.pwr_codec_5a00, bytes.fromhex("4ff4b442"), _movw_r2(0x6400),
-             "Min.Power codec_set 分数第 3 档 0x5A00 -> 0x6400(1/1024)"),
-            (ex.step_5a, bytes.fromhex("5a22"), bytes.fromhex("6422"),
-             "SetView_Step 点击第 3 档写入 0x64(1/1024)"),
-            (ex.str_512, "     512\x00".encode("utf-16le"), "    1024\x00".encode("utf-16le"),
-             "Min.Power 菜单项 '     512' -> '    1024'（同长 18B，零豆腐块）"),
+             "Model::setSetting Min.Power 放开至 0x%02X(1/%s，共 %d 档)" % (max_pwr, mp_str, n_stops)),
+            (ex.pwr_codec_cmp - 12, bytes.fromhex("084b1878"), _bw(ex.pwr_codec_cmp - 12, extra_info["inj_codec_get"]),
+             "Min.Power codec_get -> 动态映射 %d 档分数/小数索引 (0..%d)" % (n_stops, n_stops * 2 - 1)),
+            (ex.pwr_codec_cmp + 0x1C, bytes.fromhex("052808d8"), _bw(ex.pwr_codec_cmp + 0x1C, extra_info["inj_codec_set"]),
+             "Min.Power codec_set -> 动态写回 0x46..0x%02X(1/%s)" % (max_pwr, mp_str)),
             (ex.pwr_adj, adj_orig, _bw(ex.pwr_adj, extra_info["inj_pwr_adj"]),
-             "核心旋钮功率调节 PWR_ADJ 支持 1/1024 ~ 1/1 ~ 1.1/1（保留标准 1/1 不跳档）"),
+             "核心旋钮功率调节 PWR_ADJ 支持 1/%s ~ %s（保留标准 1/1 不跳档）" % (mp_str, od_tag)),
             (ex.pwr_all_top - 2, all_top_orig, _bw(ex.pwr_all_top - 2, extra_info["inj_all_top"]),
-             "ALL 组上调触顶阈值 0x00 -> 0xFE(1.1/1)"),
+             "ALL 组上调触顶阈值 -> %s" % od_tag),
             (ex.pm_fn + 0x22, bytes.fromhex("002ec3b2"), _bw(ex.pm_fn + 0x22, extra_info["inj_pm"]),
-             "触摸屏 +/- 按钮支持 1/1024 ~ 1/1 ~ 1.1/1（保留标准 1/1 不跳档）"),
+             "触摸屏 +/- 按钮支持 1/%s ~ %s（保留标准 1/1 不跳档）" % (mp_str, od_tag)),
             (ex.gc_fn + 0x1A, bytes.fromhex("bcf1000f"), _bw(ex.gc_fn + 0x1A, extra_info["inj_gc_render"]),
-             "GroupCard 功率渲染支持 1/1024 & 1.1/1（分数/十进制+防负条）"),
+             "GroupCard 功率渲染支持 1/1024..1/8192(+0.x)、小数 0.0..-3.0 与 %s" % od_tag),
             (ex.fmt_fn + 0x14, bytes.fromhex("c0b288b9"), _bw(ex.fmt_fn + 0x14, extra_info["inj_fmt_pwr"]),
-             "Screen1_1View 功率格式化支持 1/1024 & 1.1/1"),
+             "Screen1_1View 功率格式化支持 1/1024..1/8192、小数 -0.1..-3.0 与 %s" % od_tag),
         ]
+        if n_stops >= 4:
+            str_mp_u16 = (("%8s\x00" % mp_str).encode("utf-16le"))
+            regions.append((
+                ex.str_512, "     512\x00".encode("utf-16le"), str_mp_u16,
+                "UTF-16LE 备用 Min.Power 文本 '     512' -> '%8s'" % mp_str,
+            ))
+        if ex.step_wheel_n_addr:
+            regions.append((
+                ex.step_wheel_n_addr, bytes.fromhex("0621"), bytes([n_stops * 2, 0x21]),
+                "SetView_StepBase Min.Power 滚轮项数 6 -> %d（1/128..1/%s + 小数）" % (n_stops * 2, mp_str),
+            ))
+        if ex.step_item_upd and "inj_step_item_upd" in extra_info:
+            regions.append((
+                ex.step_item_upd, bytes.fromhex("10b50446"), _bw(ex.step_item_upd, extra_info["inj_step_item_upd"]),
+                "StepItem::updateItem -> 完整渲染 1/128..1/%s 与 3.0..-3.0（修复原厂写死 1/512）" % mp_str,
+            ))
+        if ex.step_sel_fn and "inj_step_sel" in extra_info:
+            regions.append((
+                ex.step_sel_fn, bytes.fromhex("10b50446"), _bw(ex.step_sel_fn, extra_info["inj_step_sel"]),
+                "SetView_Step::onMinPowerSelect -> 动态下发 0x46..0x%02X(1/%s)" % (max_pwr, mp_str),
+            ))
+        if ex.step_sync_fn and "inj_step_sync" in extra_info:
+            regions.append((
+                ex.step_sync_fn, bytes.fromhex("38b50446"), _bw(ex.step_sync_fn, extra_info["inj_step_sync"]),
+                "SetView_Step::vt[0x3C] -> 进入设置页滚轮精准定位 0..%d" % (n_stops * 2 - 1),
+            ))
+        if ex.enc_step_cw_cmp:
+            hi_idx = n_stops * 2 - 1
+            regions.append((
+                ex.enc_step_cw_cmp, bytes.fromhex("052828bf0520"),
+                bytes([hi_idx, 0x28, 0x28, 0xBF, hi_idx, 0x20]),
+                "Encoder_CW Min.Power 页上限 5 -> %d（旋钮可选全 %d 档）" % (hi_idx, n_stops * 2),
+            ))
+        if ex.unpack_grp_cmp and "inj_ug_chk" in extra_info:
+            regions.append((
+                ex.unpack_grp_cmp, bytes.fromhex("5b2b28bf4623"),
+                _bw(ex.unpack_grp_cmp, extra_info["inj_ug_chk"], 1),
+                "开机 unpack_group 放行 1/%s & %s（修复重启回退 1/128）" % (mp_str, od_tag),
+            ))
+        if ex.preset_grp_cmp and "inj_pg_chk" in extra_info:
+            regions.append((
+                ex.preset_grp_cmp, bytes.fromhex("5b2b28bf4623"),
+                _bw(ex.preset_grp_cmp, extra_info["inj_pg_chk"], 1),
+                "预设加载 preset_unpack_group 放行 1/%s & %s（修复读取预设回退 1/128）" % (mp_str, od_tag),
+            ))
+        if ex.preset_multi_cmp and "inj_pm_chk" in extra_info:
+            regions.append((
+                ex.preset_multi_cmp, bytes.fromhex("5b2b28bf4623"),
+                _bw(ex.preset_multi_cmp, extra_info["inj_pm_chk"], 1),
+                "预设加载 preset_unpack_multi 放行至 1/%s" % mp_str,
+            ))
+        if ex.unpack_syscfg_cmp:
+            span = max_pwr - 0x46
+            regions.append((
+                ex.unpack_syscfg_cmp, bytes.fromhex("142a"), bytes([span, 0x2A]),
+                "开机 unpack_syscfg Min.Power 范围 0x14 -> 0x%02X（修复重启 Min.Power 回退 1/128）" % span,
+            ))
+        if ex.preset_syscfg_cmp:
+            span = max_pwr - 0x46
+            regions.append((
+                ex.preset_syscfg_cmp, bytes.fromhex("142a"), bytes([span, 0x2A]),
+                "预设加载 preset_unpack_syscfg Min.Power 范围 0x14 -> 0x%02X" % span,
+            ))
+        if ex.unpack_multi_cmp:
+            regions.append((
+                ex.unpack_multi_cmp + 2, bytes([0x5B]), bytes([max_pwr + 1]),
+                "开机 unpack_settings Multi 功率上限 0x5B -> 0x%02X(1/%s)" % (max_pwr + 1, mp_str),
+            ))
         if ex.gl_pwr_fn and "inj_gl_pwr" in extra_info:
             regions.append((
                 ex.gl_pwr_fn + 0x08, bytes.fromhex("00f5cc60"),
                 _bw(ex.gl_pwr_fn + 0x08, extra_info["inj_gl_pwr"]),
-                "主屏 4 行列表 GroupListItem 功率格式化支持 1.1/1 & 10.1（修复 0xFE 越界显示 1/LED?0.6）",
+                "主屏 4 行列表 GroupListItem 功率格式化支持 1/1024..1/8192(+0.x)、-0.1..-3.0 与 %s" % od_tag,
             ))
     return regions
 
@@ -1619,7 +2076,9 @@ def build_led_mgr_strings(str_patches: tuple[tuple[int, str, str], ...],
 # ===========================================================================
 def build_injection(spec: X3ProSpec, key: int, touch_ui: bool = True,
                     led_mgr: bool = True, base_image: bytes | None = None,
-                    anti_replay: bool = True, tx_id: int = 0) -> tuple[bytes, dict]:
+                    anti_replay: bool = True, tx_id: int = 0,
+                    min_power: str = "1024",
+                    overdrive_level: str = "1.1") -> tuple[bytes, dict]:
     """生成 spec.inj_base 起的完整注入区代码、Font 扩展数据与符号布局。"""
     tx_id = int(tx_id) & 0x03
     ex = spec.extras
@@ -3214,6 +3673,7 @@ def build_injection(spec: X3ProSpec, key: int, touch_ui: bool = True,
         ext_blob, extra_info = build_extras_blob(
             ex, orig_img, spec.base, spec.tgfx_get_text, flag_ram, a.here(),
             touch_ui=touch_ui, power_ext=True,
+            min_power=min_power, overdrive_level=overdrive_level,
         )
         a.emit(ext_blob)
 
@@ -3284,10 +3744,13 @@ def _off(spec: X3ProSpec, addr: int) -> int:
 
 def _patched_regions(spec: X3ProSpec, key: int, touch_ui: bool = True,
                      led_mgr: bool = True, base_image: bytes | None = None,
-                     anti_replay: bool = True, tx_id: int = 0) -> list[tuple[int, bytes, bytes, str]]:
+                     anti_replay: bool = True, tx_id: int = 0,
+                     min_power: str = "1024",
+                     overdrive_level: str = "1.1") -> list[tuple[int, bytes, bytes, str]]:
     inj_code, layout = build_injection(
         spec, key, touch_ui=touch_ui, led_mgr=led_mgr, base_image=base_image,
         anti_replay=anti_replay, tx_id=tx_id,
+        min_power=min_power, overdrive_level=overdrive_level,
     )
     ex = spec.extras
     eff_ded_ui = layout["eff_ded_ui"]
@@ -3419,6 +3882,7 @@ def _patched_regions(spec: X3ProSpec, key: int, touch_ui: bool = True,
         regions += build_extras_regions(
             ex, orig_img, spec.base, spec.tgfx_get_text,
             layout["extras"], touch_ui=touch_ui, power_ext=True,
+            min_power=min_power, overdrive_level=overdrive_level,
         )
     if layout.get("eff_pdm_preset") and ex is not None:
         def _bl_pdm(src: int, dst: int) -> bytes:
@@ -3471,7 +3935,7 @@ def _patched_regions(spec: X3ProSpec, key: int, touch_ui: bool = True,
 # ===========================================================================
 def apply(spec: X3ProSpec, data: bytes, key: int,
           options: dict | None = None) -> tuple[bytes, list[dict]]:
-    """对 X3 Pro 系列原厂镜像执行原位补丁（输出长度不变）。支持 touch_ui / anti_replay / tx_id / led_mgr / led_prog。"""
+    """对 X3 Pro 系列原厂镜像执行原位补丁（输出长度不变）。支持 touch_ui / anti_replay / tx_id / led_mgr / led_prog / min_power / overdrive_level。"""
     key = common.validate_key(key)
     opts = common.normalize_options(make_device_dict(spec), options)
     touch_ui = bool(opts.get("touch_ui", True))
@@ -3479,6 +3943,8 @@ def apply(spec: X3ProSpec, data: bytes, key: int,
     tx_id = int(opts.get("tx_id", "0")) & 0x03
     led_mgr = bool(opts.get("led_mgr", True))
     led_prog = bool(opts.get("led_prog", True))
+    min_power = str(opts.get("min_power", "1024"))
+    overdrive_level = str(opts.get("overdrive_level", "1.1"))
     if len(data) != spec.image_size:
         raise ValueError("%s 固件长度 %d 与预期 %d 不符（版本不对）"
                          % (spec.model, len(data), spec.image_size))
@@ -3492,6 +3958,7 @@ def apply(spec: X3ProSpec, data: bytes, key: int,
     kp_regions = _patched_regions(
         spec, key, touch_ui=touch_ui, led_mgr=led_mgr, base_image=data,
         anti_replay=anti_replay, tx_id=tx_id,
+        min_power=min_power, overdrive_level=overdrive_level,
     )
     for addr, before, after, desc in kp_regions:
         o = _off(spec, addr)
@@ -3568,9 +4035,30 @@ def _detect_led_mgr(spec: X3ProSpec, patched: bytes) -> bool:
     return cn_ok and f33_ok
 
 
+def _detect_power_ext(spec: X3ProSpec, patched: bytes) -> tuple[str, str]:
+    """从补丁镜像零歧义自动识别 (min_power, overdrive_level)。"""
+    ex = spec.extras
+    if ex is None or len(patched) != spec.image_size:
+        return "1024", "1.1"
+    min_power = "1024"
+    if ex.step_wheel_n_addr:
+        n_items = patched[_off(spec, ex.step_wheel_n_addr)]
+        if n_items % 2 == 0 and (n_items // 2) in _X3PRO_NSTOPS_TO_MINP:
+            min_power = _X3PRO_NSTOPS_TO_MINP[n_items // 2]
+    inj = bytes(patched[_off(spec, spec.inj_base):_off(spec, spec.inj_base) + spec.inj_size])
+    if b"1.3/1\x00" in inj:
+        od = "1.3"
+    elif b"1.1/1\x00" in inj:
+        od = "1.1"
+    else:
+        od = "off"
+    return min_power, od
+
+
 def _unpatch(spec: X3ProSpec, patched: bytes, key: int, touch_ui: bool | None = None,
              led_mgr: bool | None = None, led_prog: bool | None = None,
-             anti_replay: bool | None = None, tx_id: int | None = None) -> bytes:
+             anti_replay: bool | None = None, tx_id: int | None = None,
+             min_power: str | None = None, overdrive_level: str | None = None) -> bytes:
     if touch_ui is None:
         touch_ui = _detect_touch_ui(spec, patched)
     if led_mgr is None:
@@ -3583,6 +4071,12 @@ def _unpatch(spec: X3ProSpec, patched: bytes, key: int, touch_ui: bool | None = 
             anti_replay = det_ar
         if tx_id is None:
             tx_id = det_tx
+    if min_power is None or overdrive_level is None:
+        det_mp, det_od = _detect_power_ext(spec, patched)
+        if min_power is None:
+            min_power = det_mp
+        if overdrive_level is None:
+            overdrive_level = det_od
     cur = patched
     if led_mgr and led_prog and spec.extras is not None:
         cur = unpatch_led_prog(cur, spec.extras.ver_id, base=spec.base)
@@ -3590,6 +4084,7 @@ def _unpatch(spec: X3ProSpec, patched: bytes, key: int, touch_ui: bool | None = 
     for addr, before, _after, _desc in _patched_regions(
         spec, key, touch_ui=touch_ui, led_mgr=led_mgr, base_image=cur,
         anti_replay=anti_replay, tx_id=tx_id,
+        min_power=min_power, overdrive_level=overdrive_level,
     ):
         o = _off(spec, addr)
         buf[o:o + len(before)] = before
@@ -3599,11 +4094,14 @@ def _unpatch(spec: X3ProSpec, patched: bytes, key: int, touch_ui: bool | None = 
 def _expected_diff_offsets(spec: X3ProSpec, key: int, touch_ui: bool = True,
                            led_mgr: bool = True, led_prog: bool = False,
                            base_image: bytes | None = None,
-                           anti_replay: bool = True, tx_id: int = 0) -> set[int]:
+                           anti_replay: bool = True, tx_id: int = 0,
+                           min_power: str = "1024",
+                           overdrive_level: str = "1.1") -> set[int]:
     offs: set[int] = set()
     for addr, before, after, _desc in _patched_regions(
         spec, key, touch_ui=touch_ui, led_mgr=led_mgr, base_image=base_image,
         anti_replay=anti_replay, tx_id=tx_id,
+        min_power=min_power, overdrive_level=overdrive_level,
     ):
         o = _off(spec, addr)
         for i, (b, a) in enumerate(zip(before, after)):
@@ -4248,11 +4746,11 @@ def _check_tgfx_glyphs(spec: X3ProSpec, patched: bytes,
             added_pix[4] = "EKY"
     if ex is not None:
         font_checks += [
-            (8, "    1024", "Min.Power 1/1024菜单"),
-            (16, "1024", "1/1024动态缩放字号"),
+            (8, "-0123456789./", "Min.Power 1/128..1/8192与负小数菜单"),
+            (16, "-0123456789.", "4位分母与负小数动态缩放字号"),
             (22, "v9.1.2", "固件版本号v9.1.2"),
-            (44, "1.1024", "GroupCard大号功率"),
-            (30, "1/0.9", "GroupCard分数/小数"),
+            (44, "1.3024", "GroupCard大号功率"),
+            (30, "1/0.9-", "GroupCard分数/小数"),
         ]
     get_text_checks: list[tuple[int, int, str]] = []
     if led_mgr:
@@ -5116,12 +5614,20 @@ def check_topbar_key_common(patched: bytes, base: int, ex: X3ProExtras,
 
 
 def check_power_ext_common(patched: bytes, base: int, ex: X3ProExtras,
-                           tgfx_get_text: int = 0) -> list[tuple[bool, str]]:
-    """Unicorn 实证 M 档功率范围拓展 1/1024 ~ 1/1 ~ 1.1/1 + 1/1024 动态缩放防裁切 + v9.1.2 版本号。"""
+                           tgfx_get_text: int = 0,
+                           min_power: str = "1024",
+                           overdrive_level: str = "1.1") -> list[tuple[bool, str]]:
+    """Unicorn 实证可定制 M 档功率拓展 1/256..1/8192 & 1/1..1.3/1 + Min.Power 滚轮 + 开机/预设防回退 + v9.1.2。"""
     from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_MODE_MCLASS, UC_HOOK_CODE
     from unicorn.arm_const import (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3,
                                    UC_ARM_REG_R4, UC_ARM_REG_R5, UC_ARM_REG_R6, UC_ARM_REG_R7,
                                    UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_SP, UC_ARM_REG_CPSR)
+
+    mp_str, n_stops, max_pwr, od_lv, overdrive_en = _resolve_x3pro_power_opts(min_power, overdrive_level)
+    od_main = "1.3" if od_lv == "1.3" else ("1.1" if overdrive_en else "1")
+    od_dec = "10.3" if od_lv == "1.3" else ("10.1" if overdrive_en else "10.0")
+    od_gl = "1.3/1" if od_lv == "1.3" else ("1.1/1" if overdrive_en else "1/1")
+    top_code = 0xFE if overdrive_en else 0x00
 
     out: list[tuple[bool, str]] = []
     # 0) 静态检查固件版本号 v9.1.2 及真实 Font[22] 宽度
@@ -5135,11 +5641,11 @@ def check_power_ext_common(patched: bytes, base: int, ex: X3ProExtras,
                     "固件版本号 0x%08X=%r（期望 'v9.1.2'，Font[22]实测宽 %dpx <= 126px）"
                     % (ex.ver_addr, got_ver.rstrip(b"\x00").decode("ascii", errors="replace"), ver_px)))
 
-    # 静态检查 Min.Power 文本 '    1024'
-    got_str512 = bytes(patched[ex.str_512 - base : ex.str_512 - base + 18])
-    out.append((got_str512 == "    1024\x00".encode("utf-16le"),
-                "Min.Power 菜单文本 0x%08X=%r（期望 '    1024'）"
-                % (ex.str_512, got_str512.decode("utf-16le", errors="replace").rstrip("\x00"))))
+    if ex.step_wheel_n_addr:
+        got_wn = patched[ex.step_wheel_n_addr - base]
+        out.append((got_wn == n_stops * 2,
+                    "SetView_StepBase Min.Power 滚轮项数 = %d（期望 %d，覆盖 1/128..1/%s 与小数）"
+                    % (got_wn, n_stops * 2, mp_str)))
 
     uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
     uc.mem_map(UC_FLASH, UC_FLASH_SIZE)
@@ -5163,7 +5669,17 @@ def check_power_ext_common(patched: bytes, base: int, ex: X3ProExtras,
         uc.emu_start(fn | 1, sentinel, count=max_n)
         return uc.reg_read(UC_ARM_REG_R0)
 
-    # 1) 核心旋钮 PWR_ADJ：验证 0.1 EV 和 0.3 EV 下 1/1024 <-> 1/1 <-> 1.1/1 完整不跳档
+    def _read_u16(va: int) -> str:
+        raw = bytes(uc.mem_read(va, 24))
+        res = []
+        for i in range(0, len(raw), 2):
+            v = raw[i] | (raw[i + 1] << 8)
+            if v == 0:
+                break
+            res.append(chr(v))
+        return "".join(res)
+
+    # 1) 核心旋钮 PWR_ADJ：验证 0.1 EV 和 0.3 EV 下 1/min_power <-> 1/1 <-> top_code 完整不跳档
     def _adj_step(step_mode: int, min_p: int, cur_p: int, delta: int) -> int:
         uc.mem_write(ex.g_sys_cfg, bytes([0, min_p, step_mode, 0]))
         uc.mem_write(ex.g_groups, bytes([0, cur_p]) + b"\x00" * 8)
@@ -5171,35 +5687,35 @@ def check_power_ext_common(patched: bytes, base: int, ex: X3ProExtras,
         return uc.mem_read(ex.g_groups + 1, 1)[0]
 
     seq_01 = [
-        _adj_step(1, 0x64, 0x01, +1),
-        _adj_step(1, 0x64, 0x00, +1),
-        _adj_step(1, 0x64, 0xFE, +1),
-        _adj_step(1, 0x64, 0xFE, -1),
-        _adj_step(1, 0x64, 0x00, -1),
-        _adj_step(1, 0x64, 0x5A, -10),
-        _adj_step(1, 0x64, 0x64, -1),
+        _adj_step(1, max_pwr, 0x01, +1),
+        _adj_step(1, max_pwr, 0x00, +1),
+        _adj_step(1, max_pwr, 0xFE, +1),
+        _adj_step(1, max_pwr, 0xFE, -1),
+        _adj_step(1, max_pwr, 0x00, -1),
+        _adj_step(1, max_pwr, max_pwr - 10, -10),
+        _adj_step(1, max_pwr, max_pwr, -1),
     ]
-    exp_01 = [0x00, 0xFE, 0xFE, 0x00, 0x01, 0x64, 0x64]
+    exp_01 = [0x00, top_code, top_code, 0x00, 0x01, max_pwr, max_pwr]
     out.append((seq_01 == exp_01,
-                "功率步进 PWR_ADJ (0.1 EV): %s（期望 %s，保留标准1/1不跳档）"
-                % ([hex(x) for x in seq_01], [hex(x) for x in exp_01])))
+                "功率步进 PWR_ADJ (0.1 EV, 1/%s~%s): %s（期望 %s）"
+                % (mp_str, od_gl, [hex(x) for x in seq_01], [hex(x) for x in exp_01])))
 
     seq_03 = [
-        _adj_step(0, 0x64, 0x03, +1),
-        _adj_step(0, 0x64, 0x00, +1),
-        _adj_step(0, 0x64, 0xFE, -1),
-        _adj_step(0, 0x64, 0x00, -1),
-        _adj_step(0, 0x64, 0x5A, -3),
-        _adj_step(0, 0x64, 0x64, -1),
+        _adj_step(0, max_pwr, 0x03, +1),
+        _adj_step(0, max_pwr, 0x00, +1),
+        _adj_step(0, max_pwr, 0xFE, -1),
+        _adj_step(0, max_pwr, 0x00, -1),
+        _adj_step(0, max_pwr, max_pwr - 10, -3),
+        _adj_step(0, max_pwr, max_pwr, -1),
     ]
-    exp_03 = [0x00, 0xFE, 0x00, 0x03, 0x64, 0x64]
+    exp_03 = [0x00, top_code, 0x00, 0x03, max_pwr, max_pwr]
     out.append((seq_03 == exp_03,
-                "功率步进 PWR_ADJ (0.3 EV): %s（期望 %s，保留标准1/1不跳档）"
-                % ([hex(x) for x in seq_03], [hex(x) for x in exp_03])))
+                "功率步进 PWR_ADJ (0.3 EV, 1/%s~%s): %s（期望 %s）"
+                % (mp_str, od_gl, [hex(x) for x in seq_03], [hex(x) for x in exp_03])))
 
     # 2) Model::setGroupParam (sgp_cmp) 范围验收
     sgp_res = {}
-    for val in (0x00, 0x5A, 0x64, 0x65, 0xFD, 0xFE, 0xFF):
+    for val in (0x00, 0x50, max_pwr, max_pwr + 1, 0xFD, 0xFE, 0xFF):
         uc.reg_write(UC_ARM_REG_SP, stack_top)
         uc.reg_write(UC_ARM_REG_CPSR, 0x01000000)
         uc.reg_write(UC_ARM_REG_R3, val)
@@ -5216,13 +5732,14 @@ def check_power_ext_common(patched: bytes, base: int, ex: X3ProExtras,
         finally:
             uc.hook_del(h1)
         sgp_res[val] = (stop_hit[0] == ex.sgp_cmp + 4)
-    exp_sgp = {0x00: True, 0x5A: True, 0x64: True, 0x65: False, 0xFD: False, 0xFE: True, 0xFF: False}
+    exp_sgp = {0x00: True, 0x50: True, max_pwr: True, max_pwr + 1: False, 0xFD: False, 0xFE: overdrive_en, 0xFF: False}
     out.append((sgp_res == exp_sgp,
-                "Model::setGroupParam 范围校验: 0x00/5A/64/FE=放行, 0x65/FD/FF=拒绝 -> %s" % sgp_res))
+                "Model::setGroupParam 范围校验 (max=0x%02X, od=%s): %s" % (max_pwr, od_lv, sgp_res)))
 
-    # 3) Model::setSetting Min.Power & step_codec_get
+    # 3) Model::setSetting Min.Power & pwr_codec_get/set 全档位往返
     minp_res = {}
-    for val in (0x46, 0x50, 0x5A, 0x64, 0x65):
+    test_mps = [0x46 + i * 10 for i in range(n_stops)] + [max_pwr + 10]
+    for val in test_mps:
         uc.reg_write(UC_ARM_REG_SP, stack_top)
         uc.reg_write(UC_ARM_REG_CPSR, 0x01000000)
         uc.reg_write(UC_ARM_REG_R2, val)
@@ -5239,17 +5756,56 @@ def check_power_ext_common(patched: bytes, base: int, ex: X3ProExtras,
         finally:
             uc.hook_del(h2)
         minp_res[val] = (stop_hit[0] == ex.minp_ok)
-    exp_minp = {0x46: True, 0x50: True, 0x5A: True, 0x64: True, 0x65: False}
+    exp_minp = {v: (v <= max_pwr) for v in test_mps}
     out.append((minp_res == exp_minp,
-                "Model::setSetting Min.Power 校验: 0x46/50/5A/64=放行, 0x65=拒绝 -> %s" % minp_res))
+                "Model::setSetting Min.Power (%d 档, max=0x%02X): %s" % (n_stops, max_pwr, minp_res)))
 
-    codec_fn = ex.pwr_codec_cmp - 12
-    codec_vals = []
-    for mp in (0x46, 0x50, 0x5A, 0x64):
-        uc.mem_write(ex.g_sys_cfg, bytes([0, mp, 1, 0]))
-        codec_vals.append(_call(codec_fn))
-    out.append((codec_vals == [0, 1, 2, 2],
-                "Min.Power codec_get (0x46/50/5A/64): %s（期望 [0, 1, 2, 2] 兼容旧存档）" % codec_vals))
+    codec_get_fn = ex.pwr_codec_cmp - 12
+    codec_set_fn = ex.pwr_codec_cmp + 0x1C
+    codec_ok = True
+    for idx in range(n_stops * 2):
+        uc.mem_write(ex.g_sys_cfg, b"\x00\x00\x00\x00")
+        _call(codec_set_fn, idx)
+        dec_got, mp_got = uc.mem_read(ex.g_sys_cfg, 2)
+        want_dec = 1 if idx >= n_stops else 0
+        want_mp = 0x46 + (idx % n_stops) * 10
+        got_idx = _call(codec_get_fn) & 0xFF
+        if dec_got != want_dec or mp_got != want_mp or got_idx != idx:
+            codec_ok = False
+    out.append((codec_ok, "Min.Power codec_set/get 全 %d 档分数/小数双向往返" % (n_stops * 2)))
+
+    # 3b) StepItem::updateItem + SetView_Step::onMinPowerSelect + 开机/预设防回退实证
+    if ex.step_item_upd:
+        si_obj = 0x20028000
+        want_fracs = ["     128", "     256", "     512", "    1024", "    2048", "    4096", "    8192"][:n_stops]
+        want_decs = ["  3.0", "  2.0", "  1.0", "  0.0", " -1.0", " -2.0", " -3.0"][:n_stops]
+        si_ok = True
+        for i in range(n_stops * 2):
+            uc.mem_write(si_obj, b"\x00" * 0x100)
+            _call(ex.step_item_upd, si_obj, i, 0)
+            p_s = _read_u16(si_obj + 0xD8)
+            v_s = _read_u16(si_obj + 0xC4)
+            if i < n_stops:
+                if p_s != "1/" or v_s != want_fracs[i]:
+                    si_ok = False
+            else:
+                if p_s != "" or v_s != want_decs[i - n_stops]:
+                    si_ok = False
+        out.append((si_ok, "StepItem::updateItem 全 %d 行滚轮文案实证 (1/128..1/%s & 3.0..%s)"
+                    % (n_stops * 2, mp_str, want_decs[-1].strip())))
+
+    if ex.unpack_grp_cmp and ex.preset_grp_cmp:
+        pers_ok = True
+        for chk_va in (ex.unpack_grp_cmp, ex.preset_grp_cmp):
+            for in_v, exp_v in ((0x00, 0x00), (max_pwr, max_pwr), (0xFE, top_code), (0xFF, 0x46)):
+                uc.reg_write(UC_ARM_REG_SP, stack_top)
+                uc.reg_write(UC_ARM_REG_CPSR, 0x01000000)
+                uc.reg_write(UC_ARM_REG_R3, in_v)
+                uc.emu_start(chk_va | 1, chk_va + 6, count=100)
+                if (uc.reg_read(UC_ARM_REG_R3) & 0xFF) != exp_v:
+                    pers_ok = False
+        out.append((pers_ok, "开机 unpack_group & 预设加载 preset_unpack_group 功率防回退 (max=0x%02X, 0xFE->0x%02X, 0xFF->0x46)"
+                    % (max_pwr, top_code)))
 
     # 4) 触摸屏 +/- 按钮 pm_fn (Screen1_1View::vt[+0x60])
     fake_view = 0x20020000
@@ -5286,37 +5842,29 @@ def check_power_ext_common(patched: bytes, base: int, ex: X3ProExtras,
         return pm_captured[-1] if pm_captured else -1
 
     pm_seq = [_pm_test(0x01, +1), _pm_test(0x00, +1), _pm_test(0xFE, -1)]
-    out.append((pm_seq == [0x00, 0xFE, 0x00],
-                "触摸屏 +/- 按钮 pm_fn (0x01->+1->0x00->+1->0xFE->-1->0x00): %s"
-                % [hex(x) for x in pm_seq]))
+    out.append((pm_seq == [0x00, top_code, 0x00],
+                "触摸屏 +/- 按钮 pm_fn (0x01->+1->0x00->+1->0x%02X->-1->0x00): %s"
+                % (top_code, [hex(x) for x in pm_seq])))
 
-    # 5) GroupCard::render 实证（含 1/1024 动态切换 Font[16] tid 与真实字形像素宽 <= 254px 断言！）
+    # 5) GroupCard::render 实证（含 1/1024..1/8192 +0.x、-3.0 负小数、1.1/1.3/off 动态缩放防裁切！）
     gc_obj = 0x20029000
     sh = ex.gc_shift
     has_gc_scale = bool(ex.gc_orig_tid and ex.gc_small_tid)
-
-    def _read_u16(va: int) -> str:
-        raw = bytes(uc.mem_read(va, 20))
-        res = []
-        for i in range(0, len(raw), 2):
-            v = raw[i] | (raw[i + 1] << 8)
-            if v == 0:
-                break
-            res.append(chr(v))
-        return "".join(res)
-
     gc_ok_all = True
     gc_summary = []
     for pwr, dec_mode, exp_b1, exp_b2, exp_vis, exp_r5, exp_tid, exp_fid in (
-        (0x64, 0, "1024", "",   (1, 0, 0), 0x64, ex.gc_small_tid, 16),
-        (0x64, 1, "0.0",  "",   (0, 0, 0), 0x64, ex.gc_orig_tid,  44),
-        (0x5A, 0, "512",  "",   (1, 0, 0), 0x5A, ex.gc_orig_tid,  44),
-        (0xFE, 0, "1.1",  "/1", (0, 0, 1), 0x00, ex.gc_orig_tid,  44),
-        (0xFE, 1, "10.1", "",   (0, 0, 0), 0x00, ex.gc_orig_tid,  44),
+        (0x64, 0, "1024", "",    (1, 0, 0), 0x64, ex.gc_small_tid, 16),
+        (0x82, 0, "8192", "",    (1, 0, 0), 0x82, ex.gc_small_tid, 16),
+        (0x7F, 0, "8192", "0.3", (1, 1, 1), 0x7F, ex.gc_small_tid, 16),
+        (0x64, 1, "0.0",  "",    (0, 0, 0), 0x64, ex.gc_orig_tid,  44),
+        (0x82, 1, "-3.0", "",    (0, 0, 0), 0x82, ex.gc_small_tid, 16),
+        (0x5A, 0, "512",  "",    (1, 0, 0), 0x5A, ex.gc_orig_tid,  44),
+        (0xFE, 0, od_main, "/1", (0, 0, 1), 0x00, ex.gc_orig_tid,  44),
+        (0xFE, 1, od_dec, "",    (0, 0, 0), 0x00, ex.gc_orig_tid,  44),
     ):
         uc.mem_write(gc_obj, b"\x00" * 0x640)
         if has_gc_scale:
-            uc.mem_write(gc_obj + 0x22C + sh, struct.pack("<H", ex.gc_small_tid if pwr != 0x64 else ex.gc_orig_tid))
+            uc.mem_write(gc_obj + 0x22C + sh, struct.pack("<H", ex.gc_small_tid if exp_tid == ex.gc_orig_tid else ex.gc_orig_tid))
         got_r5 = [-1]
 
         def _hk_gc(_uc, addr, _sz, _ud):
@@ -5326,7 +5874,7 @@ def check_power_ext_common(patched: bytes, base: int, ex: X3ProExtras,
 
         hg = uc.hook_add(UC_HOOK_CODE, _hk_gc, begin=ex.gc_fn + 0x9E, end=ex.gc_fn + 0xA0)
         try:
-            _call(ex.gc_fn, gc_obj, 0, pwr, 0, sp_args=(dec_mode, 0x64))
+            _call(ex.gc_fn, gc_obj, 0, pwr, 0, sp_args=(dec_mode, 0x82))
         finally:
             uc.hook_del(hg)
         b1 = _read_u16(gc_obj + 0x594 + sh)
@@ -5345,10 +5893,10 @@ def check_power_ext_common(patched: bytes, base: int, ex: X3ProExtras,
         ok_one = (b1 == exp_b1 and b2 == exp_b2 and vis == exp_vis and got_r5[0] == exp_r5
                   and (not has_gc_scale or got_tid == exp_tid) and px_ok)
         gc_ok_all = gc_ok_all and ok_one
-        gc_summary.append("p=0x%02X/d=%d->%r(tid=%d,F%d=%dpx)" % (pwr, dec_mode, b1, got_tid, exp_fid, px_w))
-    out.append((gc_ok_all, "GroupCard::render 动态缩放防裁切实证(宽<=254px): " + " | ".join(gc_summary)))
+        gc_summary.append("p=0x%02X/d=%d->%r%s(F%d=%dpx)" % (pwr, dec_mode, b1, ("+" + b2) if b2 else "", exp_fid, px_w))
+    out.append((gc_ok_all, "GroupCard::render 动态缩放防裁切实证(<=254px): " + " | ".join(gc_summary)))
 
-    # 6) Screen1_1View::vt[+0x5c] (fmt_fn) 实证（含动态切换 Font[16] 真实字形像素宽 <= 223px 断言！）
+    # 6) Screen1_1View::vt[+0x5c] (fmt_fn) 实证（含 1/8192、-3.0 与 1.1/1.3/off！）
     has_fmt_scale = bool(ex.fmt_orig_tid and ex.fmt_small_tid)
     fmt_ta = 0x20024000
     fmt_buf = fmt_ta + ex.fmt_ta_delta
@@ -5357,15 +5905,17 @@ def check_power_ext_common(patched: bytes, base: int, ex: X3ProExtras,
     fmt_desc = []
     for pwr, dec_mode, exp_s, exp_d, exp_tid, exp_fid in (
         (0x64, 0, "1024", 4, ex.fmt_small_tid, 16),
+        (0x82, 0, "8192", 4, ex.fmt_small_tid, 16),
         (0x64, 1, "0.0",  0, ex.fmt_orig_tid,  44),
+        (0x82, 1, "-3.0", 0, ex.fmt_small_tid, 16),
         (0x5A, 0, "512",  3, ex.fmt_orig_tid,  44),
-        (0xFE, 0, "1.1",  3, ex.fmt_orig_tid,  44),
-        (0xFE, 1, "10.1", 0, ex.fmt_small_tid, 16),
+        (0xFE, 0, od_main, 3 if overdrive_en else 1, ex.fmt_orig_tid, 44),
+        (0xFE, 1, od_dec,  0, ex.fmt_small_tid, 16),
     ):
         uc.mem_write(fmt_buf, b"\x00" * 24)
         uc.mem_write(fmt_dig, b"\x00")
         if has_fmt_scale:
-            uc.mem_write(fmt_ta + 0x2C, struct.pack("<H", ex.fmt_orig_tid if pwr == 0x64 else ex.fmt_small_tid))
+            uc.mem_write(fmt_ta + 0x2C, struct.pack("<H", ex.fmt_orig_tid if exp_tid == ex.fmt_small_tid else ex.fmt_small_tid))
         def _hk_f(_uc, addr, _sz, _ud):
             if addr == fake_set_stub:
                 _uc.reg_write(UC_ARM_REG_R0, dec_mode)
@@ -5385,8 +5935,35 @@ def check_power_ext_common(patched: bytes, base: int, ex: X3ProExtras,
         ok_one = (got_s == exp_s and (dec_mode != 0 or got_d == exp_d)
                   and (not has_fmt_scale or got_tid == exp_tid) and px_ok)
         fmt_ok = fmt_ok and ok_one
-        fmt_desc.append("0x%02X/d%d=%r(tid=%d,F%d=%dpx)" % (pwr, dec_mode, got_s, got_tid, exp_fid, px_w))
-    out.append((fmt_ok, "Screen1_1View::fmtPower 动态缩放防裁切实证(宽<=223px): " + ", ".join(fmt_desc)))
+        fmt_desc.append("0x%02X/d%d=%r(F%d=%dpx)" % (pwr, dec_mode, got_s, exp_fid, px_w))
+    out.append((fmt_ok, "Screen1_1View::fmtPower 动态缩放防裁切实证(<=223px): " + ", ".join(fmt_desc)))
+
+    # 7) GroupListItem::gl_pwr_fn 主屏 4 行列表实证（1/8192, 1/8192+0.3, -3.0, 1.1/1.3/off）
+    if ex.gl_pwr_fn:
+        gl_obj = 0x2002B000
+        gl_ok = True
+        gl_desc = []
+        for pwr, dec_mode, exp_s1, exp_s2 in (
+            (0x82, 0, "8192", "0.10"),  # stock writes "0.%d", 10 while hiding +0.x
+            (0x7F, 0, "8192", "0.3"),
+            (0x82, 1, "-3.0", ""),
+            (0xFE, 0, od_gl,  ""),
+            (0xFE, 1, od_dec, ""),
+        ):
+            uc.mem_write(gl_obj, b"\x00" * 0x700)
+            _call(ex.gl_pwr_fn, gl_obj, dec_mode, pwr)
+            got_s1 = _read_u16(gl_obj + 0x660)
+            got_s2 = _read_u16(gl_obj + 0x674)
+            vis_p = uc.mem_read(gl_obj + 0x28D, 1)[0]
+            if pwr == 0x82 and dec_mode == 0:
+                ok_g = (got_s1 == exp_s1 and vis_p == 0)
+            elif pwr == 0x7F and dec_mode == 0:
+                ok_g = (got_s1 == exp_s1 and got_s2 == exp_s2 and vis_p == 1)
+            else:
+                ok_g = (got_s1 == exp_s1 and vis_p == 0)
+            gl_ok = gl_ok and ok_g
+            gl_desc.append("0x%02X/d%d=%r%s" % (pwr, dec_mode, got_s1, ("+" + got_s2) if vis_p else ""))
+        out.append((gl_ok, "GroupListItem 主屏4行列表实证: " + ", ".join(gl_desc)))
     return out
 
 
@@ -5958,6 +6535,7 @@ def verify(spec: X3ProSpec, patched: bytes, key: int,
         led_mgr = _detect_led_mgr(spec, patched)
         led_prog = detect_led_prog(patched, base=spec.base)
         anti_replay, tx_id = _detect_anti_replay(spec, patched)
+        min_power, overdrive_level = _detect_power_ext(spec, patched)
     else:
         norm = common.normalize_options(make_device_dict(spec), options)
         touch_ui = bool(norm.get("touch_ui", True))
@@ -5965,6 +6543,8 @@ def verify(spec: X3ProSpec, patched: bytes, key: int,
         tx_id = int(norm.get("tx_id", "0")) & 0x03
         led_mgr = bool(norm.get("led_mgr", True))
         led_prog = bool(norm.get("led_prog", True))
+        min_power = str(norm.get("min_power", "1024"))
+        overdrive_level = str(norm.get("overdrive_level", "1.1"))
     ex = spec.extras
     eff_led_prog = bool(led_mgr and led_prog and ex is not None)
     eff_ded_ui = bool(touch_ui and ex is not None and ex.sv_ctor_tail)
@@ -5973,19 +6553,20 @@ def verify(spec: X3ProSpec, patched: bytes, key: int,
     results: list[tuple[bool, str]] = []
 
     results.append((len(patched) == spec.image_size,
-                    "固件长度 %d 字节（应为 %d，原位补丁+注入，touch_ui=%s ar=%s tx_id=%d led_mgr=%s led_prog=%s）"
-                    % (len(patched), spec.image_size, touch_ui, eff_ar, tx_id, led_mgr, eff_led_prog)))
+                    "固件长度 %d 字节（应为 %d，原位补丁+注入，touch_ui=%s ar=%s tx_id=%d led_mgr=%s led_prog=%s min=1/%s od=%s）"
+                    % (len(patched), spec.image_size, touch_ui, eff_ar, tx_id, led_mgr, eff_led_prog, min_power, overdrive_level)))
     if len(patched) != spec.image_size:
         return results
 
     inj_code, _layout = build_injection(
         spec, key, touch_ui=touch_ui, led_mgr=led_mgr, base_image=patched,
         anti_replay=anti_replay, tx_id=tx_id,
+        min_power=min_power, overdrive_level=overdrive_level,
     )
     o_inj = _off(spec, spec.inj_base)
     results.append((patched[o_inj:o_inj + len(inj_code)] == inj_code,
-                    "注入区 0x%08X 起 %d 字节（touch_ui=%s ar=%s tx_id=%d led_mgr=%s，共 %d/%d B，严格 < 0x081D0000）"
-                    % (spec.inj_base, len(inj_code), touch_ui, eff_ar, tx_id, led_mgr, len(inj_code), spec.inj_size)))
+                    "注入区 0x%08X 起 %d 字节（touch_ui=%s ar=%s tx_id=%d led_mgr=%s min=1/%s od=%s，共 %d/%d B，严格 < 0x081D0000）"
+                    % (spec.inj_base, len(inj_code), touch_ui, eff_ar, tx_id, led_mgr, min_power, overdrive_level, len(inj_code), spec.inj_size)))
     rest = patched[o_inj + len(inj_code):o_inj + spec.inj_size]
     results.append((rest == b"\xff" * len(rest),
                     "注入区剩余 %d 字节保持擦除态 0xFF（不越界）" % len(rest)))
@@ -5993,6 +6574,7 @@ def verify(spec: X3ProSpec, patched: bytes, key: int,
     for addr, _before, after, desc in _patched_regions(
         spec, key, touch_ui=touch_ui, led_mgr=led_mgr, base_image=patched,
         anti_replay=anti_replay, tx_id=tx_id,
+        min_power=min_power, overdrive_level=overdrive_level,
     ):
         if addr == spec.inj_base:
             continue
@@ -6006,13 +6588,15 @@ def verify(spec: X3ProSpec, patched: bytes, key: int,
         results += _check_led_mgr_menu(spec, patched)
 
     orig = _unpatch(spec, patched, key, touch_ui=touch_ui, led_mgr=led_mgr,
-                    led_prog=eff_led_prog, anti_replay=anti_replay, tx_id=tx_id)
+                    led_prog=eff_led_prog, anti_replay=anti_replay, tx_id=tx_id,
+                    min_power=min_power, overdrive_level=overdrive_level)
     results.append((common.sha256_hex(orig) == spec.sha256,
                     "还原原厂镜像 sha256 精确匹配（补丁区域外 0 改动）"))
     diffs = {i for i in range(len(patched)) if patched[i] != orig[i]}
     expected = _expected_diff_offsets(spec, key, touch_ui=touch_ui,
                                       led_mgr=led_mgr, led_prog=eff_led_prog,
-                                      base_image=orig, anti_replay=anti_replay, tx_id=tx_id)
+                                      base_image=orig, anti_replay=anti_replay, tx_id=tx_id,
+                                      min_power=min_power, overdrive_level=overdrive_level)
     results.append((diffs == expected,
                     "与原厂差异 %d 字节（应为 %d，全部落在补丁点/注入区）"
                     % (len(diffs), len(expected))))
@@ -6038,7 +6622,10 @@ def verify(spec: X3ProSpec, patched: bytes, key: int,
                 patched, spec.base, ex,
                 spec.tgfx_get_text, spec.tgfx_texts_base, spec.tgfx_indices_base, flag_ram,
             )
-        results += check_power_ext_common(patched, spec.base, ex, tgfx_get_text=spec.tgfx_get_text)
+        results += check_power_ext_common(
+            patched, spec.base, ex, tgfx_get_text=spec.tgfx_get_text,
+            min_power=min_power, overdrive_level=overdrive_level,
+        )
         if ex.pdm_ctor_tail:
             results += _check_pulldown_preset(spec, patched)
     if eff_led_prog and ex is not None:

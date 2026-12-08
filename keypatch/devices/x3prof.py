@@ -226,6 +226,18 @@ SPEC = x3pro_family.X3ProSpec(
         enc12_inc_cmp=0x080288BC,
         enc12_clk_cmp=0x080272DC,
         enc12_clk_exit=0x0802720E,
+        step_wheel_n_addr=0x08068F58,
+        step_item_upd=0x0807A910,
+        step_sel_fn=0x0808D20C,
+        step_sync_fn=0x0808D3A4,
+        step_anim_fn=0x08093EC2,
+        enc_step_cw_cmp=0x08029884,
+        unpack_grp_cmp=0x08023720,
+        unpack_syscfg_cmp=0x08023900,
+        unpack_multi_cmp=0x08023FEC,
+        preset_grp_cmp=0x080244CC,
+        preset_multi_cmp=0x0802453A,
+        preset_syscfg_cmp=0x0802461C,
     ),
 )
 

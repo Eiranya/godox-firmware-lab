@@ -1,0 +1,1158 @@
+# -*- coding: utf-8 -*-
+"""Godox X3 全 6 款（C/S/N/F/O/L）8 槽位 A/B 原子预设保存/读取/删除引擎。
+
+架构设计（对齐 X3 Pro 8 槽预设体验，并修复 X3 Pro 误覆写语言/亮度与无 CRC 的原厂缺陷）：
+1. **独立零冲突 Flash 区**：
+   - 代码 + 7 字 4bpp 抗锯齿中文字库（预/保/存/读/删/除/空，fallback->原厂 font_cn）：
+     ``0x080F4000..0x080F4FFF``（4 KB，全 6 款原厂 100% 全 0xFF 空白，零冲突）；
+   - 运行时预设存储区：双 2 KB 独立扇区 ``0x080F6000`` (Sector A) & ``0x080F6800`` (Sector B)，
+     A/B 乒乓原子写入（Footer 魔数 ``PRS3`` + 单调 ``gen`` + ``hdr_crc16`` + 末字节提交 ``0x5A``），
+     任意写入瞬间断电自动回退至完好的上一代扇区，绝不触碰 ``0x080F7000`` IAP 标志与 ``0x080F7800`` 原厂设置区；
+   - 搬运缓冲使用 128 B 栈缓冲（RAM），彻底规避 AT32 Bank 2 同 Bank 读-写总线冲突。
+2. **保存内容（96 B 分组 + 20 B 拍摄场景参数，严格隔离系统/加密参数）**：
+   - 16 组 × 6 B ``grp_ram``（Mode / M 功率[完整支持 1/1024..1/8192 & 1.1/1..1.3/1] / TTL FEC / 显示开关掩码 / 造型灯 / PROP）；
+   - 20 B 全局拍摄场景参数（CH / ID / id_off / dist / sync / sync_2nd / shoot / multi 4B / glob_mod / min_power / step / disp_fmt / tcm_head / glob_zoom / zoom_auto / legacy_hs / app_sub）；
+   - 严禁覆写屏幕亮度、系统语言、锁屏、自动休眠、蜂鸣器、拨轮方向、``KEY_ON``、``AR_ON`` 与 ``AR_EPOCH``。
+3. **双触屏入口（设置网格 + 下拉快捷栏一键直达）**：
+   - 设置网格追加独立格 ``PRE / 预设 (Preset)``（Page 16）；
+   - 下拉快捷栏 ``qp_build`` 底部空白区追加圆角快捷胶囊 ``预设 / Preset``，一键直入预设页，按 ``<`` 或加载后直返主屏/频闪屏；
+   - 加载完成后自动调用 ``save_wrap()`` 持久化当前状态，主循环 ``rf_diff_sync`` 自动重配 CC2500 并广播差异分组。
+"""
+from __future__ import annotations
+
+import base64
+import struct
+import zlib
+
+PRESET_INJ_BASE = 0x080F4000
+PRESET_INJ_SIZE = 0x1000
+PRESET_SECTOR_A = 0x080F6000
+PRESET_SECTOR_B = 0x080F6800
+PRESET_STATE_RAM = 0x20001110  # 44 B (0x20001110..0x2000113B < 0x20001140 on all 6 models)
+
+PRESET_HDR_MAGIC = b"PR\x01\x08"
+PRESET_SECTOR_MAGIC = 0x50525333  # "3SRP" LE
+PRESET_SLOT_MAGIC = 0x3350        # 'P', '3' LE
+PRESET_COMMIT_BYTE = 0x5A
+
+PRESET_STR_ICON = "PRE"
+PRESET_STR_TILE_CN = "预设"
+PRESET_STR_TILE_EN = "Preset"
+PRESET_STR_LOAD_CN = "读取"
+PRESET_STR_LOAD_EN = "Load"
+PRESET_STR_SAVE_CN = "保存"
+PRESET_STR_SAVE_EN = "Save"
+PRESET_STR_DEL_CN = "删除"
+PRESET_STR_DEL_EN = "Del"
+
+# 7 个缺失的 4bpp 抗锯齿中文点阵（保/删/存/空/读/除/预，按码点升序，adv=26 oy=-2 对齐原厂 font_cn）
+_PRESET_CN_GLYPHS_ZLIB_B64 = (
+    "eNqVlH9oW1UUx8/Lr9eXt3TPYVsXrYl/CsPkz7k/TEGQ9Z+miGBRMBlzMiaSNxADE5OMxe7OTlM3Jqsg"
+    "L3MwpFqS6kQYLp2dDv9oyTb/EelIVqWibmmSNVleYnM9976XV/8R5qG9/fTc877v3HPOfbfC3sEBW/d3"
+    "AHjbDz0r2CmzvwEE3d6Oo90BcG3Ym2xzBWDbdQtDqoW5aA9tNNpTkBHb8eQ3qBDRorjrS+HyRcjCZwP7"
+    "qWE6BPbF4++sV+LxNyGAAZHIJywC0fGHL90wcCzvSyWjDMWO4kv1tRUI7C9OM7HYGuIPXNe+yBWMV/wL"
+    "/c97BwaN85q2PbWddh2UZgFaoL9UDh/4xXkPndGEoyZnI8EWNMVyWLn0v5xT5pEywdZz+qG1zFsrr/3X"
+    "477xhNNwCg2xHAPuDAUTYpk7XTWx/DlcYnnOQcKTklmejx91/7TBnOHjdU2fe2h4OkMbe20HXPtow/Hx"
+    "BX4u5wtsnXjZ6i/I89ahQ3njb4z2TB+dmenOcDuDvb5vhXpuWxhLG7FBECo7CNr71A99PFTIXcVsePsT"
+    "6BBKDB0dHCm5zZEtmXQzZyh09jiaBwl5r0PIpLHHlwdEsWGik9JVE20nzgaRjhzxDj5s667wfO3XrNSF"
+    "YpCXwDpvXm7PGpbLy9XeLDDcOQ+PnkYEGKqo4Cydx42h0oespKWv4Mn1UzzUtf7prlPmY49sFRbNbb4B"
+    "G+VCeYq/UWOnshX0gOix8r3eN9uzVGfKO4hDXDdDA2ywhYsW2rv+HkLshqeXjdRxEZL5kZBxgItWwJYC"
+    "mtmd2gJVJ7QWNvhk9aCmgqty+EVwVyGgYiXmCyCXESWsSwHEPKItdx4ucx0V7F/DsolofxlYNHSbiNj1"
+    "kzohxyBwGAs01lJYwFwNxO7CGmKkOz5Uuuoofo/JLL5Or7FCn4M9yhvHmNLO7KsfeQdwnm+ZiS9gVyVK"
+    "ceIiOv6rkVwUhn/eQGdVqoP86zYcDw0/SFIDnrqBzpDahwMUvgmaWJfYKI2tSdVvH9tk2d1ta54rZ/aS"
+    "Ipn0jlYjmL9UY5pQwBw1hWk6G2YzNAgcJxhJJqWqoNv8ZmRMLSjaji9B2qSroWmpFv4OtEOn5dv4eDIr"
+    "VcHVYpo5VQPhLo4kXpPRKnhHSjQP9nMam+zZo+xY6bPmFLP7+Rl/ZXs3vi9NSImQdwFsdzAfXoQLw6vs"
+    "K81QK41A0ei1uw2wjJ/tBNZ4if3sVvqzGm7dW4JYsD87caIzZSLY7rvLFvZnlyDp57hrfAkyCkemcBl6"
+    "KPxpodgdMRGeWWYrQ0fliRzeCLEJgnYTxE1/ktbhAx0zfuW3p/GWTrGraF/8B/NsT4U="
+)
+
+# 全 6 款 X3 精确 ROM Flash 驱动、下拉面板与界面路由锚点（100% Capstone 实证）
+_X3_PRESET_MODELS: dict[str, dict[str, int]] = {
+    "x3c": {
+        "flash_unlock": 0x080218E8, "flash_lock": 0x080217B0,
+        "flash_sector_erase": 0x0802182C, "flash_write_bytes": 0x08021A30,
+        "qp_tail_bl": 0x08008242, "qp_set_cb": 0x08014AF8,
+        "ret_main": 0x080345B4, "ret_multi": 0x0800FE78,
+        "ui_screen_id": 0x200003E7, "ui_page_redraw_flag": 0x2000065C,
+        "rf_diff_sync": 0x080089D0, "sync_2nd_bak": 0x200000AE, "glob_mod": 0x200003DF,
+    },
+    "x3s": {
+        "flash_unlock": 0x080217D0, "flash_lock": 0x08021698,
+        "flash_sector_erase": 0x08021714, "flash_write_bytes": 0x08021918,
+        "qp_tail_bl": 0x08008272, "qp_set_cb": 0x080149E0,
+        "ret_main": 0x08034494, "ret_multi": 0x0800FE14,
+        "ui_screen_id": 0x200003E7, "ui_page_redraw_flag": 0x2000065C,
+        "rf_diff_sync": 0x08008A00, "sync_2nd_bak": 0x200000AD, "glob_mod": 0x200003DF,
+    },
+    "x3n": {
+        "flash_unlock": 0x080217D0, "flash_lock": 0x08021698,
+        "flash_sector_erase": 0x08021714, "flash_write_bytes": 0x08021918,
+        "qp_tail_bl": 0x08008272, "qp_set_cb": 0x080149E0,
+        "ret_main": 0x08034494, "ret_multi": 0x0800FE14,
+        "ui_screen_id": 0x200003E7, "ui_page_redraw_flag": 0x2000065C,
+        "rf_diff_sync": 0x08008A00, "sync_2nd_bak": 0x200000AD, "glob_mod": 0x200003DF,
+    },
+    "x3f": {
+        "flash_unlock": 0x080217D0, "flash_lock": 0x08021698,
+        "flash_sector_erase": 0x08021714, "flash_write_bytes": 0x08021918,
+        "qp_tail_bl": 0x08008272, "qp_set_cb": 0x080149E0,
+        "ret_main": 0x08034494, "ret_multi": 0x0800FE14,
+        "ui_screen_id": 0x200003E7, "ui_page_redraw_flag": 0x2000065C,
+        "rf_diff_sync": 0x08008A00, "sync_2nd_bak": 0x200000AD, "glob_mod": 0x200003DF,
+    },
+    "x3o": {
+        "flash_unlock": 0x0802178C, "flash_lock": 0x08021654,
+        "flash_sector_erase": 0x080216D0, "flash_write_bytes": 0x080218D4,
+        "qp_tail_bl": 0x08008242, "qp_set_cb": 0x080149A8,
+        "ret_main": 0x08034450, "ret_multi": 0x0800FDE4,
+        "ui_screen_id": 0x200003E3, "ui_page_redraw_flag": 0x20000658,
+        "rf_diff_sync": 0x080089D0, "sync_2nd_bak": 0x200000AC, "glob_mod": 0x200003DB,
+    },
+    "x3l": {
+        "flash_unlock": 0x08021824, "flash_lock": 0x080216EC,
+        "flash_sector_erase": 0x08021768, "flash_write_bytes": 0x0802196C,
+        "qp_tail_bl": 0x08008326, "qp_set_cb": 0x08014A34,
+        "ret_main": 0x080344F4, "ret_multi": 0x0800FE5C,
+        "ui_screen_id": 0x200003E7, "ui_page_redraw_flag": 0x2000065C,
+        "rf_diff_sync": 0x08008A48, "sync_2nd_bak": 0x200000AD, "glob_mod": 0x200003DF,
+    },
+}
+
+
+def has_preset(spec) -> bool:
+    return (
+        getattr(spec, "device_id", "") in _X3_PRESET_MODELS
+        and bool(getattr(spec, "lv_font_get_dsc_fn", 0))
+        and bool(getattr(spec, "lv_font_get_bmp_fn", 0))
+        and bool(getattr(spec, "obj_card_fn", 0))
+        and bool(getattr(spec, "lbl_create_fn", 0))
+        and bool(getattr(spec, "save_wrap", 0))
+    )
+
+
+def _decode_preset_cn_glyphs() -> list[tuple[int, int, int, int, int, int, bytes]]:
+    blob = zlib.decompress(base64.b64decode(_PRESET_CN_GLYPHS_ZLIB_B64))
+    out: list[tuple[int, int, int, int, int, int, bytes]] = []
+    pos = 0
+    while pos < len(blob):
+        cp, adv, bw, bh, ox, oy, n = struct.unpack_from("<HBBBbbH", blob, pos)
+        pos += 9
+        raw = blob[pos:pos + n]
+        pos += n
+        out.append((cp, adv, bw, bh, ox, oy, raw))
+    return out
+
+
+def crc16_ccitt(data: bytes) -> int:
+    """CRC-16/CCITT-FALSE (init=0xFFFF, poly=0x1021)，与固件 preset_crc16 逐位一致。"""
+    crc = 0xFFFF
+    for b in data:
+        crc ^= (b << 8)
+        for _ in range(8):
+            if crc & 0x8000:
+                crc = ((crc << 1) ^ 0x1021) & 0xFFFF
+            else:
+                crc = (crc << 1) & 0xFFFF
+    return crc
+
+
+def _global_scene_addrs(spec, cfg: dict[str, int]) -> list[int]:
+    """20 个随预设保存/恢复的拍摄场景全局字节地址（严格排除亮度/语言/锁屏/休眠/KEY/AR）。"""
+    return [
+        spec.channel_ram,          # 0: CH (1..32)
+        spec.id_ram,               # 1: ID (0..99)
+        spec.id_off_flag_ram,      # 2: id_off_flag
+        spec.ram_dist,             # 3: dist (0=1-100m, 1=0-30m)
+        0x20000058,                # 4: sync_mode
+        cfg["sync_2nd_bak"],       # 5: sync_2nd_bak
+        0x20000059,                # 6: shoot_mode
+        0x20000034,                # 7: multi_mask (bit7=Multi ON, bits0..4=A..E)
+        spec.multi_power_ram,      # 8: multi_pwr
+        0x20000066,                # 9: multi_times
+        0x20000067,                # 10: multi_hz
+        cfg["glob_mod"],           # 11: glob_mod
+        spec.min_power_ram,        # 12: min_power
+        spec.step_mode_ram,        # 13: step_mode
+        spec.dec_mode_ram,         # 14: disp_fmt
+        0x2000006B,                # 15: tcm_head
+        0x20000062,                # 16: glob_zoom
+        0x20000063,                # 17: zoom_auto
+        0x20000032,                # 18: legacy_hs
+        0x2000005A,                # 19: app_sub
+    ]
+
+
+def _lsls_reg(a, rdn: int, rm: int) -> None:
+    """Thumb-1 LSLS Rdn, Rm (0x4080 | (rm<<3) | rdn)."""
+    a.emit(struct.pack("<H", 0x4080 | ((rm & 7) << 3) | (rdn & 7)))
+
+
+def build_preset_injection(spec, preset_page_id: int = 16) -> tuple[bytes, dict]:
+    """构建 X3 8 槽位预设引擎 + Page 16 UI + 下拉快捷按钮 + 7 字 4bpp 中文字库（0x080F4000 起）。"""
+    from families.x3_family import _Asm, _emit_addr
+
+    if not has_preset(spec):
+        raise ValueError("%s 尚未配置 X3 预设参数" % spec.device_id)
+    cfg = _X3_PRESET_MODELS[spec.device_id]
+    g_addrs = _global_scene_addrs(spec, cfg)
+    assert len(g_addrs) == 20
+
+    a = _Asm(PRESET_INJ_BASE)
+
+    # 0) 4B 识别头（离线 verify 与状态检测用）
+    a.label("preset_hdr")
+    a.emit(PRESET_HDR_MAGIC)
+
+    # -------------------------------------------------------------------------
+    # 1) preset_crc16(r0=ptr, r1=len) -> r0=crc16 (CRC-16/CCITT-FALSE)
+    # -------------------------------------------------------------------------
+    a.label("preset_crc16")
+    a.push(0x30, lr=True)                 # push {r4, r5, lr}
+    a.movw(2, 0xFFFF)
+    a.movw(5, 0x1021)
+    a.cmp_imm(1, 0); a.beq("crc_done")
+    a.label("crc_blp")
+    a.ldrb(3, 0, 0); a.adds_imm(0, 0, 1)
+    a.lsls_imm(3, 3, 8); a.eors(2, 3)
+    a.movs(4, 8)
+    a.label("crc_bit")
+    a.lsls_imm(2, 2, 1)
+    a.lsrs_imm(3, 2, 16)
+    a.cmp_imm(3, 0); a.beq("crc_nx")
+    a.eors(2, 5)
+    a.label("crc_nx")
+    a.uxth(2, 2)
+    a.subs_imm(4, 4, 1); a.bne("crc_bit")
+    a.subs_imm(1, 1, 1); a.bne("crc_blp")
+    a.label("crc_done")
+    a.mov(0, 2)
+    a.pop(0x30, pc=True)
+
+    # -------------------------------------------------------------------------
+    # 2) preset_check_sector(r0=sec_addr) -> r0=gen (0 if invalid)
+    # -------------------------------------------------------------------------
+    a.label("preset_check_sector")
+    a.push(0x30, lr=True)                 # push {r4, r5, lr}
+    a.movw(1, 0x0400); a.adds_reg(4, 0, 1)  # r4 = footer
+    a.ldr(0, 4, 0)
+    _emit_addr(a, 1, PRESET_SECTOR_MAGIC)
+    a.cmp_reg(0, 1); a.bne("pcs_bad")
+    a.ldrb(0, 4, 0x0C); a.cmp_imm(0, PRESET_COMMIT_BYTE); a.bne("pcs_bad")
+    a.ldr(5, 4, 4); a.cmp_imm(5, 0); a.beq("pcs_bad")
+    a.mov(0, 4); a.movs(1, 10); a.bl("preset_crc16")
+    a.ldrh(1, 4, 0x0A); a.cmp_reg(0, 1); a.bne("pcs_bad")
+    a.mov(0, 5); a.pop(0x30, pc=True)
+    a.label("pcs_bad")
+    a.movs(0, 0); a.pop(0x30, pc=True)
+
+    # -------------------------------------------------------------------------
+    # 3) preset_find_active() -> r0=sec_addr (0 if none), r1=gen, r2=valid_mask
+    # -------------------------------------------------------------------------
+    a.label("preset_find_active")
+    a.push(0x30, lr=True)
+    _emit_addr(a, 0, PRESET_SECTOR_A); a.bl("preset_check_sector"); a.mov(4, 0)
+    _emit_addr(a, 0, PRESET_SECTOR_B); a.bl("preset_check_sector"); a.mov(5, 0)
+    a.mov(0, 4); a.orrs(0, 5); a.cmp_imm(0, 0); a.bne("pfa_nz")
+    a.movs(0, 0); a.movs(1, 0); a.movs(2, 0); a.pop(0x30, pc=True)
+    a.label("pfa_nz")
+    a.cmp_reg(5, 4); a.bhi("pfa_b")
+    _emit_addr(a, 0, PRESET_SECTOR_A); a.mov(1, 4); a.b_w("pfa_mask")
+    a.label("pfa_b")
+    _emit_addr(a, 0, PRESET_SECTOR_B); a.mov(1, 5)
+    a.label("pfa_mask")
+    a.movw(3, 0x0408); a.adds_reg(3, 0, 3); a.ldrb(2, 3, 0)
+    a.pop(0x30, pc=True)
+
+    # -------------------------------------------------------------------------
+    # 4) preset_commit_slot(r0=slot[0..7], r1=is_save[0/1]) -> r0=1/0
+    #    A/B 乒乓双扇区原子提交 + 128 B 栈缓冲规避 AT32 Bank 2 同 Bank 读写冲突
+    # -------------------------------------------------------------------------
+    a.label("preset_commit_slot")
+    a.push(0xF8, lr=True)                 # push {r3, r4, r5, r6, r7, lr} (24B)
+    a.sub_sp(144)                         # [0..127]=sp_buf, [128]=slot, [132]=is_save, [136]=src_sec, [140]=new_gen
+    a.cmp_imm(0, 8); a.bhs_far("pcm_fail")
+    a.str_sp(0, 128); a.str_sp(1, 132)
+
+    a.bl("preset_find_active")            # r0=src_sec, r1=old_gen, r2=old_mask
+    a.str_sp(0, 136)
+    a.adds_imm(1, 1, 1); a.str_sp(1, 140)
+
+    # r6 = new_mask
+    a.movs(3, 1); a.ldr_sp(7, 128); _lsls_reg(a, 3, 7)
+    a.ldr_sp(7, 132); a.cmp_imm(7, 0); a.beq("pcm_clr")
+    a.orrs(2, 3); a.b_w("pcm_m_ok")
+    a.label("pcm_clr")
+    a.bics(2, 3)
+    a.label("pcm_m_ok")
+    a.uxtb(6, 2)
+
+    # r5 = dst_sec（A/B 交替）
+    _emit_addr(a, 5, PRESET_SECTOR_A)
+    a.cmp_reg(0, 5); a.bne("pcm_dst_ok")
+    _emit_addr(a, 5, PRESET_SECTOR_B)
+    a.label("pcm_dst_ok")
+
+    a.bl(cfg["flash_unlock"])
+    a.mov(0, 5); a.bl(cfg["flash_sector_erase"])
+
+    # 循环拷贝/构造 8 个 128 B 槽位（全部经 RAM sp_buf 写入，零同 Bank 冲突）
+    a.movs(4, 0)                          # r4 = i (0..7)
+    a.label("pcm_slp")
+    # 清零 sp_buf[0..127]
+    a.mov(0, 13); a.movs(1, 0); a.movs(2, 0)
+    a.label("pcm_zlp")
+    a.str_reg(2, 0, 1); a.adds_imm(1, 1, 4); a.cmp_imm(1, 128); a.blo("pcm_zlp")
+
+    a.ldr_sp(7, 128); a.cmp_reg(4, 7); a.bne("pcm_copy_old")
+    # 当前槽位：Delete 保持全 0；Save 打包 96B grp_ram + 20B globals + CRC16
+    a.ldr_sp(7, 132); a.cmp_imm(7, 0); a.beq_far("pcm_wr_slot")
+    a.mov(7, 13)                          # r7 = sp_buf
+    a.movw(0, PRESET_SLOT_MAGIC); a.strh(0, 7, 0)
+    a.movs(0, 1); a.strb_imm(0, 7, 2)     # version = 1
+    a.strb_imm(4, 7, 3)                   # slot_id = i
+    a.strb_imm(0, 7, 4)                   # valid_flag = 1
+    # 拷贝 96 B grp_ram -> sp_buf + 8
+    _emit_addr(a, 0, spec.grp_ram)
+    a.mov(1, 7); a.adds_imm(1, 1, 8)
+    a.movs(2, 0)
+    a.label("pcm_glp")
+    a.ldrb_reg(3, 0, 2); a.strb_reg(3, 1, 2)
+    a.adds_imm(2, 2, 1); a.cmp_imm(2, 96); a.blo("pcm_glp")
+    # 拷贝 20 B 全局场景字节 -> sp_buf + 104
+    a.addr_label(0, "global_addrs_tbl")
+    a.movs(1, 104); a.adds_reg(1, 7, 1)
+    a.movs(2, 0)
+    a.label("pcm_alp")
+    a.lsls_imm(3, 2, 2); a.ldr_reg(3, 0, 3); a.ldrb(3, 3, 0)
+    a.strb_reg(3, 1, 2)
+    a.adds_imm(2, 2, 1); a.cmp_imm(2, 20); a.blo("pcm_alp")
+    # slot_crc16 覆盖 sp_buf[8..127] (120 B)
+    a.mov(0, 7); a.adds_imm(0, 0, 8); a.movs(1, 120); a.bl("preset_crc16")
+    a.strh(0, 7, 6)
+    a.b_w("pcm_wr_slot")
+
+    a.label("pcm_copy_old")
+    a.ldr_sp(0, 136); a.cmp_imm(0, 0); a.beq("pcm_wr_slot")
+    a.lsls_imm(1, 4, 7); a.adds_reg(0, 0, 1)  # r0 = src_sec + i*128
+    a.mov(1, 13); a.movs(2, 0)
+    a.label("pcm_clp")
+    a.ldr_reg(3, 0, 2); a.str_reg(3, 1, 2)
+    a.adds_imm(2, 2, 4); a.cmp_imm(2, 128); a.blo("pcm_clp")
+
+    a.label("pcm_wr_slot")
+    a.lsls_imm(0, 4, 7); a.adds_reg(0, 5, 0)
+    a.mov(1, 13); a.movs(2, 128)
+    a.bl(cfg["flash_write_bytes"])
+    a.adds_imm(4, 4, 1); a.cmp_imm(4, 8); a.blo_far("pcm_slp")
+
+    # 构造 16 B Footer 并最后提交（commit=0x5A）
+    a.mov(7, 13)
+    _emit_addr(a, 0, PRESET_SECTOR_MAGIC); a.str(0, 7, 0)
+    a.ldr_sp(0, 140); a.str(0, 7, 4)      # gen
+    a.strb_imm(6, 7, 8)                   # valid_mask
+    a.ldr_sp(0, 128); a.strb_imm(0, 7, 9) # last_slot
+    a.mov(0, 7); a.movs(1, 10); a.bl("preset_crc16")
+    a.strh(0, 7, 10)                      # hdr_crc16
+    a.movs(0, PRESET_COMMIT_BYTE); a.strb_imm(0, 7, 12)
+    a.movs(0, 0); a.strb_imm(0, 7, 13); a.strb_imm(0, 7, 14); a.strb_imm(0, 7, 15)
+
+    a.movw(0, 0x0400); a.adds_reg(0, 5, 0)
+    a.mov(1, 7); a.movs(2, 16)
+    a.bl(cfg["flash_write_bytes"])
+    a.bl(cfg["flash_lock"])
+
+    _emit_addr(a, 0, PRESET_STATE_RAM)
+    a.strb_imm(6, 0, 1)                   # 更新 valid_mask 缓存
+    a.movs(0, 1); a.add_sp(144); a.pop(0xF8, pc=True)
+
+    a.label("pcm_fail")
+    a.movs(0, 0); a.add_sp(144); a.pop(0xF8, pc=True)
+
+    # -------------------------------------------------------------------------
+    # 5) preset_load_slot(r0=slot[0..7]) -> r0=1/0
+    #    校验魔数+CRC16 -> 还原 96B grp_ram + 20B 场景参数 -> 钳位 CH/ID -> save_wrap()
+    #    严禁触碰语言/亮度/锁屏/KEY_ON/AR_ON/AR_EPOCH！
+    # -------------------------------------------------------------------------
+    a.label("preset_load_slot")
+    a.push(0xF8, lr=True)                 # push {r3..r7, lr} (24B)
+    a.cmp_imm(0, 8); a.bhs_far("pld_fail")
+    a.mov(4, 0)
+    a.bl("preset_find_active")            # r0=src_sec, r1=gen, r2=mask
+    a.cmp_imm(0, 0); a.beq_far("pld_fail")
+    a.movs(3, 1); _lsls_reg(a, 3, 4); a.ands(3, 2)
+    a.cmp_imm(3, 0); a.beq_far("pld_fail")
+
+    a.lsls_imm(1, 4, 7); a.adds_reg(5, 0, 1)  # r5 = slot_ptr
+    a.ldrh(0, 5, 0); a.movw(1, PRESET_SLOT_MAGIC)
+    a.cmp_reg(0, 1); a.bne_far("pld_fail")
+    a.ldrb(0, 5, 4); a.cmp_imm(0, 1); a.bne_far("pld_fail")
+    a.mov(0, 5); a.adds_imm(0, 0, 8); a.movs(1, 120); a.bl("preset_crc16")
+    a.ldrh(1, 5, 6); a.cmp_reg(0, 1); a.bne_far("pld_fail")
+
+    # 还原 96 B grp_ram
+    a.mov(0, 5); a.adds_imm(0, 0, 8)
+    _emit_addr(a, 1, spec.grp_ram)
+    a.movs(2, 0)
+    a.label("pld_glp")
+    a.ldrb_reg(3, 0, 2); a.strb_reg(3, 1, 2)
+    a.adds_imm(2, 2, 1); a.cmp_imm(2, 96); a.blo("pld_glp")
+
+    # 还原 20 B 全局拍摄场景参数
+    a.addr_label(0, "global_addrs_tbl")
+    a.movs(1, 104); a.adds_reg(1, 5, 1)
+    a.movs(2, 0)
+    a.label("pld_alp")
+    a.ldrb_reg(6, 1, 2)
+    a.lsls_imm(3, 2, 2); a.ldr_reg(3, 0, 3)
+    a.strb_imm(6, 3, 0)
+    a.adds_imm(2, 2, 1); a.cmp_imm(2, 20); a.blo("pld_alp")
+
+    # 合法性钳位：CH in [1..32], ID in [0..99]
+    _emit_addr(a, 0, spec.channel_ram); a.ldrb(1, 0, 0)
+    a.cmp_imm(1, 1); a.bhs("pld_ch_lo"); a.movs(1, 1)
+    a.label("pld_ch_lo")
+    a.cmp_imm(1, 32); a.bls("pld_ch_ok"); a.movs(1, 32)
+    a.label("pld_ch_ok")
+    a.strb_imm(1, 0, 0)
+
+    _emit_addr(a, 0, spec.id_ram); a.ldrb(1, 0, 0)
+    a.cmp_imm(1, 99); a.bls("pld_id_ok"); a.movs(1, 0); a.strb_imm(1, 0, 0)
+    a.label("pld_id_ok")
+
+    a.bl(spec.save_wrap)                  # 立即将恢复后的场景持久化至原厂 0x080F7800 环形区
+    a.movs(0, 1); a.pop(0xF8, pc=True)
+
+    a.label("pld_fail")
+    a.movs(0, 0); a.pop(0xF8, pc=True)
+
+    # -------------------------------------------------------------------------
+    # 6) hlp_exit_to_main()：与原厂 set_exit_cb 完全一致，退出设置并重建主屏/频闪屏
+    # -------------------------------------------------------------------------
+    a.label("hlp_exit_to_main")
+    a.push(0x10, lr=True)                 # push {r4, lr}
+    _emit_addr(a, 4, spec.ui_busy_ram)
+    _emit_addr(a, 0, 0x20000034); a.ldrb(0, 0, 0)
+    a.lsrs_imm(0, 0, 7)                   # r0 = 1 if Multi active else 0
+    _emit_addr(a, 1, cfg["ui_screen_id"]); a.strb_imm(0, 1, 0)
+    a.movs(1, 1); a.strb_imm(1, 4, 8)     # ui_busy_ram[8] = 1
+    a.movs(2, 0); a.str(2, 4, 0x50)       # *(u32*)(ui_busy_ram+0x50) = 0
+    a.cmp_imm(0, 0); a.bne("hetm_multi")
+    a.movs(0, 0); a.bl(cfg["ret_main"]); a.pop(0x10, pc=True)
+    a.label("hetm_multi")
+    a.bl(cfg["ret_multi"]); a.pop(0x10, pc=True)
+
+    # -------------------------------------------------------------------------
+    # 7) hlp_refresh_preset_ui()：按 selected_slot 与 valid_mask 刷新 8 槽卡片及 Load/Del 颜色
+    # -------------------------------------------------------------------------
+    a.label("hlp_refresh_preset_ui")
+    a.push(0xF8, lr=True)                 # push {r3..r7, lr} (24B)
+    a.sub_sp(16)                          # [0]=c_empty, [4]=c_occ, [8]=c_sel, [12]=mask_sel
+    a.movs(0, 0x27); a.movs(1, 0x27); a.movs(2, 0x27); a.bl(spec.lv_color_rgb); a.str_sp(0, 0)
+    a.movs(0, 0x28); a.movs(1, 0x3C); a.movs(2, 0x58); a.bl(spec.lv_color_rgb); a.str_sp(0, 4)
+    a.movs(0, 0xFD); a.movs(1, 0x9F); a.movs(2, 0x0A); a.bl(spec.lv_color_rgb); a.str_sp(0, 8)
+
+    _emit_addr(a, 5, PRESET_STATE_RAM)
+    a.ldrb(6, 5, 0)                       # r6 = selected_slot (0..7)
+    a.ldrb(7, 5, 1)                       # r7 = valid_mask
+    a.movs(4, 0)                          # r4 = i (0..7)
+    a.label("rpu_lp")
+    a.lsls_imm(0, 4, 2); a.adds_imm(0, 0, 0x0C); a.ldr_reg(0, 5, 0)  # slot_btns[i]
+    a.cmp_imm(0, 0); a.beq("rpu_nxt")
+    a.cmp_reg(4, 6); a.bne("rpu_nsel")
+    a.ldr_sp(1, 8); a.b_w("rpu_sc")
+    a.label("rpu_nsel")
+    a.movs(2, 1); _lsls_reg(a, 2, 4); a.ands(2, 7)
+    a.cmp_imm(2, 0); a.beq("rpu_emp")
+    a.ldr_sp(1, 4); a.b_w("rpu_sc")
+    a.label("rpu_emp")
+    a.ldr_sp(1, 0)
+    a.label("rpu_sc")
+    a.movs(2, 0); a.bl(spec.lv_obj_set_bg_color)
+    a.label("rpu_nxt")
+    a.adds_imm(4, 4, 1); a.cmp_imm(4, 8); a.blo("rpu_lp")
+
+    # 刷新 btn_load(绿/暗灰) 与 btn_del(红/暗灰)
+    a.movs(4, 1); _lsls_reg(a, 4, 6); a.ands(4, 7)  # r4 != 0 iff selected occupied
+    a.ldr(6, 5, 4)                        # btn_load
+    a.cmp_imm(6, 0); a.beq("rpu_del")
+    a.cmp_imm(4, 0); a.beq("rpu_ld_off")
+    a.movs(0, 0x1F); a.movs(1, 0xA0); a.movs(2, 0x55); a.b_w("rpu_ld_c")
+    a.label("rpu_ld_off")
+    a.movs(0, 0x1C); a.movs(1, 0x1C); a.movs(2, 0x1C)
+    a.label("rpu_ld_c")
+    a.bl(spec.lv_color_rgb); a.mov(1, 0); a.mov(0, 6); a.movs(2, 0); a.bl(spec.lv_obj_set_bg_color)
+
+    a.label("rpu_del")
+    a.ldr(6, 5, 8)                        # btn_del
+    a.cmp_imm(6, 0); a.beq("rpu_done")
+    a.cmp_imm(4, 0); a.beq("rpu_dl_off")
+    a.movs(0, 0xB8); a.movs(1, 0x32); a.movs(2, 0x32); a.b_w("rpu_dl_c")
+    a.label("rpu_dl_off")
+    a.movs(0, 0x1C); a.movs(1, 0x1C); a.movs(2, 0x1C)
+    a.label("rpu_dl_c")
+    a.bl(spec.lv_color_rgb); a.mov(1, 0); a.mov(0, 6); a.movs(2, 0); a.bl(spec.lv_obj_set_bg_color)
+
+    a.label("rpu_done")
+    a.add_sp(16); a.pop(0xF8, pc=True)
+
+    # -------------------------------------------------------------------------
+    # 8) build_preset_page(r0=win)：构建 368×448 Page 16 预设页（顶栏 + 2×4 槽位 + 读/存/删）
+    # -------------------------------------------------------------------------
+    a.label("build_preset_page")
+    a.push(0xF8, lr=True)                 # push {r3..r7, lr} (24B)
+    a.sub_sp(40)                          # [0..11]=args, [12]=card_tmp, [16..31]=str_buf, [32]=src_sec, [36]=valid_mask
+    a.mov(4, 0)                           # r4 = win
+    _emit_addr(a, 5, PRESET_STATE_RAM)
+    a.ldrb(0, 5, 0); a.cmp_imm(0, 8); a.blo("bpp_sel_ok")
+    a.movs(0, 0); a.strb_imm(0, 5, 0)
+    a.label("bpp_sel_ok")
+    a.bl("preset_find_active")            # r0=src_sec, r1=gen, r2=valid_mask
+    a.str_sp(0, 32); a.str_sp(2, 36)
+    a.strb_imm(2, 5, 1)
+
+    # 8a) 顶栏 + 底部 3 操作键（由 5 项紧致表构建：Back / Title / Load / Save / Del）
+    a.movs(6, 0)
+    a.label("bpp_flp")
+    a.addr_label(0, "preset_fixed_tbl")
+    a.movs(1, 20); a.mov(7, 6); a.muls(7, 1); a.adds_reg(7, 7, 0)
+    a.ldrh(0, 7, 4); a.str_sp(0, 0)       # w
+    a.ldrh(0, 7, 6); a.str_sp(0, 4)       # h
+    a.ldrh(2, 7, 0); a.ldrh(3, 7, 2)      # x, y
+    a.mov(0, 4); a.movs(1, 1); a.bl(spec.obj_card_fn); a.str_sp(0, 12)
+    a.movs(1, 16); a.movs(2, 0); a.bl(spec.lv_obj_set_radius)
+    # 背景色：flags bit2=dark(#1C1C1C), bit3=blue(#1E64D8), else #272727
+    a.ldrb(1, 7, 9)
+    a.movs(2, 8); a.ands(2, 1); a.cmp_imm(2, 0); a.bne("bpp_c_blu")
+    a.movs(2, 4); a.ands(2, 1); a.cmp_imm(2, 0); a.bne("bpp_c_drk")
+    a.movs(0, 0x27); a.movs(1, 0x27); a.movs(2, 0x27); a.b_w("bpp_c_set")
+    a.label("bpp_c_drk")
+    a.movs(0, 0x1C); a.movs(1, 0x1C); a.movs(2, 0x1C); a.b_w("bpp_c_set")
+    a.label("bpp_c_blu")
+    a.movs(0, 0x1E); a.movs(1, 0x64); a.movs(2, 0xD8)
+    a.label("bpp_c_set")
+    a.bl(spec.lv_color_rgb); a.mov(1, 0); a.ldr_sp(0, 12); a.movs(2, 0); a.bl(spec.lv_obj_set_bg_color)
+    a.ldr_sp(0, 12); a.movs(1, 0xFF); a.movs(2, 0); a.bl(spec.lv_obj_set_bg_opa)
+    # 文本与字体（flags bit4=支持中文 font_preset_cn）
+    a.ldrb(1, 7, 9); a.lsrs_imm(1, 1, 4); a.cmp_imm(1, 0); a.beq("bpp_f_en")
+    _emit_addr(a, 0, spec.ui_busy_ram); a.ldrb(0, 0, 3); a.cmp_imm(0, 0); a.bne("bpp_f_en")
+    a.addr_label(0, "font_preset_cn"); a.str_sp(0, 0)
+    a.ldr(0, 7, 16); a.str_sp(0, 8); a.b_w("bpp_f_mk")
+    a.label("bpp_f_en")
+    _emit_addr(a, 0, spec.font_en_addr); a.str_sp(0, 0)
+    a.ldr(0, 7, 12); a.str_sp(0, 8)
+    a.label("bpp_f_mk")
+    a.bl(spec.lv_color_white); a.str_sp(0, 4)
+    a.ldr_sp(0, 12); a.movs(1, 9); a.movs(2, 0); a.movs(3, 0); a.bl(spec.lbl_create_fn)
+    # 可选保存指针到 PRESET_STATE_RAM[st_off]
+    a.ldrb(1, 7, 8); a.cmp_imm(1, 0xFF); a.beq("bpp_f_cb")
+    a.ldr_sp(0, 12); a.str_reg(0, 5, 1)
+    a.label("bpp_f_cb")
+    a.ldrb(3, 7, 10); a.cmp_imm(3, 0xFF); a.beq("bpp_f_nxt")  # user_data
+    a.ldr_sp(0, 12); a.addr_label(1, "preset_page_cb", add=1); a.movs(2, 0)
+    a.bl(spec.lv_obj_add_event_cb)
+    a.label("bpp_f_nxt")
+    a.adds_imm(6, 6, 1); a.cmp_imm(6, 5); a.blo_far("bpp_flp")
+
+    # 8b) 2 列 × 4 行 槽位网格（P1..P8：已存显示 "P1 CH21"，空槽显示 "P1 空" / "P1 --"）
+    a.movs(6, 0)                          # r6 = slot i (0..7)
+    a.label("bpp_slp")
+    a.movs(0, 166); a.str_sp(0, 0)        # w = 166
+    a.movs(0, 58); a.str_sp(0, 4)         # h = 58
+    a.movs(2, 12); a.movs(0, 1); a.ands(0, 6); a.cmp_imm(0, 0); a.beq("bpp_sx")
+    a.movs(2, 190)                        # col1 x = 190
+    a.label("bpp_sx")
+    a.lsrs_imm(3, 6, 1); a.movs(0, 68); a.muls(3, 0); a.adds_imm(3, 3, 70)  # y = 70 + row*68
+    a.mov(0, 4); a.movs(1, 1); a.bl(spec.obj_card_fn); a.str_sp(0, 12)
+    a.movs(1, 14); a.movs(2, 0); a.bl(spec.lv_obj_set_radius)
+    a.ldr_sp(0, 12); a.movs(1, 0xFF); a.movs(2, 0); a.bl(spec.lv_obj_set_bg_opa)
+    # 存入 slot_btns[i] = PRESET_STATE_RAM + 0x0C + i*4
+    a.lsls_imm(1, 6, 2); a.adds_imm(1, 1, 0x0C)
+    a.ldr_sp(0, 12); a.str_reg(0, 5, 1)
+    # 格式化槽位文字至 [sp+16..31]
+    a.add_sp_imm(7, 16)
+    a.movs(0, ord("P")); a.strb_imm(0, 7, 0)
+    a.movs(0, ord("1")); a.adds_reg(0, 0, 6); a.strb_imm(0, 7, 1)
+    a.movs(0, ord(" ")); a.strb_imm(0, 7, 2)
+    a.ldr_sp(2, 36); a.movs(3, 1); _lsls_reg(a, 3, 6); a.ands(3, 2)
+    a.cmp_imm(3, 0); a.beq("bpp_s_emp")
+    # 已存槽位：读 Flash 中保存的 CH -> "P1 CH21"
+    a.ldr_sp(0, 32); a.lsls_imm(1, 6, 7); a.adds_reg(0, 0, 1)
+    a.movs(1, 0x68); a.ldrb_reg(0, 0, 1)  # r0 = saved CH (1..32)
+    a.movs(1, 10); a.udiv(2, 0, 1)        # r2 = tens
+    a.muls(1, 2); a.subs_reg(3, 0, 1)     # r3 = ones
+    a.movs(0, ord("C")); a.strb_imm(0, 7, 3)
+    a.movs(0, ord("H")); a.strb_imm(0, 7, 4)
+    a.movs(0, ord("0")); a.adds_reg(2, 2, 0); a.strb_imm(2, 7, 5)
+    a.adds_reg(3, 3, 0); a.strb_imm(3, 7, 6)
+    a.movs(0, 0); a.strb_imm(0, 7, 7)
+    _emit_addr(a, 0, spec.font_en_addr); a.str_sp(0, 0)
+    a.b_w("bpp_s_lbl")
+
+    a.label("bpp_s_emp")
+    _emit_addr(a, 0, spec.ui_busy_ram); a.ldrb(0, 0, 3); a.cmp_imm(0, 0); a.bne("bpp_se_en")
+    # CN: "P1 空" (UTF-8: E7 A9 BA)
+    a.movs(0, 0xE7); a.strb_imm(0, 7, 3)
+    a.movs(0, 0xA9); a.strb_imm(0, 7, 4)
+    a.movs(0, 0xBA); a.strb_imm(0, 7, 5)
+    a.movs(0, 0); a.strb_imm(0, 7, 6)
+    a.addr_label(0, "font_preset_cn"); a.str_sp(0, 0)
+    a.b_w("bpp_s_lbl")
+    a.label("bpp_se_en")
+    a.movs(0, ord("-")); a.strb_imm(0, 7, 3); a.strb_imm(0, 7, 4)
+    a.movs(0, 0); a.strb_imm(0, 7, 5)
+    _emit_addr(a, 0, spec.font_en_addr); a.str_sp(0, 0)
+
+    a.label("bpp_s_lbl")
+    a.str_sp(7, 8)
+    a.bl(spec.lv_color_white); a.str_sp(0, 4)
+    a.ldr_sp(0, 12); a.movs(1, 9); a.movs(2, 0); a.movs(3, 0); a.bl(spec.lbl_create_fn)
+    a.ldr_sp(0, 12); a.addr_label(1, "preset_page_cb", add=1); a.movs(2, 0); a.mov(3, 6)
+    a.bl(spec.lv_obj_add_event_cb)
+    a.adds_imm(6, 6, 1); a.cmp_imm(6, 8); a.blo_far("bpp_slp")
+
+    # 左侧原生白色滑动退出提示条（0, 0xB2, 4, 0x5C）
+    a.movs(0, 4); a.str_sp(0, 0); a.movs(0, 0x5C); a.str_sp(0, 4)
+    a.mov(0, 4); a.movs(1, 1); a.movs(2, 0); a.movs(3, 0xB2); a.bl(spec.obj_rect_fn); a.str_sp(0, 12)
+    a.bl(spec.lv_color_white); a.mov(1, 0); a.ldr_sp(0, 12); a.movs(2, 0); a.bl(spec.lv_obj_set_bg_color)
+    a.ldr_sp(0, 12); a.movs(1, 0xFF); a.movs(2, 0); a.bl(spec.lv_obj_set_bg_opa)
+
+    a.bl("hlp_refresh_preset_ui")
+    a.add_sp(40); a.pop(0xF8, pc=True)
+
+    # -------------------------------------------------------------------------
+    # 9) preset_page_cb(lv_event_t *e)：通过 e->user_data [r0, #0x0C] 分发 0..7 槽位 / 8 返回 / 9 读 / 10 存 / 11 删
+    # -------------------------------------------------------------------------
+    a.label("preset_page_cb")
+    a.push(0xF8, lr=True)                 # push {r3..r7, lr} (24B)
+    a.ldrb(1, 0, 8); a.cmp_imm(1, 4); a.bne_far("pcb_ret")  # LV_EVENT_SHORT_CLICKED == 4
+    _emit_addr(a, 1, spec.ui_busy_ram)
+    a.ldrb(1, 1, 0xB); a.cmp_imm(1, 0); a.bne_far("pcb_ret")
+    a.ldr(4, 0, 0x0C)                     # r4 = e->user_data
+    _emit_addr(a, 5, PRESET_STATE_RAM)
+
+    a.cmp_imm(4, 8); a.bhs("pcb_act")
+    # 0..7: 选中槽位
+    a.strb_imm(4, 5, 0)
+    a.bl("hlp_refresh_preset_ui")
+    a.b_w("pcb_ret")
+
+    a.label("pcb_act")
+    a.cmp_imm(4, 8); a.bne("pcb_chk_ld")
+    # 8: < 返回（从下拉进入直返主屏，从设置进入返回设置网格）
+    a.ldrb(0, 5, 2); a.cmp_imm(0, 0); a.beq("pcb_back_set")
+    a.movs(0, 0); a.strb_imm(0, 5, 2)
+    a.bl("hlp_exit_to_main")
+    a.b_w("pcb_ret")
+    a.label("pcb_back_set")
+    _emit_addr(a, 1, spec.ui_busy_ram)
+    a.movs(0, 0); a.strb_imm(0, 1, 0)
+    a.movs(0, 1); a.strb_imm(0, 1, 0xA)
+    a.b_w("pcb_ret")
+
+    a.label("pcb_chk_ld")
+    a.cmp_imm(4, 9); a.bne("pcb_chk_sv")
+    # 9: Load 读取选中槽位，成功则直返主屏生效
+    a.ldrb(0, 5, 0); a.bl("preset_load_slot")
+    a.cmp_imm(0, 0); a.beq("pcb_ret")
+    a.movs(0, 0); a.strb_imm(0, 5, 2)
+    a.bl("hlp_exit_to_main")
+    a.b_w("pcb_ret")
+
+    a.label("pcb_chk_sv")
+    a.cmp_imm(4, 10); a.bne("pcb_chk_dl")
+    # 10: Save 保存当前场景至选中槽位并刷新页面
+    a.ldrb(0, 5, 0); a.movs(1, 1); a.bl("preset_commit_slot")
+    a.b_w("pcb_redraw")
+
+    a.label("pcb_chk_dl")
+    a.cmp_imm(4, 11); a.bne("pcb_ret")
+    # 11: Delete 删除选中槽位（仅有效槽触发擦写）
+    a.ldrb(0, 5, 0); a.ldrb(1, 5, 1)
+    a.movs(2, 1); _lsls_reg(a, 2, 0); a.ands(2, 1)
+    a.cmp_imm(2, 0); a.beq("pcb_ret")
+    a.movs(1, 0); a.bl("preset_commit_slot")
+
+    a.label("pcb_redraw")
+    _emit_addr(a, 1, spec.ui_busy_ram)
+    a.movs(0, preset_page_id)
+    a.strb_imm(0, 1, 0); a.strb_imm(0, 1, 4)
+    _emit_addr(a, 1, cfg["ui_page_redraw_flag"])
+    a.movs(0, 1); a.strb_imm(0, 1, 0)
+
+    a.label("pcb_ret")
+    a.pop(0xF8, pc=True)
+
+    # -------------------------------------------------------------------------
+    # 10) qp_preset_pill_hook（挂钩 qp_tail_bl）：先补执行原 lv_obj_set_bg_color，
+    #     再在 r9 (368×448 下拉容器) 上追加快捷胶囊 (52, 284, 264, 42)
+    # -------------------------------------------------------------------------
+    a.label("qp_preset_pill_hook")
+    a.push(0xF8, lr=True)                 # push {r3..r7, lr} (24B)，严守 r4/r9/sp 不破坏
+    a.sub_sp(16)                          # [0..11]=args, [12]=pill
+    a.bl(spec.lv_obj_set_bg_color)        # 补执行原底部白条着色调用
+
+    a.movw(0, 264); a.str_sp(0, 0)        # w = 264
+    a.movs(0, 42); a.str_sp(0, 4)         # h = 42
+    a.mov(0, 9); a.movs(1, 1); a.movs(2, 52); a.movw(3, 284)
+    a.bl(spec.obj_card_fn); a.str_sp(0, 12)
+    a.movs(1, 20); a.movs(2, 0); a.bl(spec.lv_obj_set_radius)
+    a.movs(0, 0x2E); a.movs(1, 0x3A); a.movs(2, 0x4E); a.bl(spec.lv_color_rgb)
+    a.mov(1, 0); a.ldr_sp(0, 12); a.movs(2, 0); a.bl(spec.lv_obj_set_bg_color)
+    a.ldr_sp(0, 12); a.movs(1, 0xFF); a.movs(2, 0); a.bl(spec.lv_obj_set_bg_opa)
+
+    _emit_addr(a, 0, spec.ui_busy_ram); a.ldrb(0, 0, 3); a.cmp_imm(0, 0); a.bne("qpp_en")
+    a.addr_label(0, "font_preset_cn"); a.str_sp(0, 0)
+    a.addr_label(0, "s_pr_tile_cn"); a.str_sp(0, 8); a.b_w("qpp_lbl")
+    a.label("qpp_en")
+    _emit_addr(a, 0, spec.font_en_addr); a.str_sp(0, 0)
+    a.addr_label(0, "s_pr_tile_en"); a.str_sp(0, 8)
+    a.label("qpp_lbl")
+    a.bl(spec.lv_color_white); a.str_sp(0, 4)
+    a.ldr_sp(0, 12); a.movs(1, 9); a.movs(2, 0); a.movs(3, 0); a.bl(spec.lbl_create_fn)
+    a.ldr_sp(0, 12); a.addr_label(1, "qp_preset_cb", add=1); a.movs(2, 0); a.movs(3, 0)
+    a.bl(spec.lv_obj_add_event_cb)
+
+    a.add_sp(16); a.pop(0xF8, pc=True)
+
+    # -------------------------------------------------------------------------
+    # 11) qp_preset_cb(e)：点击下拉「预设 / Preset」胶囊 -> 复用 qp_set_cb 打开设置并直跳 Page 16
+    # -------------------------------------------------------------------------
+    a.label("qp_preset_cb")
+    a.push(0x10, lr=True)
+    a.ldrb(1, 0, 8); a.cmp_imm(1, 7); a.bne("qpc_ret")  # LV_EVENT_CLICKED == 7
+    a.bl(cfg["qp_set_cb"])                # 自动清理下拉面板状态并调用 open_settings()
+    _emit_addr(a, 1, PRESET_STATE_RAM)
+    a.movs(0, 1); a.strb_imm(0, 1, 2)     # from_drawer = 1
+    _emit_addr(a, 1, spec.ui_busy_ram)
+    a.movs(0, 10); a.strb_imm(0, 1, 7)
+    a.movs(0, preset_page_id); a.strb_imm(0, 1, 0); a.strb_imm(0, 1, 4)
+    _emit_addr(a, 1, cfg["ui_page_redraw_flag"])
+    a.movs(0, 1); a.strb_imm(0, 1, 0)
+    a.label("qpc_ret")
+    a.pop(0x10, pc=True)
+
+    # -------------------------------------------------------------------------
+    # 12) 数据表（20 全局地址表 + 固定 UI 表 + 字符串 + 7 字 4bpp LVGL fallback 字库）
+    # -------------------------------------------------------------------------
+    a.align(4)
+    a.label("global_addrs_tbl")
+    for ga in g_addrs:
+        a.emit(struct.pack("<I", ga))
+
+    a.cstr("s_pr_back", "<")
+    a.cstr("s_pr_tile_cn", PRESET_STR_TILE_CN)
+    a.cstr("s_pr_tile_en", PRESET_STR_TILE_EN)
+    a.cstr("s_pr_load_cn", PRESET_STR_LOAD_CN)
+    a.cstr("s_pr_load_en", PRESET_STR_LOAD_EN)
+    a.cstr("s_pr_save_cn", PRESET_STR_SAVE_CN)
+    a.cstr("s_pr_save_en", PRESET_STR_SAVE_EN)
+    a.cstr("s_pr_del_cn", PRESET_STR_DEL_CN)
+    a.cstr("s_pr_del_en", PRESET_STR_DEL_EN)
+
+    # 固定 5 项表: (x, y, w, h, st_off, flags, uid, en_lbl, cn_lbl) -> 20 B/项
+    # flags: bit2=dark(#1C1C1C), bit3=blue(#1E64D8), bit4=CN font_preset_cn
+    fixed_items = [
+        (10,   8,  72, 52, 0xFF, 0x00, 8,    "s_pr_back",    "s_pr_back"),
+        (92,   8, 266, 52, 0xFF, 0x14, 0xFF, "s_pr_tile_en", "s_pr_tile_cn"),
+        (12, 348, 112, 76, 0x04, 0x10, 9,    "s_pr_load_en", "s_pr_load_cn"),
+        (130, 348, 112, 76, 0xFF, 0x18, 10,  "s_pr_save_en", "s_pr_save_cn"),
+        (248, 348, 108, 76, 0x08, 0x10, 11,  "s_pr_del_en",  "s_pr_del_cn"),
+    ]
+    a.align(4)
+    a.label("preset_fixed_tbl")
+    for x, y, w, h, st_off, flags, uid, en_l, cn_l in fixed_items:
+        a.emit(struct.pack("<HHHHBBBB", x, y, w, h, st_off, flags, uid, 0))
+        a.word_label(en_l)
+        a.word_label(cn_l)
+
+    # LVGL v8 只读扩展字库 font_preset_cn（含 保/删/存/空/读/除/预，.fallback -> 原厂 font_cn）
+    glyphs = _decode_preset_cn_glyphs()
+    r_start = glyphs[0][0]
+    r_end = glyphs[-1][0]
+    r_len = (r_end - r_start) + 1
+    deltas = [g[0] - r_start for g in glyphs]
+
+    a.align(4)
+    a.label("font_preset_cn")
+    a.emit(struct.pack("<IIIII",
+                       spec.lv_font_get_dsc_fn,
+                       spec.lv_font_get_bmp_fn,
+                       33, 8, 0x0001FD00))
+    a.word_label("pr_font_dsc")
+    a.emit(struct.pack("<II", spec.font_cn_addr, 0))
+
+    a.label("pr_font_dsc")
+    a.word_label("pr_glyph_bmp")
+    a.word_label("pr_glyph_dsc")
+    a.word_label("pr_cmap")
+    a.emit(struct.pack("<IHHI", 0, 0x0010, 0x0801, 0))
+
+    a.label("pr_cmap")
+    a.emit(struct.pack("<IHH", r_start, r_len, 1))
+    a.word_label("pr_cmap_ulist")
+    a.emit(struct.pack("<IHBB", 0, len(glyphs), 3, 0))
+
+    a.label("pr_cmap_ulist")
+    for d in deltas:
+        a.emit(struct.pack("<H", d))
+    a.align(4)
+
+    a.label("pr_glyph_dsc")
+    a.emit(b"\x00" * 8)
+    bmp_blob = bytearray()
+    for _cp, adv, bw, bh, ox, oy, raw in glyphs:
+        bidx = len(bmp_blob)
+        w0 = ((adv * 16) << 20) | (bidx & 0xFFFFF)
+        a.emit(struct.pack("<IBBbb", w0, bw, bh, ox, oy))
+        bmp_blob.extend(raw)
+
+    a.label("pr_glyph_bmp")
+    a.emit(bytes(bmp_blob))
+
+    code = a.build()
+    if len(code) > PRESET_INJ_SIZE:
+        raise ValueError("X3 预设注入代码 %d B 超出预留空闲区 %d B" % (len(code), PRESET_INJ_SIZE))
+    return code, {
+        "preset_hdr": a.labels["preset_hdr"],
+        "preset_crc16": a.labels["preset_crc16"],
+        "preset_check_sector": a.labels["preset_check_sector"],
+        "preset_find_active": a.labels["preset_find_active"],
+        "preset_commit_slot": a.labels["preset_commit_slot"],
+        "preset_load_slot": a.labels["preset_load_slot"],
+        "build_preset_page": a.labels["build_preset_page"],
+        "preset_page_cb": a.labels["preset_page_cb"],
+        "qp_preset_pill_hook": a.labels["qp_preset_pill_hook"],
+        "qp_preset_cb": a.labels["qp_preset_cb"],
+        "font_preset_cn": a.labels["font_preset_cn"],
+        "size": len(code),
+    }
+
+
+def preset_patched_regions(spec, preset_page_id: int = 16) -> list[tuple[int, bytes, bytes, str]]:
+    """返回 X3 预设模块的全部补丁区间（下拉快捷钩子 + 0x080F4000 引擎/UI/字库）。"""
+    from families.x3_family import _Asm
+
+    if not has_preset(spec):
+        return []
+    cfg = _X3_PRESET_MODELS[spec.device_id]
+    code, layout = build_preset_injection(spec, preset_page_id=preset_page_id)
+    qp_bl_orig = _Asm(cfg["qp_tail_bl"])
+    qp_bl_orig.bl(spec.lv_obj_set_bg_color)
+    qp_bl_new = _Asm(cfg["qp_tail_bl"])
+    qp_bl_new.bl(layout["qp_preset_pill_hook"])
+    return [
+        (cfg["qp_tail_bl"], qp_bl_orig.build(), qp_bl_new.build(),
+         "qp_build(0x%08X): BL -> 下拉快捷栏一键「预设 / Preset」胶囊按钮" % cfg["qp_tail_bl"]),
+        (PRESET_INJ_BASE, b"\xff" * len(code), code,
+         "空闲闪存 0x%08X 8 槽位 A/B 原子预设引擎 + Page %d UI + 7 字 4bpp 中文字库（%d/%d B）"
+         % (PRESET_INJ_BASE, preset_page_id, len(code), PRESET_INJ_SIZE)),
+    ]
+
+
+def detect_preset_from_image(spec, patched: bytes) -> bool:
+    o = PRESET_INJ_BASE - spec.base
+    return 0 <= o and (o + 4) <= len(patched) and patched[o:o + 4] == PRESET_HDR_MAGIC
+
+
+def verify_preset_suite(spec, patched: bytes, preset_page_id: int = 16) -> list[tuple[bool, str]]:
+    """对 X3 8 槽位预设引擎执行离线全链路 Unicorn 真实机器码仿真验证。"""
+    results: list[tuple[bool, str]] = []
+    if not has_preset(spec) or not detect_preset_from_image(spec, patched):
+        return results
+
+    from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_MODE_MCLASS, UC_HOOK_CODE
+    from unicorn.arm_const import (
+        UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3,
+        UC_ARM_REG_R4, UC_ARM_REG_R9, UC_ARM_REG_SP, UC_ARM_REG_LR,
+    )
+    from families import x3_family
+
+    cfg = _X3_PRESET_MODELS[spec.device_id]
+    _code, lo = build_preset_injection(spec, preset_page_id=preset_page_id)
+
+    # 1) 校验 7 字 4bpp 中文字库 + fallback 原厂 font_cn 完整覆盖全部预设中文字符
+    pr_chars = x3_family.parse_lv_font_chars(patched, lo["font_preset_cn"], spec.base)
+    cn_chars = x3_family.parse_lv_font_chars(patched, spec.font_cn_addr, spec.base)
+    all_cn = pr_chars | cn_chars
+    need_cn = "预设保存读取删除空"
+    miss = [c for c in need_cn if ord(c) not in all_cn]
+    results.append((
+        len(miss) == 0,
+        "X3 预设 4bpp 中文字库覆盖校验（7 新增字形 + fallback 原厂 font_cn，缺失=%r，占用=%d/%d B）"
+        % (miss, lo["size"], PRESET_INJ_SIZE),
+    ))
+
+    # 2) 构建 Unicorn ARM Cortex-M4 仿真器（含虚拟 AT32 双 2KB NOR Flash 扇区 + LVGL 桩）
+    uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
+    uc.mem_map(x3_family.UC_FLASH_ALIGN, x3_family.UC_FLASH_SIZE)
+    uc.mem_map(x3_family.UC_RAM, x3_family.UC_RAM_SIZE)
+    uc.mem_map(x3_family.UC_PERIPH, x3_family.UC_PERIPH_SIZE)
+    uc.mem_write(spec.base, patched)
+    uc.mem_write(PRESET_SECTOR_A, b"\xFF" * 0x1000)
+    # 哨兵保护 0x080F7000 IAP 扇区与 0x080F7800 原厂配置扇区
+    iap_canary = b"\xC3\x3C" * 0x800
+    uc.mem_write(0x080F7000, iap_canary)
+
+    state = {
+        "unlocked": False, "erased": [], "oob": False, "bank2_src": False,
+        "save_wrap_cnt": 0, "qp_set_cnt": 0, "ret_main_cnt": 0, "ret_multi_cnt": 0,
+        "next_obj": 0x20030000, "cards": [], "lbls": [], "cbs": [], "bg_calls": [],
+    }
+    stubs = {
+        cfg["flash_unlock"]: "f_unlock",
+        cfg["flash_lock"]: "f_lock",
+        cfg["flash_sector_erase"]: "f_erase",
+        cfg["flash_write_bytes"]: "f_write",
+        spec.save_wrap: "save_wrap",
+        cfg["qp_set_cb"]: "qp_set_cb",
+        cfg["ret_main"]: "ret_main",
+        cfg["ret_multi"]: "ret_multi",
+        spec.obj_card_fn: "obj_card",
+        spec.obj_rect_fn: "obj_rect",
+        spec.lbl_create_fn: "lbl_create",
+        spec.lv_obj_set_bg_color: "set_bg",
+        spec.lv_obj_set_bg_opa: "set_opa",
+        spec.lv_obj_set_radius: "set_rad",
+        spec.lv_color_rgb: "color_rgb",
+        spec.lv_color_white: "color_white",
+        spec.lv_obj_add_event_cb: "add_cb",
+        spec.lv_label_set_text: "set_text",
+    }
+    for sa in stubs:
+        uc.mem_write(sa, b"\x70\x47")
+
+    def on_stub(u, addr, sz, ud):
+        tag = stubs.get(addr)
+        if tag == "f_unlock":
+            state["unlocked"] = True
+        elif tag == "f_lock":
+            state["unlocked"] = False
+        elif tag == "f_erase":
+            sec = u.reg_read(UC_ARM_REG_R0)
+            if (not state["unlocked"]) or sec not in (PRESET_SECTOR_A, PRESET_SECTOR_B):
+                state["oob"] = True
+            else:
+                u.mem_write(sec, b"\xFF" * 0x800)
+                state["erased"].append(sec)
+            u.reg_write(UC_ARM_REG_R0, 3)
+        elif tag == "f_write":
+            dst = u.reg_read(UC_ARM_REG_R0)
+            src = u.reg_read(UC_ARM_REG_R1)
+            cnt = u.reg_read(UC_ARM_REG_R2)
+            if src >= 0x08080000 and src < 0x08100000:
+                state["bank2_src"] = True
+            if (not state["unlocked"]) or not (PRESET_SECTOR_A <= dst and dst + cnt <= PRESET_SECTOR_A + 0x1000):
+                state["oob"] = True
+            else:
+                cur = bytes(u.mem_read(dst, cnt))
+                nw = bytes(u.mem_read(src, cnt))
+                u.mem_write(dst, bytes(x & y for x, y in zip(cur, nw)))
+            u.reg_write(UC_ARM_REG_R0, 1)
+        elif tag == "save_wrap":
+            state["save_wrap_cnt"] += 1
+        elif tag == "qp_set_cb":
+            state["qp_set_cnt"] += 1
+        elif tag == "ret_main":
+            state["ret_main_cnt"] += 1
+        elif tag == "ret_multi":
+            state["ret_multi_cnt"] += 1
+        elif tag in ("obj_card", "obj_rect"):
+            obj = state["next_obj"]
+            state["next_obj"] += 0x40
+            sp_v = u.reg_read(UC_ARM_REG_SP)
+            w, h = struct.unpack_from("<II", u.mem_read(sp_v, 8), 0)
+            state["cards"].append((tag, u.reg_read(UC_ARM_REG_R0), u.reg_read(UC_ARM_REG_R2), u.reg_read(UC_ARM_REG_R3), w, h, obj))
+            u.reg_write(UC_ARM_REG_R0, obj)
+        elif tag == "lbl_create":
+            sp_v = u.reg_read(UC_ARM_REG_SP)
+            fnt_p, _col, txt_p = struct.unpack_from("<III", u.mem_read(sp_v, 12), 0)
+            raw_s = bytes(u.mem_read(txt_p, 24)).split(b"\x00")[0].decode("utf-8", "replace")
+            obj = state["next_obj"]
+            state["next_obj"] += 0x40
+            state["lbls"].append((u.reg_read(UC_ARM_REG_R0), fnt_p, raw_s))
+            u.reg_write(UC_ARM_REG_R0, obj)
+        elif tag == "set_bg":
+            state["bg_calls"].append((u.reg_read(UC_ARM_REG_R0), u.reg_read(UC_ARM_REG_R1)))
+        elif tag == "color_rgb":
+            r, g, b = u.reg_read(UC_ARM_REG_R0) & 0xFF, u.reg_read(UC_ARM_REG_R1) & 0xFF, u.reg_read(UC_ARM_REG_R2) & 0xFF
+            u.reg_write(UC_ARM_REG_R0, (r << 16) | (g << 8) | b)
+        elif tag == "color_white":
+            u.reg_write(UC_ARM_REG_R0, 0xFFFFFF)
+        elif tag == "add_cb":
+            state["cbs"].append((u.reg_read(UC_ARM_REG_R0), u.reg_read(UC_ARM_REG_R1), u.reg_read(UC_ARM_REG_R3)))
+
+    uc.hook_add(UC_HOOK_CODE, on_stub)
+
+    def call(fn_addr: int, *args: int, max_ins: int = 80000) -> int:
+        uc.reg_write(UC_ARM_REG_SP, x3_family.UC_STACK)
+        uc.reg_write(UC_ARM_REG_LR, x3_family.UC_SENTINEL | 1)
+        for ri, rv in enumerate(args):
+            uc.reg_write([UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3][ri], rv)
+        uc.emu_start(fn_addr | 1, x3_family.UC_SENTINEL, count=max_ins)
+        assert uc.reg_read(UC_ARM_REG_SP) == x3_family.UC_STACK, "SP 不平衡!"
+        return uc.reg_read(UC_ARM_REG_R0)
+
+    # 2a) CRC-16/CCITT-FALSE 精确校验
+    crc_buf = 0x20020000
+    test_msg = b"123456789GodoxX3Preset!"
+    uc.mem_write(crc_buf, test_msg)
+    got_crc = call(lo["preset_crc16"], crc_buf, len(test_msg))
+    want_crc = crc16_ccitt(test_msg)
+    crc_ok = (got_crc == want_crc)
+
+    # 2b) A/B 双扇区原子保存/掉电回滚/读取/隔离/删除全链实测
+    g_addrs = _global_scene_addrs(spec, cfg)
+    ab_ok = crc_ok
+    ab_det: list[str] = [] if crc_ok else ["crc=0x%04X!=0x%04X" % (got_crc, want_crc)]
+
+    # 构造差异化场景 1（含 1/1024=0x64, 1.1/1=0xFE, 16 组, CH=21, ID=37）存入 Slot 0 -> Sector A (gen=1)
+    grp_s0 = bytes([0, 0x64, 0x1E, 0xC0, 0xB2, 0,
+                    0, 0xFE, 0x21, 0xC0, 0x90, 1] + [((i * 13 + 5) & 0x7F) for i in range(84)])
+    glob_s0 = [21, 37, 0, 1, 1, 1, 1, 0x05, 0x46, 8, 12, 1, 0x64, 0, 0, 3, 0x32, 0, 1, 0]
+    uc.mem_write(spec.grp_ram, grp_s0)
+    for ga, gv in zip(g_addrs, glob_s0):
+        uc.mem_write(ga, bytes([gv]))
+    r_sv0 = call(lo["preset_commit_slot"], 0, 1)
+
+    # 构造场景 2 (CH=7, ID=12) 存入 Slot 3 -> Sector B (gen=2)
+    uc.mem_write(spec.grp_ram, bytes([0x22] * 96))
+    uc.mem_write(spec.channel_ram, bytes([7]))
+    uc.mem_write(spec.id_ram, bytes([12]))
+    r_sv3 = call(lo["preset_commit_slot"], 3, 1)
+
+    # 构造场景 3 (CH=31, ID=88) 存入 Slot 7 -> Sector A (gen=3)
+    uc.mem_write(spec.channel_ram, bytes([31]))
+    uc.mem_write(spec.id_ram, bytes([88]))
+    r_sv7 = call(lo["preset_commit_slot"], 7, 1)
+
+    sec_now = call(lo["preset_find_active"])
+    gen_now = uc.reg_read(UC_ARM_REG_R1)
+    msk_now = uc.reg_read(UC_ARM_REG_R2)
+    if (r_sv0 != 1 or r_sv3 != 1 or r_sv7 != 1
+            or state["oob"] or state["bank2_src"]
+            or state["erased"] != [PRESET_SECTOR_A, PRESET_SECTOR_B, PRESET_SECTOR_A]
+            or sec_now != PRESET_SECTOR_A or gen_now != 3 or msk_now != 0x89
+            or bytes(uc.mem_read(0x080F7000, 0x1000)) != iap_canary):
+        ab_ok = False
+        ab_det.append("AB pingpong fail sec=0x%X gen=%d mask=0x%X oob=%s b2=%s"
+                      % (sec_now, gen_now, msk_now, state["oob"], state["bank2_src"]))
+
+    # 掉电原子回滚：模拟 Sector A 写到一半断电（commit != 0x5A）-> 必须自动回退 Sector B (gen=2, mask=0x09)
+    saved_commit = bytes(uc.mem_read(PRESET_SECTOR_A + 0x40C, 1))
+    uc.mem_write(PRESET_SECTOR_A + 0x40C, b"\xFF")
+    rb_sec = call(lo["preset_find_active"])
+    rb_gen = uc.reg_read(UC_ARM_REG_R1)
+    rb_msk = uc.reg_read(UC_ARM_REG_R2)
+    uc.mem_write(PRESET_SECTOR_A + 0x40C, saved_commit)
+    if rb_sec != PRESET_SECTOR_B or rb_gen != 2 or rb_msk != 0x09:
+        ab_ok = False
+        ab_det.append("powerloss rollback fail sec=0x%X gen=%d msk=0x%X" % (rb_sec, rb_gen, rb_msk))
+
+    # 读取 Slot 0 + 系统/加密参数 0 污染验证 + 空槽拒绝验证
+    uc.mem_write(spec.grp_ram, b"\x77" * 96)
+    for ga in g_addrs:
+        uc.mem_write(ga, b"\x02")
+    # 设定受保护的系统与加密参数
+    lang_addr = spec.ui_busy_ram + 3
+    bright_addr = 0x2000006E
+    uc.mem_write(lang_addr, bytes([1]))
+    uc.mem_write(bright_addr, bytes([85]))
+    uc.mem_write(spec.persisted_key_ram, bytes([1]))
+    uc.mem_write(spec.persisted_ar_ram, bytes([1]))
+    uc.mem_write(spec.persisted_epoch_ram, struct.pack("<H", 0x1234))
+
+    # 尝试加载空槽 Slot 2 -> 返回 0 且绝不覆盖 RAM
+    if call(lo["preset_load_slot"], 2) != 0 or uc.mem_read(spec.grp_ram, 1)[0] != 0x77:
+        ab_ok = False
+        ab_det.append("empty slot 2 load not rejected")
+
+    # 加载 Slot 0 -> 返回 1，全部 96B+20B 还原，受保护参数 0 字节被改，save_wrap 调用 1 次
+    state["save_wrap_cnt"] = 0
+    r_ld0 = call(lo["preset_load_slot"], 0)
+    got_grp0 = bytes(uc.mem_read(spec.grp_ram, 96))
+    got_glob0 = [uc.mem_read(ga, 1)[0] for ga in g_addrs]
+    prot_ok = (
+        uc.mem_read(lang_addr, 1)[0] == 1
+        and uc.mem_read(bright_addr, 1)[0] == 85
+        and uc.mem_read(spec.persisted_key_ram, 1)[0] == 1
+        and uc.mem_read(spec.persisted_ar_ram, 1)[0] == 1
+        and struct.unpack_from("<H", uc.mem_read(spec.persisted_epoch_ram, 2), 0)[0] == 0x1234
+    )
+    if r_ld0 != 1 or got_grp0 != grp_s0 or got_glob0 != glob_s0 or not prot_ok or state["save_wrap_cnt"] != 1:
+        ab_ok = False
+        ab_det.append("load0 fail r=%d grp=%s glob=%s prot=%s sw=%d"
+                      % (r_ld0, got_grp0 == grp_s0, got_glob0 == glob_s0, prot_ok, state["save_wrap_cnt"]))
+
+    # 删除 Slot 3 -> mask 0x89 -> 0x81，Slot 0 与 Slot 7 依然完好
+    r_del3 = call(lo["preset_commit_slot"], 3, 0)
+    call(lo["preset_find_active"])
+    if r_del3 != 1 or uc.reg_read(UC_ARM_REG_R2) != 0x81 or call(lo["preset_load_slot"], 3) != 0 or call(lo["preset_load_slot"], 7) != 1:
+        ab_ok = False
+        ab_det.append("delete slot 3 isolation fail")
+
+    results.append((
+        ab_ok,
+        "Unicorn X3 8 槽位 A/B 原子预设引擎实测（CRC16/乒乓擦写/掉电回滚/零 Bank2 冲突/96B+20B 精准还原/语言亮度KEY+AR_Epoch 零覆盖/空槽拒绝/删除隔离）%s"
+        % ("" if ab_ok else " 失败: " + "; ".join(ab_det[:3])),
+    ))
+
+    # 3) UI 路由、下拉快捷胶囊与 Page 16 交互回调实测
+    ui_ok = True
+    ui_det: list[str] = []
+    # 3a) qp_preset_pill_hook：保留 r4/r9/sp，补调 lv_obj_set_bg_color，并在 r9 上创建胶囊
+    state["cards"].clear(); state["lbls"].clear(); state["cbs"].clear(); state["bg_calls"].clear()
+    uc.mem_write(lang_addr, bytes([0]))  # 中文模式
+    uc.reg_write(UC_ARM_REG_R4, 0x2003AAAA)
+    uc.reg_write(UC_ARM_REG_R9, 0x20039999)
+    uc.reg_write(UC_ARM_REG_R0, 0x2003AAAA)
+    uc.reg_write(UC_ARM_REG_R1, 0xFFFFFF)
+    uc.reg_write(UC_ARM_REG_R2, 0)
+    uc.reg_write(UC_ARM_REG_SP, x3_family.UC_STACK)
+    uc.reg_write(UC_ARM_REG_LR, x3_family.UC_SENTINEL | 1)
+    uc.emu_start(lo["qp_preset_pill_hook"] | 1, x3_family.UC_SENTINEL, count=20000)
+    if (uc.reg_read(UC_ARM_REG_R4) != 0x2003AAAA or uc.reg_read(UC_ARM_REG_SP) != x3_family.UC_STACK
+            or (0x2003AAAA, 0xFFFFFF) not in state["bg_calls"]
+            or not any(c[1] == 0x20039999 and c[2] == 52 and c[3] == 284 for c in state["cards"])
+            or not any(t[2] == "预设" and t[1] == lo["font_preset_cn"] for t in state["lbls"])):
+        ui_ok = False
+        ui_det.append("qp_pill fail cards=%r lbls=%r" % (state["cards"], state["lbls"]))
+
+    # 3b) qp_preset_cb(LV_EVENT_CLICKED=7)：调用 qp_set_cb，置 from_drawer=1 与 page=preset_page_id
+    ev_a = 0x20021000
+    uc.mem_write(ev_a, struct.pack("<IIII", 0, 0, 7, 0))
+    state["qp_set_cnt"] = 0
+    call(lo["qp_preset_cb"], ev_a)
+    if (state["qp_set_cnt"] != 1
+            or uc.mem_read(PRESET_STATE_RAM + 2, 1)[0] != 1
+            or uc.mem_read(spec.ui_busy_ram, 1)[0] != preset_page_id
+            or uc.mem_read(cfg["ui_page_redraw_flag"], 1)[0] != 1):
+        ui_ok = False
+        ui_det.append("qp_cb fail")
+
+    # 3c) build_preset_page：验证 8 槽位标签（P1 CH21 / P2 空 / P8 CH31）与按钮回调
+    state["cards"].clear(); state["lbls"].clear(); state["cbs"].clear()
+    call(lo["build_preset_page"], 0x20038888)
+    txts = [x[2] for x in state["lbls"]]
+    if ("预设" not in txts or "读取" not in txts or "保存" not in txts or "删除" not in txts
+            or "P1 CH21" not in txts or "P2 空" not in txts or "P8 CH31" not in txts):
+        ui_ok = False
+        ui_det.append("page txts=%r" % (txts,))
+
+    # 3d) preset_page_cb：选中 Slot 0 -> 点 Load -> 恢复并调用 ret_main(0)
+    uc.mem_write(spec.ui_busy_ram + 0xB, b"\x00")
+    uc.mem_write(ev_a, struct.pack("<IIII", 0, 0, 4, 0))  # uid=0 (Slot 0)
+    call(lo["preset_page_cb"], ev_a)
+    uc.mem_write(ev_a, struct.pack("<IIII", 0, 0, 4, 9))  # uid=9 (Load)
+    state["ret_main_cnt"] = 0
+    call(lo["preset_page_cb"], ev_a)
+    if uc.mem_read(PRESET_STATE_RAM, 1)[0] != 0 or state["ret_main_cnt"] != 1:
+        ui_ok = False
+        ui_det.append("cb load fail sel=%d rm=%d" % (uc.mem_read(PRESET_STATE_RAM, 1)[0], state["ret_main_cnt"]))
+
+    results.append((
+        ui_ok,
+        "Unicorn X3 Page %d 预设触屏界面 + 下拉快捷胶囊全链路实测（中文字库/P1 CH21/P2 空/点击选槽/加载直返主屏）%s"
+        % (preset_page_id, "" if ui_ok else " 失败: " + "; ".join(ui_det[:3])),
+    ))
+
+    return results

@@ -18,6 +18,7 @@ import os
 import re
 import struct
 import sys
+import time
 import uuid
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
@@ -1331,8 +1332,22 @@ class HidApiTransport(HidTransport):
 
 
 # G3 已探测设备路径缓存（避免 2s 自动热插拔轮询反复向同一已连接设备发 A0 探针）
-# key = path.lower(), val = (g3_v2, g3_dev_id, prod_str, mfg_str, serial_str, bcd_ver, driver_status, driver_msg)
-_G3_PROBE_CACHE: dict[str, tuple[bool, str, str, str, str, int, str, str]] = {}
+# key = path.lower(), val = (ts_monotonic, g3_v2, g3_dev_id, prod_str, mfg_str, serial_str, bcd_ver, driver_status, driver_msg)
+# 关键防变砖规则：
+# - 正向命中 (g3_v2=True) 在设备拔出或 force_probe 前持续有效；
+# - 负向未命中 (g3_v2=False) 仅短时缓存 2.5 秒，避免刚插入的 V2.0 设备因枚举延迟被永久错判为 Legacy！
+_G3_PROBE_CACHE: dict[str, tuple[float, bool, str, str, str, str, int, str, str]] = {}
+_G3_NEG_CACHE_TTL = 2.5
+
+# G2 DfuSe Flash 分区表缓存（避免 2s 静默轮询反复打开 STTub30/WinUSB 句柄干扰 Bootloader）
+# key = path.lower(), val = (flash_layout, product_string, serial_number)
+_G2_META_CACHE: dict[str, tuple[str, str, str]] = {}
+
+
+def clear_probe_caches() -> None:
+    """清空 G3/G2 设备探测缓存（在强刷前或测试隔离时调用）。"""
+    _G3_PROBE_CACHE.clear()
+    _G2_META_CACHE.clear()
 
 
 def _scan_windows_devices(*, probe_g3: bool = True, force_probe: bool = False) -> list[DeviceInfo]:
@@ -1374,19 +1389,25 @@ def _scan_windows_devices(*, probe_g3: bool = True, force_probe: bool = False) -
         if probe_g3:
             cached = None if force_probe else _G3_PROBE_CACHE.get(norm_p)
             if cached is not None:
-                g3_v2, g3_dev_id, prod_str, mfg_str, serial_str, bcd_ver, driver_status, driver_msg = cached
-            else:
+                c_ts, c_v2, c_id, c_prod, c_mfg, c_ser, c_bcd, c_st, c_msg = cached
+                if c_v2 or (time.monotonic() - c_ts) < _G3_NEG_CACHE_TTL:
+                    g3_v2, g3_dev_id, prod_str, mfg_str, serial_str, bcd_ver, driver_status, driver_msg = (
+                        c_v2, c_id, c_prod, c_mfg, c_ser, c_bcd, c_st, c_msg
+                    )
+                else:
+                    cached = None
+            if cached is None:
                 try:
                     from flasher.proto_g3 import probe_g3_device
                     with WinHidTransport(path) as tx:
                         prod_str, mfg_str, serial_str, bcd_ver = _read_win_hid_metadata(tx._handle)
-                        g3_v2, g3_dev_id = probe_g3_device(tx, timeout_ms=220)
+                        g3_v2, g3_dev_id = probe_g3_device(tx, timeout_ms=420, retries=2)
                 except TransportError as exc:
                     driver_status = "error"
                     driver_msg = f"HID 打开受阻（请关闭官方 G3 等占用软件）: {exc}"
                 if driver_status == "ready":
                     _G3_PROBE_CACHE[norm_p] = (
-                        g3_v2, g3_dev_id, prod_str, mfg_str, serial_str, bcd_ver, driver_status, driver_msg
+                        time.monotonic(), g3_v2, g3_dev_id, prod_str, mfg_str, serial_str, bcd_ver, driver_status, driver_msg
                     )
 
         label = f"Godox G3 V2.0 ({g3_dev_id})" if (g3_v2 and g3_dev_id) else (
@@ -1394,6 +1415,7 @@ def _scan_windows_devices(*, probe_g3: bool = True, force_probe: bool = False) -
                 f"Godox G3 HID ({prod_str})" if prod_str and prod_str.lower() not in ("godox", "godox_iap", "hid iap interface") else "Godox G3 Legacy HID"
             )
         )
+        hw_sig = f"v2={int(g3_v2)}:{g3_dev_id or prod_str}:{serial_str}:{bcd_ver:04X}"
         devices.append(DeviceInfo(
             id=f"g3:{len(devices)}",
             protocol="G3",
@@ -1412,7 +1434,7 @@ def _scan_windows_devices(*, probe_g3: bool = True, force_probe: bool = False) -
             manufacturer=mfg_str,
             serial_number=serial_str,
             bcd_device=bcd_ver,
-            hardware_key=f"G3:{G3_VID:04X}:{G3_PID:04X}:{norm_p}",
+            hardware_key=f"G3:{G3_VID:04X}:{G3_PID:04X}:{hw_sig}:{norm_p}",
         ))
 
     # 2. 扫描原厂 G2 STTub30 接口（GUID {3FE809AB-FB91-4CB5-A643-69670D52366E}）
@@ -1527,23 +1549,50 @@ def _scan_windows_devices(*, probe_g3: bool = True, force_probe: bool = False) -
 
                 mcu_hint = G1_PIDS.get(pid, "STM32") if proto == "G1" else "STM32 (ST DfuSe)"
                 flash_layout = ""
+                g2_prod = ""
+                g2_serial = ""
+                norm_dev_p = dev_path.lower()
                 if proto == "G2" and driver_status == "ready" and probe_g3:
-                    # 非侵入式读取 STM32 DfuSe Flash 分区描述，用于辅助识别芯片容量
-                    try:
-                        tmp_dev = DeviceInfo(
-                            id="tmp", protocol="G2", vid=vid, pid=pid,
-                            backend=backend, path=dev_path, description=desc, driver_status="ready",
-                        )
-                        with open_device_transport(tmp_dev) as g2tx:
-                            if isinstance(g2tx, DfuControlTransport):
-                                for sidx in (4, 5, 3):
-                                    sval = g2tx.get_string_descriptor(sidx)
-                                    if sval and sval.startswith("@") and "0x08" in sval.lower():
-                                        flash_layout = sval.strip()
-                                        break
-                    except Exception:
-                        pass
+                    cached_g2 = None if force_probe else _G2_META_CACHE.get(norm_dev_p)
+                    if cached_g2 is not None:
+                        flash_layout, g2_prod, g2_serial = cached_g2
+                    else:
+                        # 非侵入式读取 STM32 DfuSe Flash 分区描述与字符串，用于校验容量边界与设备唯一性
+                        try:
+                            tmp_dev = DeviceInfo(
+                                id="tmp", protocol="G2", vid=vid, pid=pid,
+                                backend=backend, path=dev_path, description=desc, driver_status="ready",
+                            )
+                            with open_device_transport(tmp_dev) as g2tx:
+                                if isinstance(g2tx, DfuControlTransport):
+                                    s_order: list[int] = []
+                                    iface_idx = g2tx.get_dfu_interface_string_index(0)
+                                    if iface_idx and iface_idx > 0:
+                                        s_order.append(iface_idx)
+                                    for sidx in (4, 5, 6, 3):
+                                        if sidx not in s_order:
+                                            s_order.append(sidx)
+                                    for sidx in s_order:
+                                        sval = g2tx.get_string_descriptor(sidx)
+                                        if sval and sval.startswith("@") and "0x08" in sval.lower():
+                                            flash_layout = sval.strip()
+                                            break
+                                    p2 = g2tx.get_string_descriptor(2).strip()
+                                    if p2 and not p2.startswith("@"):
+                                        g2_prod = p2
+                                    p3 = g2tx.get_string_descriptor(3).strip()
+                                    if p3 and not p3.startswith("@"):
+                                        g2_serial = p3
+                            if flash_layout or g2_prod or g2_serial:
+                                _G2_META_CACHE[norm_dev_p] = (flash_layout, g2_prod, g2_serial)
+                        except Exception:
+                            pass
 
+                hw_key = (
+                    f"{proto}:{vid:04X}:{pid:04X}:{flash_layout}:{g2_serial}:{norm_dev_p}"
+                    if proto == "G2"
+                    else f"{proto}:{vid:04X}:{pid:04X}:{norm_dev_p}"
+                )
                 devices.append(DeviceInfo(
                     id=f"{proto.lower()}:{len(devices)}",
                     protocol=proto,
@@ -1557,10 +1606,18 @@ def _scan_windows_devices(*, probe_g3: bool = True, force_probe: bool = False) -
                     driver_message=driver_msg,
                     mcu_hint=mcu_hint,
                     flash_layout=flash_layout,
-                    hardware_key=f"{proto}:{vid:04X}:{pid:04X}:{dev_path.lower()}",
+                    product_string=g2_prod,
+                    serial_number=g2_serial,
+                    hardware_key=hw_key,
                 ))
         finally:
             _setupapi.SetupDiDestroyDeviceInfoList(hinfo)
+
+    # 清理已拔出 G2 设备的分区缓存
+    live_g2 = {d.path.lower() for d in devices if d.protocol == "G2"}
+    for stale_g2 in list(_G2_META_CACHE.keys()):
+        if stale_g2 not in live_g2:
+            _G2_META_CACHE.pop(stale_g2, None)
 
     return devices
 
@@ -1594,23 +1651,30 @@ def _scan_posix_devices(*, probe_g3: bool = True, force_probe: bool = False) -> 
             if probe_g3:
                 cached = None if force_probe else _G3_PROBE_CACHE.get(norm_p)
                 if cached is not None:
-                    g3_v2, g3_id, prod_str, mfg_str, serial_str, bcd_ver, status, msg = cached
-                else:
+                    c_ts, c_v2, c_id, c_prod, c_mfg, c_ser, c_bcd, c_st, c_msg = cached
+                    if c_v2 or (time.monotonic() - c_ts) < _G3_NEG_CACHE_TTL:
+                        g3_v2, g3_id, prod_str, mfg_str, serial_str, bcd_ver, status, msg = (
+                            c_v2, c_id, c_prod, c_mfg, c_ser, c_bcd, c_st, c_msg
+                        )
+                    else:
+                        cached = None
+                if cached is None:
                     try:
                         from flasher.proto_g3 import probe_g3_device
                         with HidApiTransport(path_bytes) as tx:
-                            g3_v2, g3_id = probe_g3_device(tx, timeout_ms=220)
+                            g3_v2, g3_id = probe_g3_device(tx, timeout_ms=420, retries=2)
                     except Exception as exc:
                         status, msg = "error", f"HID 打开受阻（请关闭官方 G3 或授权输入监控）: {exc}"
                     if status == "ready":
                         _G3_PROBE_CACHE[norm_p] = (
-                            g3_v2, g3_id, prod_str, mfg_str, serial_str, bcd_ver, status, msg
+                            time.monotonic(), g3_v2, g3_id, prod_str, mfg_str, serial_str, bcd_ver, status, msg
                         )
             label = f"Godox G3 V2.0 ({g3_id})" if (g3_v2 and g3_id) else (
                 "Godox G3 V2.0 HID" if g3_v2 else (
                     f"Godox G3 HID ({prod_str})" if prod_str and prod_str.lower() not in ("godox", "godox_iap", "hid iap interface") else "Godox G3 Legacy HID"
                 )
             )
+            hw_sig = f"v2={int(g3_v2)}:{g3_id or prod_str}:{serial_str}:{bcd_ver:04X}"
             devices.append(DeviceInfo(
                 id=f"g3:{len(devices)}",
                 protocol="G3",
@@ -1628,7 +1692,7 @@ def _scan_posix_devices(*, probe_g3: bool = True, force_probe: bool = False) -> 
                 manufacturer=mfg_str,
                 serial_number=serial_str,
                 bcd_device=bcd_ver,
-                hardware_key=f"G3:{G3_VID:04X}:{G3_PID:04X}:{norm_p}",
+                hardware_key=f"G3:{G3_VID:04X}:{G3_PID:04X}:{hw_sig}:{norm_p}",
             ))
     except ImportError:
         pass

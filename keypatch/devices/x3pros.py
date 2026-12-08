@@ -227,6 +227,18 @@ SPEC = x3pro_family.X3ProSpec(
         enc12_inc_cmp=0x080288EC,
         enc12_clk_cmp=0x08027328,
         enc12_clk_exit=0x0802725A,
+        step_wheel_n_addr=0x08069038,
+        step_item_upd=0x0807AA5C,
+        step_sel_fn=0x0808D358,
+        step_sync_fn=0x0808D4F0,
+        step_anim_fn=0x0809400A,
+        enc_step_cw_cmp=0x080298A4,
+        unpack_grp_cmp=0x08023728,
+        unpack_syscfg_cmp=0x08023908,
+        unpack_multi_cmp=0x08023FF4,
+        preset_grp_cmp=0x080244D4,
+        preset_multi_cmp=0x08024542,
+        preset_syscfg_cmp=0x08024624,
     ),
 )
 
@@ -269,7 +281,9 @@ ORD_SYNC_ID99 = common.ID_NUMERATOR // (ID_KEY_MODE + 1)  # 0x01F4
 # 旧版 ID=99 兼容回退引擎（复用 x3pro_family 全部公共组件，保留 v9.1.2 与 1/1024 缩放）
 # ===========================================================================
 def _build_id99_injection(key: int, led_mgr: bool = True,
-                          base_image: bytes | None = None) -> tuple[bytes, dict]:
+                          base_image: bytes | None = None,
+                          min_power: str = "1024",
+                          overdrive_level: str = "1.1") -> tuple[bytes, dict]:
     a = x3pro_family._Asm(SPEC.inj_base)
 
     def _emit_addr(reg: int, addr: int) -> None:
@@ -430,6 +444,7 @@ def _build_id99_injection(key: int, led_mgr: bool = True,
     ext_blob, extra_info = x3pro_family.build_extras_blob(
         SPEC.extras, orig_img, SPEC.base, SPEC.tgfx_get_text, SPEC.pa6_key_on_flag_ram, a.here(),
         touch_ui=False, power_ext=True,
+        min_power=min_power, overdrive_level=overdrive_level,
     )
     a.emit(ext_blob)
     code = a.build()
@@ -447,8 +462,13 @@ def _build_id99_injection(key: int, led_mgr: bool = True,
 
 
 def _id99_regions(key: int, led_mgr: bool = True,
-                  base_image: bytes | None = None) -> list[tuple[int, bytes, bytes, str]]:
-    inj_code, lay = _build_id99_injection(key, led_mgr=led_mgr, base_image=base_image)
+                  base_image: bytes | None = None,
+                  min_power: str = "1024",
+                  overdrive_level: str = "1.1") -> list[tuple[int, bytes, bytes, str]]:
+    inj_code, lay = _build_id99_injection(
+        key, led_mgr=led_mgr, base_image=base_image,
+        min_power=min_power, overdrive_level=overdrive_level,
+    )
 
     def _bw(src: int, dst: int, pad: int = 0) -> bytes:
         asm = x3pro_family._Asm(src)
@@ -486,6 +506,7 @@ def _id99_regions(key: int, led_mgr: bool = True,
     regs += x3pro_family.build_extras_regions(
         SPEC.extras, orig_img, SPEC.base, SPEC.tgfx_get_text, lay["extras"],
         touch_ui=False, power_ext=True,
+        min_power=min_power, overdrive_level=overdrive_level,
     )
     regs.append((SPEC.inj_base, b"\xff" * len(inj_code), inj_code, "id99 注入区 (%d B)" % len(inj_code)))
     return regs
@@ -493,6 +514,9 @@ def _id99_regions(key: int, led_mgr: bool = True,
 
 def _detect_mode(patched: bytes) -> str:
     if len(patched) != SPEC.image_size:
+        return "keybtn"
+    o_inj = SPEC.inj_base - SPEC.base
+    if bytes(patched[o_inj:o_inj + 2]) == b"AR":
         return "keybtn"
     o_ks = SPEC.keyscan_fn - SPEC.base
     if bytes(patched[o_ks:o_ks + 4]) != SPEC.keyscan_orig:
@@ -516,9 +540,14 @@ def apply(data: bytes, key: int, options: dict | None = None) -> tuple[bytes, li
         raise ValueError("固件 sha256 不符")
     led_mgr = bool(opts.get("led_mgr", True))
     led_prog = bool(opts.get("led_prog", True))
+    min_power = str(opts.get("min_power", "1024"))
+    overdrive_level = str(opts.get("overdrive_level", "1.1"))
     buf = bytearray(data)
     log: list[dict] = []
-    kp_regions = _id99_regions(key, led_mgr=led_mgr, base_image=data)
+    kp_regions = _id99_regions(
+        key, led_mgr=led_mgr, base_image=data,
+        min_power=min_power, overdrive_level=overdrive_level,
+    )
     for addr, before, after, desc in kp_regions:
         o = addr - SPEC.base
         if bytes(data[o:o + len(before)]) != before:
@@ -539,6 +568,7 @@ def verify(patched: bytes, key: int, options: dict | None = None) -> list[tuple[
             return x3pro_family.verify(SPEC, patched, key, options=None)
         led_mgr = x3pro_family._detect_led_mgr(SPEC, patched)
         led_prog = x3pro_family.detect_led_prog(patched, base=SPEC.base)
+        min_power, overdrive_level = x3pro_family._detect_power_ext(SPEC, patched)
     else:
         opts = common.normalize_options(DEVICE, options)
         mode = opts["mode"]
@@ -547,16 +577,21 @@ def verify(patched: bytes, key: int, options: dict | None = None) -> list[tuple[
             return x3pro_family.verify(SPEC, patched, key, options=fam_opts)
         led_mgr = bool(opts.get("led_mgr", True))
         led_prog = bool(opts.get("led_prog", True))
+        min_power = str(opts.get("min_power", "1024"))
+        overdrive_level = str(opts.get("overdrive_level", "1.1"))
 
     # id99 兼容模式离线 + Unicorn 验证
     eff_lp = bool(led_mgr and led_prog)
     out: list[tuple[bool, str]] = []
-    out.append((len(patched) == SPEC.image_size, "固件长度 %d B (mode=id99 led_mgr=%s led_prog=%s)" % (len(patched), led_mgr, eff_lp)))
+    out.append((len(patched) == SPEC.image_size, "固件长度 %d B (mode=id99 led_mgr=%s led_prog=%s min=1/%s od=%s)" % (len(patched), led_mgr, eff_lp, min_power, overdrive_level)))
     if len(patched) != SPEC.image_size:
         return out
     cur = x3pro_family.unpatch_led_prog(patched, SPEC.extras.ver_id, base=SPEC.base) if eff_lp else patched
     buf = bytearray(cur)
-    regs = _id99_regions(key, led_mgr=led_mgr, base_image=cur)
+    regs = _id99_regions(
+        key, led_mgr=led_mgr, base_image=cur,
+        min_power=min_power, overdrive_level=overdrive_level,
+    )
     for addr, before, after, desc in regs:
         o = addr - SPEC.base
         got = bytes(cur[o:o + len(after)])
@@ -564,7 +599,10 @@ def verify(patched: bytes, key: int, options: dict | None = None) -> list[tuple[
         buf[o:o + len(before)] = before
     orig = bytes(buf)
     out.append((common.sha256_hex(orig) == SPEC.sha256, "id99 还原原厂 sha256 精确匹配"))
-    out += x3pro_family.check_power_ext_common(patched, SPEC.base, SPEC.extras, tgfx_get_text=SPEC.tgfx_get_text)
+    out += x3pro_family.check_power_ext_common(
+        patched, SPEC.base, SPEC.extras, tgfx_get_text=SPEC.tgfx_get_text,
+        min_power=min_power, overdrive_level=overdrive_level,
+    )
     out.append(x3pro_family._check_rf_pump_common(
         patched, SPEC.base, key, SPEC.rf_pump, SPEC.rf_enq, SPEC.write_reg, SPEC.strobe, SPEC.gpio_write,
         SPEC.settings, SPEC.busy_flag, SPEC.rf_head_ram, SPEC.rf_fifo, SPEC.rf_dual_ram,

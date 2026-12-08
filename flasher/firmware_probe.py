@@ -459,13 +459,109 @@ def inspect_firmware(
     )
 
 
+def _norm_model_token(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", (text or "").lower())
+
+
+def extract_model_stem(name: str) -> str:
+    """从固件文件名或 G3 V2.0 容器内嵌名中提取精确归一化的型号主干。
+
+    例如：
+    - ``iT30ProC_V1.02.bin`` -> ``it30proc``
+    - ``X3pro_S_v1.11_app_keyD798.bin`` -> ``x3pros``
+    - ``iT32_V1.18_王者荣耀.bin`` -> ``it32``
+    - ``X2TC_Z02_V1.01.bin`` -> ``x2tcz02``
+    - ``XR_V1.04.bin`` -> ``xr`` / ``XRS_V1.04.bin`` -> ``xrs``
+    """
+    base = Path((name or "").strip()).name
+    # 剥离扩展名
+    base = re.sub(r"\.(bin|dfu|fri|zip)$", "", base, flags=re.IGNORECASE)
+    # 剥离常见补丁/版本/构建后缀（保留型号与卡口字母及 Z01/Z02 硬件版本）
+    cut = re.split(
+        r"(?:[_\-\s]+(?:v\d[\d._]*|rf\d+v\d[\d._]*|key[0-9a-f]{1,4}|app|container|mask|stock|patched|s[0-9a-f]{6,}|ar|wz)\b|[\u4e00-\u9fff])",
+        base,
+        maxsplit=1,
+        flags=re.IGNORECASE,
+    )[0]
+    cut = cut.strip(" _-")
+    return _norm_model_token(cut)
+
+
+def g3_device_id_matches_text(hw_device_id: str, target_text: str) -> bool:
+    """严格比对硬件上报的 G3 V2.0 device_id 与固件文件名/容器内嵌名。
+
+    彻底杜绝脆弱的 ``dev_id in target_text`` 子串误匹配：
+    - ``XR`` 绝不匹配 ``XRS_V1.04.bin``
+    - ``X3Pro`` 绝不匹配 ``X3pro_S_v1.11_app.bin``
+    - ``AD200`` 绝不匹配 ``AD200ProII_V1.05.bin``
+    - ``V480S`` 绝不匹配 ``iT30ProSiT30SV480S_V1.07.bin``
+    同时合法兼容：
+    - ``X3ProS`` <-> ``X3pro_S_v1.11_app.bin``
+    - ``iT32`` <-> ``iT32_V1.18_王者荣耀.bin``
+    - ``iT30ProS`` <-> ``iT30ProSiT30SV480S_V1.07.bin``（仅允许首部复合主型号，不匹配尾部 V480S）
+    - ``X2TC`` <-> ``X2TC_Z02_V1.01.bin``（仅当硬件未带 Z 编号且目标名紧跟 ``_Z\\d+``）
+    """
+    raw_hw = (hw_device_id or "").strip()
+    raw_tgt = Path((target_text or "").strip()).name
+    hw_norm = _norm_model_token(raw_hw)
+    if len(hw_norm) < 2 or not raw_tgt:
+        return False
+
+    tgt_stem = extract_model_stem(raw_tgt)
+    if not tgt_stem:
+        return False
+    if hw_norm == tgt_stem:
+        return True
+
+    # 兼容神牛官方复合容器名（如 iT30ProSiT30SV480S_V1.07.bin）：仅匹配首部主型号且后接新词边界
+    raw_stem = re.sub(r"\.(bin|dfu|fri|zip)$", "", raw_tgt, flags=re.IGNORECASE)
+    if raw_stem.lower().startswith(raw_hw.lower()):
+        rest = raw_stem[len(raw_hw):]
+        if rest == "":
+            return True
+        if rest[0] in ("_", "-", " "):
+            # 若紧跟 _C/_N/_S/_F/_O/_L/_P 单字母卡口后缀（如 X3pro_S），则 hw='X3pro' 绝不能匹配 X3pro_S！
+            if re.match(r"^[_\-\s]+[cnsfolp](?:$|[_\-\s])", rest, flags=re.IGNORECASE):
+                return False
+            # 若紧跟版本/Zxx/app/key/中文后缀，则是合法匹配
+            if re.match(r"^[_\-\s]+(?:v\d|z\d+|app\b|key[0-9a-f]+|container\b|mask\b|[\u4e00-\u9fff])", rest, flags=re.IGNORECASE):
+                return True
+        # 针对 iT30ProS 后直接拼接 iT30S（小写 i 开头的新产品前缀）
+        if re.match(r"^iT\d", rest):
+            return True
+
+    return False
+
+
+def g3_device_id_matches_firmware(hw_device_id: str, fw: FirmwareInfo) -> bool:
+    """结合容器内嵌名与文件名双重核验 G3 V2.0 硬件 ID 是否精确匹配当前固件。"""
+    hw_clean = (hw_device_id or "").strip()
+    if not hw_clean:
+        return False
+    if fw.g3_is_v2_container and fw.g3_container_name:
+        if not g3_device_id_matches_text(hw_clean, fw.g3_container_name):
+            return False
+        # 若文件名本身包含明确的不同型号主干（非临时名如 bad_v2 / firmware），同样不得冲突
+        fn_stem = extract_model_stem(fw.filename)
+        hw_norm = _norm_model_token(hw_clean)
+        if fn_stem and fn_stem not in ("firmware", "fw", "out", "temp", "tmp", "test", "patched", "stock"):
+            cn_stem = extract_model_stem(fw.g3_container_name)
+            if fn_stem != hw_norm and fn_stem != cn_stem and not g3_device_id_matches_text(hw_clean, fw.filename):
+                # 允许标准改名（如 ad100_v2.bin 封装 AD100Pro_V1.2.bin，仅当文件名主干与容器主干不一致但硬件与容器精确相等）
+                if hw_norm != cn_stem:
+                    return False
+        return True
+    return g3_device_id_matches_text(hw_clean, fw.filename)
+
+
 def check_compatibility(
     fw: FirmwareInfo,
     dev: Any,
     *,
     force: bool = False,
+    expected_g3_v2: bool | None = None,
 ) -> dict[str, Any]:
-    """刷写前安全兼容性预检：核对协议代际、VID/PID 与 G3 V2.0 设备 ID。
+    """刷写前安全兼容性预检：核对协议代际、VID/PID、G2 Flash 边界与 G3 V2.0/Legacy 设备 ID。
 
     返回::
 
@@ -504,17 +600,42 @@ def check_compatibility(
             else:
                 reasons.append(msg)
 
-    # 3. G3 V2.0 与 Legacy 容器核对
+    # 2.5 G2 STM32 Flash 容量与只读 Bootloader 边界硬校验（即使 force 也不允许覆盖 Bootloader 或越界写入）
+    if fw.protocol == "G2":
+        layout_str = str(getattr(dev, "flash_layout", "") or "").strip()
+        if layout_str and fw.g2_targets:
+            from flasher.proto_g2 import G2ProtocolError, parse_dfuse_memory_layout, validate_g2_range_against_sectors
+            sectors = parse_dfuse_memory_layout(layout_str)
+            if sectors:
+                for tgt in fw.g2_targets:
+                    for el in tgt.get("elements") or []:
+                        if el.get("size", 0) <= 0:
+                            continue
+                        try:
+                            validate_g2_range_against_sectors(sectors, el["address"], el["size"])
+                        except G2ProtocolError as exc:
+                            reasons.append(f"G2 Flash 分区安全校验失败：{exc}（设备分区表：{layout_str}）")
+        if not reasons:
+            warnings.append(
+                "G2 STM32 DFU 底层协议不上报具体机型/卡口，请务必核对机身型号与卡口一致后再刷写"
+            )
+
+    # 3. G3 V2.0 与 Legacy 双向互锁核对
     if fw.protocol == "G3":
         dev_is_v2 = bool(getattr(dev, "g3_v2", False))
         dev_id = (getattr(dev, "g3_device_id", "") or "").strip()
 
         if dev_is_v2:
-            if fw.g3_is_v2_container:
-                if dev_id and dev_id not in fw.g3_container_name:
+            if expected_g3_v2 is False and not force:
+                reasons.append(
+                    f"硬件协议代次冲突：当前连接的硬件为 G3 V2.0 设备（硬件直报 ID: '{dev_id or '未知'}'），"
+                    f"但所选目标机型属于 G3 Legacy 系列（'{fw.filename}'），严禁跨代混刷！"
+                )
+            elif fw.g3_is_v2_container:
+                if dev_id and not g3_device_id_matches_firmware(dev_id, fw):
                     msg = (
-                        f"G3 V2.0 设备 ID 不匹配：设备上报 '{dev_id}'，"
-                        f"容器嵌入名称为 '{fw.g3_container_name}'"
+                        f"G3 V2.0 设备 ID 不匹配：硬件直报 '{dev_id}'，"
+                        f"固件容器内嵌名为 '{fw.g3_container_name}'（文件 '{fw.filename}'）"
                     )
                     if force:
                         warnings.append(f"[强制模式] {msg}")
@@ -527,26 +648,41 @@ def check_compatibility(
                         f"设备为 G3 V2.0 ('{dev_id or '未知'}')，已启用强制裸镜像模式直发 payload（cmd=0x08）"
                     )
                 else:
-                    # 若文件名包含设备 ID，允许带醒目警告；否则阻止防误刷
-                    if dev_id and dev_id in fw.filename:
+                    if dev_id and g3_device_id_matches_text(dev_id, fw.filename):
                         warnings.append(
-                            f"设备为 G3 V2.0 ('{dev_id}')，所选为裸 .bin（文件名命中设备 ID），"
+                            f"设备为 G3 V2.0 ('{dev_id}')，所选为裸 .bin（文件名主干精确命中设备 ID），"
                             "将以 V2.0 协议直接发送 payload"
                         )
                     else:
                         reasons.append(
-                            f"设备为 G3 V2.0（设备 ID: '{dev_id or '未知'}'），"
-                            f"但所选裸 .bin 文件 '{fw.filename}' 既无 V2.0 容器头，文件名也未包含设备 ID。"
+                            f"设备为 G3 V2.0（硬件直报 ID: '{dev_id or '未知'}'），"
+                            f"但所选裸 .bin 文件 '{fw.filename}' 既无 V2.0 容器头，文件名主干也与设备 ID 不一致。"
                             "请核对型号无误后打包 V2.0 容器或勾选强制刷写。"
                         )
         else:
-            if fw.g3_is_v2_container:
-                warnings.append(
-                    f"设备为 G3 Legacy 协议，已自动剥离 V2.0 容器尾部（仅写入 {fw.payload_size}B 净 payload）"
+            if expected_g3_v2 is True:
+                msg = (
+                    f"G3 V2.0 握手未通过：目标机型 '{fw.filename}' 为原生 G3 V2.0 硬件，"
+                    "但当前连接的 USB 设备表现为 G3 Legacy（未回复 0xA1 型号 ID）。"
+                    "这通常意味着错插了 G3 Legacy 机型，或设备刚接入握手未就绪；已禁止降级写入以防变砖！"
                 )
+                if force:
+                    warnings.append(f"[强制模式] {msg}")
+                else:
+                    reasons.append(msg)
+            elif fw.g3_is_v2_container:
+                msg = (
+                    f"固件 '{fw.filename}' 带有 G3 V2.0 容器（内嵌名 '{fw.g3_container_name}'），"
+                    "但当前设备未响应 V2.0 握手（表现为 G3 Legacy）。"
+                    "若当前实际插的是 V2.0 设备，降级按 Legacy 写入会导致变砖！请重新插拔扫描，或确认确为 Legacy 设备再勾选「强制同代写入」。"
+                )
+                if force:
+                    warnings.append(f"[强制模式] {msg}（已剥离容器尾部写入 {fw.payload_size}B 净 payload）")
+                else:
+                    reasons.append(msg)
             else:
                 warnings.append(
-                    "G3 Legacy 设备底层协议不校验设备型号，请务必确认所选固件与当前机型完全一致"
+                    "G3 Legacy 设备底层协议不校验设备型号，请务必确认所选固件与当前机身型号及卡口完全一致"
                 )
 
     # 4. 驱动可用性检查

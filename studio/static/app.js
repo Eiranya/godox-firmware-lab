@@ -3657,7 +3657,16 @@
       var d = devs[i];
       var m = d.match;
       var hwKey = d.hardware_key || d.id;
-      if (d.driver_status !== 'ready' || !m || !m.auto_flash_safe || !m.matched_device_id) continue;
+      // 防变砖硬规则：仅允许硬件自报唯一型号的 G3 V2.0 设备 (hardware_exact) 自动倒计时开刷！
+      // G1 / G2 / G3 Legacy 底层协议不上报型号，严禁自动开刷！
+      if (
+        d.driver_status !== 'ready' ||
+        !m ||
+        m.confidence !== 'hardware_exact' ||
+        !m.hardware_verified ||
+        !m.auto_flash_safe ||
+        !m.matched_device_id
+      ) continue;
       if (m.already_done || flashedMap[hwKey] || skippedMap[hwKey]) continue;
       candidate = {
         deviceId: m.matched_device_id,
@@ -3921,10 +3930,11 @@
             return '<span class="fl-q-cap ' + esc(c.cls) + '">' + esc(c.text) + '</span>';
           }).join('') + '</div>')
         : '';
-      var badgeCls = isDone ? 'is-done' : (matchUsb ? 'is-matched' : '');
-      var badgeTxt = isDone ? '已刷完' : (matchUsb ? '已识别' : '待接入');
+      var hwExact = !!(matchUsb && matchUsb.match && matchUsb.match.confidence === 'hardware_exact' && matchUsb.match.hardware_verified);
+      var badgeCls = isDone ? 'is-done' : (hwExact ? 'is-matched' : (matchUsb ? 'is-confirm' : ''));
+      var badgeTxt = isDone ? '已刷完' : (hwExact ? '硬件核验' : (matchUsb ? '需核对型号' : '待接入'));
       return '' +
-        '<div class="fl-q-item' + (isDone ? ' is-done' : (matchUsb ? ' is-matched' : '')) + '" data-q-id="' + esc(id) + '">' +
+        '<div class="fl-q-item' + (isDone ? ' is-done' : (hwExact ? ' is-matched' : '')) + '" data-q-id="' + esc(id) + '">' +
           '<span class="fl-proto-tag ' + protoCls + '">' + esc(proto) + '</span>' +
           '<div class="fl-q-info">' +
             '<div class="fl-q-head">' +
@@ -3990,18 +4000,14 @@
     }
 
     var singleId = pickedIds[0];
+    var singleModel = (deviceById(singleId) && (deviceById(singleId).model || deviceById(singleId).name)) || singleId;
+    // 防变砖铁律：从定制页跳转刷机台绝不静默盲刷，先扫描 USB 并在界面展示识别/核对状态由用户确认触发
     flasherScanDevices(false, function () {
-      var activeOpts = collectNonDefaultOptions();
-      var devOpts = (activeOpts && activeOpts[singleId]) || undefined;
       var devs = state.flasher.devices || [];
-      var targetProto = deviceExpectedProtocol(deviceById(singleId));
-      var matchedUsb = devs.find(function (d) {
-        return d.match && d.match.matched_device_id === singleId;
-      }) || devs.find(function (d) { return d.protocol === targetProto; });
-      if (matchedUsb) {
-        flasherRunDirect(singleId, matchedUsb.id, devOpts);
+      if (devs.length) {
+        toast('info', '已载入 ' + singleModel + ' 至刷机台', '请先核对左侧已连接硬件信息与机身型号完全一致后，再点击刷入。');
       } else {
-        toast('info', '已就绪 · 等待接入设备', '请将 ' + (deviceById(singleId).model || singleId) + ' 进入升级模式连接 USB（自动侦测已开启）。');
+        toast('info', '已就绪 · 等待接入设备', '请将 ' + singleModel + ' 进入升级模式连接 USB（自动侦测已开启）。');
       }
     });
   }
@@ -4470,7 +4476,7 @@
                 '<button type="button" class="btn btn-ghost btn-xs" data-fl-quick-flash="' + esc(flashedThisPlug) + '" data-fl-usb="' + esc(d.id) + '"' + (running || !cfgReady ? ' disabled' : '') + '>再刷一次</button>' +
               '</div>' +
             '</div>';
-        } else if (m.confidence === 'hardware_exact' || m.confidence === 'queue_exact') {
+        } else if (m.confidence === 'hardware_exact' && m.hardware_verified) {
           var actionTxt = state.flasher.directKind === 'stock'
             ? ('恢复原厂 ' + m.matched_model)
             : ('立即刷入 ' + m.matched_model);
@@ -4483,11 +4489,29 @@
                 '</button>' +
               '</div>' +
             '</div>';
-        } else if (m.confidence === 'queue_ambiguous' && Array.isArray(m.candidates) && m.candidates.length) {
+        } else if (m.confidence === 'hardware_mismatch') {
+          matchHtml =
+            '<div class="fl-match-box is-danger">' +
+              '<div class="fl-match-reason">' + ico('alert', 13) + ' ' + esc(m.reason) + '</div>' +
+            '</div>';
+        } else if (m.confidence === 'queue_exact' && m.matched_device_id) {
+          var qActionTxt = state.flasher.directKind === 'stock'
+            ? ('核对并恢复原厂 ' + m.matched_model)
+            : ('核对型号并刷入 ' + m.matched_model);
+          matchHtml =
+            '<div class="fl-match-box is-confirm">' +
+              '<div class="fl-match-reason">' + ico('alert', 13) + ' ' + esc(m.reason) + '</div>' +
+              '<div class="fl-match-actions">' +
+                '<button type="button" class="btn btn-soft btn-xs" data-fl-quick-flash="' + esc(m.matched_device_id) + '" data-fl-usb="' + esc(d.id) + '"' + (running || !ready || !cfgReady ? ' disabled' : '') + '>' +
+                  ico('shield', 12) + '<span>' + esc(cfgReady ? qActionTxt : '请先在上方填写密钥') + '</span>' +
+                '</button>' +
+              '</div>' +
+            '</div>';
+        } else if ((m.confidence === 'queue_ambiguous' || m.confidence === 'hardware_ambiguous') && Array.isArray(m.candidates) && m.candidates.length) {
           var candBtns = m.candidates.map(function (cid) {
             var cd = deviceById(cid);
             var cname = (cd && (cd.model || cd.name)) || cid;
-            return '<button type="button" class="btn btn-soft btn-xs" data-fl-quick-flash="' + esc(cid) + '" data-fl-usb="' + esc(d.id) + '"' + (running || !ready || !cfgReady ? ' disabled' : '') + '>确认刷入 ' + esc(cname) + '</button>';
+            return '<button type="button" class="btn btn-soft btn-xs" data-fl-quick-flash="' + esc(cid) + '" data-fl-usb="' + esc(d.id) + '"' + (running || !ready || !cfgReady ? ' disabled' : '') + '>核对并刷入 ' + esc(cname) + '</button>';
           }).join('');
           matchHtml =
             '<div class="fl-match-box is-ambiguous">' +
@@ -4496,8 +4520,8 @@
             '</div>';
         } else {
           matchHtml =
-            '<div class="fl-match-box">' +
-              '<div class="fl-match-reason">' + ico('info', 13) + ' ' + esc(m.reason) + '</div>' +
+            '<div class="fl-match-box' + (m.blocked ? ' is-danger' : '') + '">' +
+              '<div class="fl-match-reason">' + ico(m.blocked ? 'alert' : 'info', 13) + ' ' + esc(m.reason) + '</div>' +
             '</div>';
         }
       }
@@ -4640,17 +4664,33 @@
   function resolveDirectPrimaryTarget() {
     var dev = flasherSelectedDevice();
     var dryRun = !!($('fl-opt-dryrun') && $('fl-opt-dryrun').checked);
-    // 1. 优先使用当前连接设备的精确自动匹配结果
+    // 1. 优先使用当前连接设备的防变砖识别结果
     if (dev && dev.match) {
-      if ((dev.match.confidence === 'hardware_exact' || dev.match.confidence === 'queue_exact') && dev.match.matched_device_id) {
+      if (dev.match.confidence === 'hardware_mismatch' || dev.match.blocked) {
         return {
-          kind: 'matched',
+          kind: 'mismatch',
+          deviceId: '',
+          usbDev: dev,
+          reason: dev.match.reason
+        };
+      }
+      if (dev.match.confidence === 'hardware_exact' && dev.match.hardware_verified && dev.match.matched_device_id) {
+        return {
+          kind: 'hardware_exact',
           deviceId: dev.match.matched_device_id,
           usbDev: dev,
           reason: dev.match.reason
         };
       }
-      if (dev.match.confidence === 'queue_ambiguous') {
+      if (dev.match.confidence === 'queue_exact' && dev.match.matched_device_id) {
+        return {
+          kind: 'queue_confirm',
+          deviceId: dev.match.matched_device_id,
+          usbDev: dev,
+          reason: dev.match.reason
+        };
+      }
+      if (dev.match.confidence === 'queue_ambiguous' || dev.match.confidence === 'hardware_ambiguous') {
         return {
           kind: 'ambiguous',
           deviceId: '',
@@ -4695,7 +4735,7 @@
 
     if (!box || !btnStart) return;
 
-    // 模式 A：统一配置 + 自动识别直刷
+    // 模式 A：统一配置 + 防变砖核验直刷
     if (state.flasher.sourceMode === 'direct') {
       var res = resolveDirectPrimaryTarget();
       var modelDev = res.deviceId ? deviceById(res.deviceId) : null;
@@ -4711,22 +4751,34 @@
         canStart = false;
         lines.push('请先在顶部输入 1-4 位十六进制密钥（或点「随机」），或切换为「原厂固件恢复」');
         btnText = '请先填写密钥';
+      } else if (res.kind === 'mismatch') {
+        level = 'error';
+        canStart = false;
+        lines.push(res.reason || '硬件型号不匹配，已强制拦截防变砖');
+        btnText = '型号不匹配 · 已拦截';
       } else if (res.kind === 'ambiguous') {
         level = 'warning';
         canStart = false;
-        lines.push(res.reason || '检测到多台同代待刷设备，请在左侧设备卡中点选对应机型确认防误刷');
+        lines.push(res.reason || '检测到多台待刷候选设备，请在左侧设备卡中核对并点选对应机型');
         btnText = '请在左侧点选确认防误刷';
-      } else if (res.kind === 'matched' && modelDev && res.usbDev) {
+      } else if ((res.kind === 'hardware_exact' || res.kind === 'queue_confirm') && modelDev && res.usbDev) {
         if (res.usbDev.driver_status !== 'ready' && !dryRun) {
           level = 'error';
           canStart = false;
           lines.push(res.usbDev.driver_message || '设备 USB 驱动未就绪');
-        } else {
+        } else if (res.kind === 'hardware_exact') {
           lines.push(
-            '自动匹配就绪 · ' + modelDev.model + ' (' + res.usbDev.protocol + ' · ' +
+            '硬件直报核验通过 · ' + modelDev.model + ' (' + res.usbDev.protocol + ' V2.0 · ' +
             (isPatch ? ('密钥 0x' + keyRaw.toUpperCase()) : '原厂恢复') + ')'
           );
           btnText = isPatch ? ('一键直刷 ' + modelDev.model) : ('恢复原厂 ' + modelDev.model);
+        } else {
+          level = 'warning';
+          lines.push(
+            '协议匹配（' + res.usbDev.protocol + ' 硬件不上报具体机型）· 目标：' + modelDev.model +
+            ' · 点击下方按钮后将弹窗核对机身铭牌型号与卡口防变砖'
+          );
+          btnText = isPatch ? ('核对型号并刷入 ' + modelDev.model) : ('核对并恢复原厂 ' + modelDev.model);
         }
       } else if (res.kind === 'dry' && modelDev) {
         var dryProto = deviceExpectedProtocol(modelDev);
@@ -4796,26 +4848,21 @@
           level = 'error';
           canStart = false;
           lines.push('G1 芯片不匹配：固件目标 ' + fw.expected_pid + '，连接设备 ' + dev.pid);
-        } else if (fw.protocol === 'G3' && dev.g3_v2 && !force) {
-          if (fw.g3_is_v2_container) {
-            if (dev.g3_device_id && fw.g3_container_name.indexOf(dev.g3_device_id) === -1) {
-              level = 'error';
-              canStart = false;
-              lines.push('G3 V2.0 ID 不匹配：设备=' + dev.g3_device_id + '，容器=' + fw.g3_container_name);
-            }
-          } else if (dev.g3_device_id && fw.filename.indexOf(dev.g3_device_id) === -1) {
-            level = 'error';
-            canStart = false;
-            lines.push('G3 V2.0 设备 (' + dev.g3_device_id + ') 需对应容器或勾选「强制同代写入」');
-          }
+        } else if (fw.protocol === 'G3' && fw.g3_is_v2_container && !dev.g3_v2 && !force) {
+          level = 'error';
+          canStart = false;
+          lines.push('固件为 G3 V2.0 容器，但当前设备未响应 V2.0 握手（表现为 G3 Legacy），已禁止降级写入防变砖');
         }
         if (canStart) {
-          if ((fw.warnings && fw.warnings.length) || dryRun || force) {
+          if ((fw.warnings && fw.warnings.length) || dryRun || force || !(dev.protocol === 'G3' && dev.g3_v2)) {
             level = 'warning';
             if (dryRun) lines.push('演练模式已开启（不向硬件写入数据）');
+            else if (!(dev.protocol === 'G3' && dev.g3_v2)) {
+              lines.push('该 ' + dev.protocol + ' 设备不上报具体型号，开刷前将弹窗确认机身型号与卡口');
+            }
             (fw.warnings || []).forEach(function (w) { lines.push(w); });
           } else {
-            lines.push('安全预检通过 · ' + fw.protocol + ' 协议匹配，可以开始刷写');
+            lines.push('安全预检通过 · ' + fw.protocol + ' V2.0 协议匹配，可以开始刷写');
           }
         }
       }
@@ -4828,11 +4875,77 @@
 
     btnStart.disabled = running || !canStart;
     if (startLbl) {
-      startLbl.textContent = running ? '刷写进行中…' : (dryRun ? '开始演练' : ('刷入 ' + fw.protocol + ' 设备'));
+      startLbl.textContent = running ? '刷写进行中…' : (dryRun ? '开始演练' : ('核对并刷入 ' + fw.protocol + ' 设备'));
     }
   }
 
-  function flasherRunDirect(explicitDeviceId, explicitUsbId, devOpts) {
+  function flasherFindUsbById(usbId) {
+    var devs = state.flasher.devices || [];
+    if (usbId) {
+      for (var i = 0; i < devs.length; i++) {
+        if (devs[i].id === usbId) return devs[i];
+      }
+    }
+    return flasherSelectedDevice();
+  }
+
+  function openFlasherConfirmModal(info, onConfirm) {
+    var usb = info.usbDev;
+    var protoTag = usb
+      ? (usb.protocol === 'G3' ? (usb.g3_v2 ? 'G3 V2.0' : 'G3 Legacy') : usb.protocol)
+      : (info.protocol || 'USB');
+    var hwMetaLines = [];
+    if (usb) {
+      hwMetaLines.push('USB：' + usb.vid + ':' + usb.pid + ' · ' + (usb.backend || ''));
+      if (usb.g3_device_id) hwMetaLines.push('硬件直报 ID：' + usb.g3_device_id);
+      if (usb.mcu_hint) hwMetaLines.push('芯片提示：' + usb.mcu_hint);
+      if (usb.flash_layout) hwMetaLines.push('Flash 分区：' + usb.flash_layout);
+      if (!usb.g3_v2) hwMetaLines.push('注意：底层协议无法读取机身型号与卡口');
+    } else {
+      hwMetaLines.push('将在刷写前实时重新扫描并锁紧 USB 硬件');
+    }
+
+    openModal(
+      '<div class="modal-head">' +
+        '<h3>防变砖刷前型号核对</h3>' +
+        '<p>该设备底层协议无法自动证明具体机型或相机卡口，请逐项核对后确认写入。</p>' +
+      '</div>' +
+      '<div class="modal-body">' +
+        '<div class="fl-confirm-grid">' +
+          '<div class="fl-confirm-pane">' +
+            '<div class="fl-confirm-lbl">当前已连接 USB 硬件</div>' +
+            '<div class="fl-confirm-main">' + esc((usb && usb.description) || protoTag) + '</div>' +
+            '<div class="fl-confirm-meta mono">' + hwMetaLines.map(esc).join('<br>') + '</div>' +
+          '</div>' +
+          '<div class="fl-confirm-pane is-target">' +
+            '<div class="fl-confirm-lbl">即将写入的目标固件</div>' +
+            '<div class="fl-confirm-main">' + esc(info.targetTitle) + '</div>' +
+            '<div class="fl-confirm-meta">' + (info.targetMetaLines || []).map(esc).join('<br>') + '</div>' +
+          '</div>' +
+        '</div>' +
+        '<div class="fl-confirm-warn">' +
+          '<span>' + ico('alert', 16) + '</span>' +
+          '<div><strong>严防刷砖警告：</strong>请亲眼核对闪光灯/引闪器<strong>机身铭牌印刷型号与卡口（C 佳能 / N 尼康 / S 索尼 / F 富士 / O 奥林巴斯 / L 徕卡）</strong>，以及硬件版本（如 Z01 / Z02 / VerA），确保与右侧目标固件 100% 完全一致！刷错型号或卡口将直接导致设备变砖。</div>' +
+        '</div>' +
+        '<div class="modal-actions">' +
+          '<button type="button" class="btn btn-ghost" data-close-modal>取消</button>' +
+          '<button type="button" class="btn btn-primary" id="btn-fl-confirm-go">' + ico('shieldCheck', 14) + '<span>我已核对型号与卡口完全一致，立即刷入</span></button>' +
+        '</div>' +
+      '</div>'
+    );
+    var root = els.modalRoot;
+    var btnClose = root.querySelector('[data-close-modal]');
+    if (btnClose) btnClose.addEventListener('click', closeModal);
+    var btnGo = root.querySelector('#btn-fl-confirm-go');
+    if (btnGo) {
+      btnGo.addEventListener('click', function () {
+        closeModal();
+        if (typeof onConfirm === 'function') onConfirm();
+      });
+    }
+  }
+
+  function flasherRunDirect(explicitDeviceId, explicitUsbId, devOpts, userConfirmed) {
     if (flasherIsJobActive()) return;
     if (!isFlasherUnifiedReady()) {
       toast('warning', '请先配置统一密钥', '请输入 1-4 位十六进制密钥，或切换为「原厂固件恢复」。');
@@ -4841,8 +4954,42 @@
     cancelFlasherCountdown(false);
     var resTarget = resolveDirectPrimaryTarget();
     var devId = explicitDeviceId || resTarget.deviceId || state.flasher.directDeviceId;
-    var usbId = explicitUsbId || (resTarget.usbDev && resTarget.usbDev.id) || (flasherSelectedDevice() && flasherSelectedDevice().id) || '';
+    var usbDev = flasherFindUsbById(explicitUsbId || (resTarget.usbDev && resTarget.usbDev.id) || '');
+    var usbId = explicitUsbId || (usbDev && usbDev.id) || '';
     if (!devId) return;
+
+    var dryRun = !!($('fl-opt-dryrun') && $('fl-opt-dryrun').checked);
+    var isHwExact = !!(
+      usbDev &&
+      usbDev.match &&
+      usbDev.match.confidence === 'hardware_exact' &&
+      usbDev.match.hardware_verified &&
+      usbDev.match.matched_device_id === devId
+    );
+
+    // 防变砖核心交互：非演练且非 V2.0 硬件自报唯一核验时，强制弹窗人工核对机身型号与卡口
+    if (!dryRun && !isHwExact && !userConfirmed) {
+      var catDev = deviceById(devId);
+      var modeTxt = state.flasher.directKind === 'stock'
+        ? '原厂固件恢复'
+        : ('私有密钥补丁 · 0x' + (state.flasher.directKey || '').toUpperCase());
+      openFlasherConfirmModal(
+        {
+          usbDev: usbDev,
+          protocol: catDev ? deviceExpectedProtocol(catDev) : '',
+          targetTitle: (catDev && (catDev.model || catDev.name)) || devId,
+          targetMetaLines: [
+            '设备 ID：' + devId + (catDev && catDev.firmware_version ? (' · ' + catDev.firmware_version) : ''),
+            '刷写模式：' + modeTxt,
+            '目标协议：' + (catDev ? deviceExpectedProtocol(catDev) : '—')
+          ]
+        },
+        function () {
+          flasherRunDirect(devId, usbId, devOpts, true);
+        }
+      );
+      return;
+    }
 
     var body = {
       device_id: devId,
@@ -4850,11 +4997,13 @@
       key: state.flasher.directKind === 'patch' ? ('0x' + (state.flasher.directKey || '').trim()) : '',
       ar_secret: state.flasher.directKind === 'patch' ? (state.arSecret || '') : '',
       usb_device_id: usbId,
+      expected_hardware_key: (usbDev && usbDev.hardware_key) || '',
+      user_confirmed_model: !!userConfirmed,
       unified_config: state.flasher.directKind === 'patch' ? Object.assign({}, state.flasher.unified) : undefined,
       queue: state.flasher.queue || [],
       done: state.flasher.done || [],
       verify: !!($('fl-opt-verify') && $('fl-opt-verify').checked),
-      dry_run: !!($('fl-opt-dryrun') && $('fl-opt-dryrun').checked),
+      dry_run: dryRun,
       force: !!($('fl-opt-force') && $('fl-opt-force').checked),
       auto_fetch: true
     };
@@ -4862,7 +5011,7 @@
     var btnStart = $('btn-fl-start');
     if (btnStart) btnStart.disabled = true;
     var startLbl = $('fl-start-label');
-    if (startLbl) startLbl.textContent = '准备内存固件…';
+    if (startLbl) startLbl.textContent = '实时复核硬件并准备固件…';
     apiPost('/api/flasher/direct-flash', body).then(function (res) {
       state.flasher.token = res.token || '';
       state.flasher.firmware = res.firmware || null;
@@ -4881,14 +5030,19 @@
         loadDevices().catch(function () {});
       }
     }).catch(function (err) {
-      toast('error', '无法启动一键直刷', err.message || '');
+      toast('error', '已拦截 · 无法启动直刷', err.message || '');
+      flasherScanDevices(false, null, true);
       renderFlasherCompatibility();
     });
   }
 
-  function flasherStartJob() {
+  function flasherStartJob(userConfirmed) {
     if (state.flasher.sourceMode === 'direct') {
       var resTarget = resolveDirectPrimaryTarget();
+      if (resTarget.kind === 'mismatch') {
+        toast('error', '型号不匹配已拦截', resTarget.reason || '硬件直报型号与目标不一致。');
+        return;
+      }
       if (resTarget.kind === 'ambiguous') {
         toast('warning', '请手动确认设备型号', resTarget.reason || '请在左侧设备卡中点选对应机型。');
         return;
@@ -4899,11 +5053,35 @@
     var fw = state.flasher.firmware;
     if (!fw || !state.flasher.token) return;
     var dev = flasherSelectedDevice();
+    var dryRun = !!($('fl-opt-dryrun') && $('fl-opt-dryrun').checked);
+    var hwVerifiedFile = !!(dev && dev.protocol === 'G3' && dev.g3_v2 && dev.g3_device_id);
+
+    if (!dryRun && !hwVerifiedFile && !userConfirmed) {
+      openFlasherConfirmModal(
+        {
+          usbDev: dev,
+          protocol: fw.protocol,
+          targetTitle: fw.filename,
+          targetMetaLines: [
+            '协议 / 格式：' + fw.protocol + ' · ' + fw.format_id,
+            '净负载大小：' + fmtSize(fw.payload_size),
+            fw.model_hint ? ('文件名型号线索：' + fw.model_hint) : '本地手动载入固件'
+          ]
+        },
+        function () {
+          flasherStartJob(true);
+        }
+      );
+      return;
+    }
+
     var body = {
       token: state.flasher.token,
       usb_device_id: dev ? dev.id : '',
+      expected_hardware_key: (dev && dev.hardware_key) || '',
+      user_confirmed_model: !!userConfirmed,
       verify: !!($('fl-opt-verify') && $('fl-opt-verify').checked),
-      dry_run: !!($('fl-opt-dryrun') && $('fl-opt-dryrun').checked),
+      dry_run: dryRun,
       force: !!($('fl-opt-force') && $('fl-opt-force').checked)
     };
     apiPost('/api/flasher/start', body).then(function (res) {
@@ -4914,7 +5092,8 @@
       renderFlasherCompatibility();
       flasherSchedulePoll();
     }).catch(function (err) {
-      toast('error', '无法启动刷写', err.message || '');
+      toast('error', '已拦截 · 无法启动刷写', err.message || '');
+      flasherScanDevices(false, null, true);
     });
   }
 

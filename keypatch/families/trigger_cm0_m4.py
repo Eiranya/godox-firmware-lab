@@ -51,6 +51,7 @@ if _KEYPATCH_DIR not in sys.path:
 import antireplay  # noqa: E402
 import common      # noqa: E402
 import container   # noqa: E402
+import ext_8192    # noqa: E402
 
 ORD_NUMERATOR = 50024  # 0xC368，原厂同步字公式分子
 
@@ -405,6 +406,63 @@ class TriggerSpec:
     x2t_a9_fn: int = 0                # send_a9_packet 入口（Unicorn 用）
 
 
+_MIN_POWER_MAP: dict[str, tuple[int, int]] = {
+    "256":  (0x50, 25),
+    "512":  (0x5A, 28),
+    "1024": (0x64, 31),
+    "2048": (0x6E, 34),
+    "4096": (0x78, 37),
+    "8192": (0x82, 40),
+}
+_MAX_CODE_TO_MIN_POWER: dict[int, str] = {v[0]: k for k, v in _MIN_POWER_MAP.items()}
+
+
+def _supports_custom_power(spec: TriggerSpec) -> bool:
+    return bool(spec.x2t_enabled or spec.xpro_kind == "xpro2")
+
+
+def _parse_power_options(
+    spec: TriggerSpec,
+    options: dict | None,
+) -> tuple[str, int, int, str, bool]:
+    """解析自定义最低功率下限与最高超频上限。
+
+    返回 ``(min_power_key, max_pwr_code, max_s3_idx, overdrive_level, overdrive_en)``。
+    非 X2T / XProII 机型恒返回默认 ``("1024", 0x64, 31, "1.1", True)``。
+    """
+    if not _supports_custom_power(spec):
+        return "1024", 0x64, 31, "1.1", True
+    opts = options or {}
+    mp_raw = opts.get("min_power")
+    if mp_raw is None:
+        if opts.get("unlock_8192"):
+            mp_key = "8192"
+        else:
+            mp_key = "1024"
+    else:
+        mp_key = str(mp_raw).strip()
+        if mp_key.startswith("1/"):
+            mp_key = mp_key[2:]
+        if mp_key not in _MIN_POWER_MAP:
+            raise ValueError("min_power 必须为 %r 之一，实际 %r" % (tuple(_MIN_POWER_MAP), mp_raw))
+    max_pwr_code, max_s3_idx = _MIN_POWER_MAP[mp_key]
+
+    od_raw = opts.get("overdrive_level")
+    if od_raw is None:
+        od_level = "1.1"
+    else:
+        od_level = str(od_raw).strip().lower()
+        if od_level in ("0", "false", "no", "1/1", "1.0", "stock"):
+            od_level = "off"
+        elif od_level in ("1", "true", "yes", "1.1/1"):
+            od_level = "1.1"
+        elif od_level in ("1.3/1",):
+            od_level = "1.3"
+        if od_level not in ("off", "1.1", "1.3"):
+            raise ValueError("overdrive_level 必须为 off / 1.1 / 1.3，实际 %r" % (od_raw,))
+    return mp_key, max_pwr_code, max_s3_idx, od_level, (od_level != "off")
+
+
 def _parse_ar_options(spec: TriggerSpec, options: dict | None) -> tuple[bool, int]:
     """解析抗重放与 TX_ID 构建选项。"""
     has_ar = bool(spec.xpro_cc_init_fn or spec.rx_ar_cc_init_fn or spec.x2t_enabled)
@@ -439,6 +497,14 @@ _TX_ID_ENUM_OPTION = {
 
 def make_device_dict(spec: TriggerSpec) -> dict:
     """生成符合 ``keypatch/INTERFACE.md`` 与 studio 规范的 DEVICE 字典。"""
+    notes = spec.notes
+    usage = dict(spec.usage)
+    if spec.device_id in _X2T_PRESET_TABLE:
+        notes += " 预设与扩展功率：C.Fn 第 5 页 KEY 下方新增独立 5 槽位预设 SAVE / LOAD（P1..P5，每槽独占 1 个 2KB 空闲 Flash 页，与原厂配置页零冲突），支持 16 组全参数及 1/8192..1.3/1 掉电保存/读取，读取时自动保护 KEY 与 AR_Epoch 零回滚并即时刷新 CC2500；支持自定义最低功率（1/256 ~ 1/8192，小数同步 -1.0 ~ -3.0）及最高超频上限（1/1 / 1.1/1 / 1.3/1）。"
+        usage["preset"] = "C.Fn 第 5 页选中 SAVE 或 LOAD -> 按 SET 进入 -> 拨盘选择 P1..P5（OK=已存，--=空槽）-> 再按 SET 立即保存/加载（空槽拒绝覆盖，加载自动保护 KEY 与抗重放 Epoch）"
+    elif spec.device_id in _XPRO2_PRESET_LOAD_BL:
+        notes += " 预设加固与扩展功率：原生 5 槽位 PRE SETTING（SAVE 1..5 / LOAD 1..5，按 MENU 后逆时针 3 格直达）已接入加载保护钩子，完整保留 1/8192 与 1.3/1，自动保护 KEY 与 AR_Epoch 绝不回滚并强制同步 CC2500；已修复开机校验回退功率问题，支持自定义最低功率（1/256 ~ 1/8192，主屏与 Zoom 大字同步 -1.0 ~ -3.0）及最高超频上限（1/1 / 1.1/1 / 1.3/1）。"
+        usage["preset"] = "按 MENU 逆时针转 3 格进入原生 PRE SETTING -> SAVE/LOAD 1..5（已加固：1/8192 与 1.3/1 原样保留，加载绝不回滚 KEY/AR_Epoch，并即时刷新 CC2500）"
     d = {
         "id": spec.device_id,
         "name": spec.name,
@@ -449,11 +515,15 @@ def make_device_dict(spec: TriggerSpec) -> dict:
         "base": spec.base,
         "sha256": spec.sha256,
         "out_name": spec.out_name,
-        "notes": spec.notes,
-        "usage": dict(spec.usage),
+        "notes": notes,
+        "usage": usage,
     }
     if spec.xpro_cc_init_fn or spec.x2t_enabled:
-        d["options"] = [antireplay.ANTI_REPLAY_OPTION, _TX_ID_ENUM_OPTION]
+        opts_list = [antireplay.ANTI_REPLAY_OPTION, _TX_ID_ENUM_OPTION]
+        if _supports_custom_power(spec):
+            opts_list.append(dict(ext_8192.X3_MIN_POWER_OPTION))
+            opts_list.append(dict(ext_8192.OVERDRIVE_LEVEL_OPTION))
+        d["options"] = opts_list
     elif spec.rx_ar_cc_init_fn:
         d["options"] = [antireplay.ANTI_REPLAY_OPTION]
     if spec.container_builtin:
@@ -1818,6 +1888,10 @@ class _Thumb1Asm:
     def ldr_reg(self, rt: int, rn: int, rm: int):
         self.emit16(0x5800 | ((rm & 7) << 6) | ((rn & 7) << 3) | (rt & 7))
 
+    def ldrh_imm(self, rt: int, rn: int, imm_bytes: int = 0):
+        assert imm_bytes % 2 == 0 and 0 <= (imm_bytes >> 1) <= 31, imm_bytes
+        self.emit16(0x8800 | (((imm_bytes >> 1) & 0x1F) << 6) | ((rn & 7) << 3) | (rt & 7))
+
     def ldrb_imm(self, rt: int, rn: int, imm5: int = 0):
         assert 0 <= imm5 <= 31, imm5
         self.emit16(0x7800 | ((imm5 & 0x1F) << 6) | ((rn & 7) << 3) | (rt & 7))
@@ -2191,6 +2265,20 @@ _XPRO_STEP3_TBL = bytes([
     0x4D, 0x50, 0x53, 0x57, 0x5A, 0x5D, 0x61, 0x64,
 ])
 
+_XPRO_STEP3_TBL_8192 = _XPRO_STEP3_TBL + bytes([
+    0x67, 0x6B, 0x6E, 0x71, 0x75, 0x78, 0x7B, 0x7F, 0x82,
+])
+
+# XPro II 全 6 卡口开机功率校验钩子点：(addr, orig6_hex, val_reg, max_reg, base_reg, idx_reg)
+_XPRO2_BOOT_CLAMP: dict[str, tuple[int, str, int, int, int, int]] = {
+    "xpro2c": (0x08010654, "af4200d95554", 7, 5, 2, 1),
+    "xpro2f": (0x08010000, "a14200d91454", 1, 4, 2, 0),
+    "xpro2l": (0x0800FE88, "a14200d91454", 1, 4, 2, 0),
+    "xpro2n": (0x08010170, "a14200d91454", 1, 4, 2, 0),
+    "xpro2o": (0x0800FB48, "a14200d91454", 1, 4, 2, 0),
+    "xpro2s": (0x08010314, "a14200d91454", 1, 4, 2, 0),
+}
+
 
 _XPRO_CC2500_REGS_47 = bytes.fromhex(
     "292e0601c368040000000007005ccec41d3b7322f8000730"
@@ -2223,6 +2311,16 @@ def _pack_zstrings(strs: list[bytes]) -> tuple[bytes, bytes]:
     return bytes(offs), bytes(blob)
 
 
+_XPRO2_PRESET_LOAD_BL = {
+    "xpro2c": 0x08005F48,
+    "xpro2f": 0x08005C84,
+    "xpro2l": 0x08005D64,
+    "xpro2n": 0x08005CEC,
+    "xpro2o": 0x08005C10,
+    "xpro2s": 0x08006078,
+}
+
+
 def _xpro_ar_tail_addr(spec: TriggerSpec) -> int:
     """返回 rf_set_ch 内部 sync_tail_ar 桩地址（位于 sync_fn 之前 64 B 内，支持 2 B b.n）。"""
     return spec.xpro_rf_ch_fn + (8 if spec.xpro_kind == "xprop" else 18)
@@ -2233,9 +2331,15 @@ def _build_xpro_patches(
     key: int,
     anti_replay: bool,
     tx_id: int,
+    options: dict | None = None,
 ) -> list[tuple[int, bytes, bytes, str]]:
-    """生成 XPro-P 与 XProII 全系独立 C.Fn KEY（OFF/ON/AR）+ 版本 9.1.2 + 1/1024..1/1..1.1/1 + SPECK 抗重放补丁。"""
+    """生成 XPro-P 与 XProII 全系独立 C.Fn KEY（OFF/ON/AR）+ 版本 9.1.2 + 自定义功率（1/256..1/8192 & 1/1..1.3/1）+ SPECK 抗重放补丁。"""
     is_p = (spec.xpro_kind == "xprop")
+    min_pwr_key, max_pwr_code, max_s3_idx, od_level, overdrive_en = _parse_power_options(spec, options)
+    od_digit = 3 if od_level == "1.3" else (1 if od_level == "1.1" else 0)
+    min_s3_idx = 0 if overdrive_en else 1
+    step3_tbl_bytes = _XPRO_STEP3_TBL_8192[:max_s3_idx + 1]
+    od_label = "1.3/1" if od_level == "1.3" else ("1.1/1" if od_level == "1.1" else "1/1")
     step_orig = bytes.fromhex(spec.xpro_step_orig_hex)
     step_cap = len(step_orig)
     step_off = 2 if is_p else 4
@@ -2260,6 +2364,43 @@ def _build_xpro_patches(
     xprop_unpack_key_addr = 0
     xprop_pack_lbls: dict[str, int] = {}
     cc_tbl_ext_addr = 0
+    preset_load_safe_addr = 0
+    xpro2_pl_bl = _XPRO2_PRESET_LOAD_BL.get(spec.device_id, 0) if not is_p else 0
+
+    def _emit_xpro2_preset_hook(asm: _Thumb1Asm) -> None:
+        asm.label("preset_load_safe")
+        asm.push(0x170)                                 # push {r4, r5, r6, lr}
+        asm.ldr_lit(4, spec.xpro_settings_base)
+        asm.ldrb_imm(5, 4, key_off - 1)                 # 保护 settings[18] (AR_Epoch)
+        asm.ldrb_imm(6, 4, key_off)                     # 保护 settings[19] (KEY 模式)
+        asm.bl(spec.xpro_unpack_fn)                     # unpack_fn(r0=pack_buf)
+        asm.strb_imm(5, 4, key_off - 1)
+        asm.strb_imm(6, 4, key_off)
+        asm.ldr_lit(0, spec.xpro_ch_addr); asm.ldrb_imm(0, 0, 0)
+        asm.bl(spec.xpro_rf_ch_fn)
+        asm.ldr_lit(0, spec.id_addr); asm.ldrb_imm(0, 0, 0)
+        asm.bl(spec.sync_fn)
+        asm.pop(0x170)
+
+    def _emit_xpro2_ver912(asm: _Thumb1Asm) -> None:
+        asm.label("draw_ver912")
+        asm.push(0x130)                                 # push {r4, r5, lr}
+        asm.adr(4, "v912_tbl")
+        asm.movs(5, 0)
+        asm.label("v9_lp")
+        asm.movs(0, 0x10); asm.ldrb_reg(1, 4, 5); asm.adds_imm3(5, 5, 1)
+        asm.ldrb_reg(2, 4, 5); asm.adds_imm3(5, 5, 1); asm.movs(3, 0)
+        asm.bl(spec.xpro_ver_chr_fn)
+        asm.movs(0, 0x10); asm.ldrb_reg(1, 4, 5); asm.adds_imm3(5, 5, 1)
+        asm.ldrb_reg(2, 4, 5); asm.adds_imm3(5, 5, 1)
+        asm.bl(spec.xpro_ver_dig_fn)
+        asm.cmp_imm(5, 12); asm.blo("v9_lp")
+        asm.pop(0x130)
+        asm.data_bytes("v912_tbl", bytes([
+            0x6A, 0x1F, 0x71, 9,
+            0x78, 0x46, 0x7B, 1,
+            0x82, 0x46, 0x85, 2,
+        ]))
 
     k128 = antireplay.derive_master_key_128(key)
     freq_delta = antireplay.derive_cc2500_freq_delta(key) & 0xFFFFFFFF
@@ -2502,7 +2643,7 @@ def _build_xpro_patches(
         ))
 
     else:
-        # xpro2* unpack_fn 7×16 B 循环压缩 cave（574 B）-> 寄宿 draw_zoom_ext + draw_ver912 + (AR: speck64 + ar_apply_phy)
+        # xpro2* unpack_fn 7×16 B 循环压缩 cave（574 B）-> 寄宿 draw_zoom_ext + cfn_puts + (AR: speck64 + ar_apply_phy；非 AR: draw_ver912 + preset_load_safe)
         uc_orig = bytes.fromhex(spec.xpro_unpack_cave_orig_hex)
         uc_end = spec.xpro_unpack_cave_addr + len(uc_orig)
         uc = _Thumb1Asm(spec.xpro_unpack_cave_addr)
@@ -2526,7 +2667,7 @@ def _build_xpro_patches(
         uc.pop(0xF0)
         uc.b(uc_end)
 
-        # draw_zoom_ext（xpro2* Zoom 单组大字功率扩展：1/1024 与 1.1/1）
+        # draw_zoom_ext（xpro2* Zoom 单组大字功率扩展：1/1024..1/8192、-0.1..-3.0 与 1/1..1.3/1）
         uc.label("dz_emit")
         uc.push(0x104)
         uc.mov(0, 7); uc.mov(1, 5); uc.bl(spec.xpro_big_num_fn)
@@ -2534,7 +2675,13 @@ def _build_xpro_patches(
         uc.movs(0, 14)
         uc.cmp_imm(2, 0x0C); uc.bne("dza1"); uc.movs(0, 7)
         uc.label("dza1")
-        uc.cmp_imm(2, 0x0D); uc.bne("dza2"); uc.movs(0, 10)
+        uc.cmp_imm(2, 0x0D); uc.beq("dza_10")
+        if max_pwr_code > 0x64:
+            uc.cmp_imm(2, 0x0B); uc.bne("dza2")
+        else:
+            uc.b("dza2")
+        uc.label("dza_10")
+        uc.movs(0, 10)
         uc.label("dza2")
         uc.adds_reg(5, 5, 0)
         uc.pop(0x100)
@@ -2549,6 +2696,20 @@ def _build_xpro_patches(
         uc.b("dz_plp")
         uc.label("dz_pdn")
         uc.pop(0x108)
+
+        uc.label("cfn_puts")
+        uc.push(0x100)
+        uc.label("cfn_plp")
+        uc.ldrb_imm(2, 6, 0)
+        uc.adds_imm3(6, 6, 1)
+        uc.cmp_imm(2, 0xFF)
+        uc.beq("cfn_pdn")
+        uc.mov(0, 4); uc.mov(1, 5); uc.mov(3, 7)
+        uc.bl(spec.xpro_cfn_chr_fn)
+        uc.adds_imm3(5, 5, 7)
+        uc.b("cfn_plp")
+        uc.label("cfn_pdn")
+        uc.pop(0x100)
 
         uc.label("draw_zoom_ext")
         uc.cmp_imm(2, main_thresh)
@@ -2565,15 +2726,28 @@ def _build_xpro_patches(
         uc.bhs("dz_dec")
         uc.cmp_imm(6, 0xFE)
         uc.bne("dz_1024")
-        uc.adr(3, "z_11_1")
+        uc.adr(3, "z_od_tbl")
         uc.bl("dz_puts")
         uc.b("dz_done")
         uc.label("dz_1024")
-        uc.subs_imm8(5, 6)                  # 1/1024 左移 6px，确保 +0.9 完整落在 144px 内
-        uc.adr(3, "z_1024")
-        uc.bl("dz_puts")
-        uc.movs(0, 0x64)
-        uc.subs_reg(6, 0, 6)
+        uc.subs_imm8(5, 6)                  # 4 位分母左移 6px，确保 +0.9 完整落在 144px 内
+        if max_pwr_code > 0x64:
+            uc.cmp_imm(6, max_pwr_code); uc.bls("dz_fok"); uc.movs(6, max_pwr_code)
+            uc.label("dz_fok")
+            uc.movs(1, 0x64); uc.adr(3, "z_1024")
+            uc.label("dz_4lp")
+            uc.cmp_reg(6, 1); uc.bls("dz_4got")
+            uc.adds_imm8(1, 10); uc.adds_imm3(3, 3, 7); uc.b("dz_4lp")
+            uc.label("dz_4got")
+            uc.subs_reg(6, 1, 6)
+            uc.bl("dz_puts")
+        else:
+            uc.cmp_imm(6, 0x64); uc.bls("dz_fok"); uc.movs(6, 0x64)
+            uc.label("dz_fok")
+            uc.adr(3, "z_1024")
+            uc.bl("dz_puts")
+            uc.movs(0, 0x64)
+            uc.subs_reg(6, 0, 6)
         uc.cmp_imm(6, 0)
         uc.beq("dz_done")
         uc.subs_imm3(7, 7, 1)
@@ -2589,17 +2763,27 @@ def _build_xpro_patches(
         uc.adds_imm8(5, 15)
         uc.cmp_imm(6, 0xFE)
         uc.bne("dz_dec_lo")
-        uc.adr(3, "z_10_1")
+        uc.adr(3, "z_od_tbl")
+        uc.adds_imm3(3, 3, 6 if overdrive_en else 4)
         uc.bl("dz_puts")
         uc.b("dz_done")
         uc.label("dz_dec_lo")
+        if max_pwr_code > 0x64:
+            uc.cmp_imm(6, 0x64); uc.bhi("dz_dneg")
         uc.movs(0, 0x64)
         uc.subs_reg(6, 0, 6)
         uc.movs(2, 0)
-        uc.cmp_imm(6, 10)
-        uc.blo("dz_d1")
-        uc.movs(2, 1)
-        uc.subs_imm8(6, 10)
+        if max_pwr_code > 0x64:
+            uc.b("dz_d1")
+            uc.label("dz_dneg")
+            uc.cmp_imm(6, max_pwr_code); uc.bls("dz_dnok"); uc.movs(6, max_pwr_code)
+            uc.label("dz_dnok")
+            uc.subs_imm8(6, 0x64)
+            uc.movs(2, 0x0B); uc.bl("dz_emit")
+            uc.movs(2, 0)
+            uc.label("dz_nlp")
+            uc.cmp_imm(6, 10); uc.blo("dz_d1")
+            uc.subs_imm8(6, 10); uc.adds_imm3(2, 2, 1); uc.b("dz_nlp")
         uc.label("dz_d1")
         uc.bl("dz_emit")
         uc.movs(2, 0x0C); uc.bl("dz_emit")
@@ -2607,17 +2791,6 @@ def _build_xpro_patches(
         uc.label("dz_done")
         uc.add_sp(12)
         uc.pop(0x1F0)
-
-        # draw_ver912（xpro2* 版本号 V9.1.2）
-        uc.label("draw_ver912")
-        uc.push(0x130)
-        uc.movs(0, 0x10); uc.movs(1, 0x6A); uc.movs(2, 0x1F); uc.movs(3, 0); uc.bl(spec.xpro_ver_chr_fn)
-        uc.movs(0, 0x10); uc.movs(1, 0x71); uc.movs(2, 9); uc.bl(spec.xpro_ver_dig_fn)
-        uc.movs(0, 0x10); uc.movs(1, 0x78); uc.movs(2, 0x46); uc.movs(3, 0); uc.bl(spec.xpro_ver_chr_fn)
-        uc.movs(0, 0x10); uc.movs(1, 0x7B); uc.movs(2, 1); uc.bl(spec.xpro_ver_dig_fn)
-        uc.movs(0, 0x10); uc.movs(1, 0x82); uc.movs(2, 0x46); uc.movs(3, 0); uc.bl(spec.xpro_ver_chr_fn)
-        uc.movs(0, 0x10); uc.movs(1, 0x85); uc.movs(2, 2); uc.bl(spec.xpro_ver_dig_fn)
-        uc.pop(0x130)
 
         if anti_replay:
             # ar_apply_phy(r0 = ch_idx)
@@ -2628,10 +2801,10 @@ def _build_xpro_patches(
             uc.ldrb_reg(6, 5, 4); uc.lsls(6, 6, 8)
             uc.adds_imm8(5, 0x20); uc.ldrb_reg(0, 5, 4); uc.orrs(6, 0); uc.lsls(6, 6, 8)
             uc.adds_imm8(5, 0x20); uc.ldrb_reg(0, 5, 4); uc.orrs(6, 0)
-            uc.adr(5, "phy_std")
+            uc.adr(5, "phy_tbl")
             uc.ldr_lit(0, spec.flag_addr); uc.ldrb_imm(0, 0, 0); uc.cmp_imm(0, 2); uc.bne("phy_wr")
             uc.ldr_lit(0, freq_delta); uc.adds_reg(6, 6, 0)
-            uc.adr(5, "phy_ar")
+            uc.adds_imm3(5, 5, 6)
             uc.label("phy_wr")
             uc.lsls(6, 6, 8); uc.movs(4, 0x0D)
             uc.label("flp")
@@ -2646,13 +2819,25 @@ def _build_xpro_patches(
             uc.align4()
             uc.label("speck64")
             uc.raw(antireplay.emit_speck64_128_thumb1())
-            uc.data_bytes("phy_std", bytes([6, 4, 8, 0, 0x13, 0x22]))
-            uc.data_bytes("phy_ar", bytes([6, 12, 8, 0x40, 0x13, 0x42]))
+            uc.data_bytes("phy_tbl", bytes([6, 4, 8, 0, 0x13, 0x22, 6, 12, 8, 0x40, 0x13, 0x42]))
+        else:
+            _emit_xpro2_ver912(uc)
+            if xpro2_pl_bl:
+                _emit_xpro2_preset_hook(uc)
 
         uc.data_bytes("dst7", b"".join(struct.pack("<I", d) for d in spec.xpro_unpack_dsts))
-        uc.data_bytes("z_11_1", bytes([1, 0x0C, 1, 0x0D, 1, 0xFF]))
-        uc.data_bytes("z_10_1", bytes([1, 0, 0x0C, 1, 0xFF]))
-        uc.data_bytes("z_1024", bytes([1, 0x0D, 1, 0, 2, 4, 0xFF]))
+        z_od_b = (
+            bytes([1, 0x0C, od_digit, 0x0D, 1, 0xFF]) if overdrive_en else bytes([1, 0x0D, 1, 0xFF])
+        ) + bytes([1, 0, 0x0C, od_digit, 0xFF])
+        uc.data_bytes("z_od_tbl", z_od_b)
+        z_dens = [bytes([1, 0x0D, 1, 0, 2, 4, 0xFF])]
+        if max_pwr_code >= 0x6E:
+            z_dens.append(bytes([1, 0x0D, 2, 0, 4, 8, 0xFF]))
+        if max_pwr_code >= 0x78:
+            z_dens.append(bytes([1, 0x0D, 4, 0, 9, 6, 0xFF]))
+        if max_pwr_code >= 0x82:
+            z_dens.append(bytes([1, 0x0D, 8, 1, 9, 2, 0xFF]))
+        uc.data_bytes("z_1024", b"".join(z_dens))
 
         uc_bytes, uc_lbls = uc.finish()
         if len(uc_bytes) > len(uc_orig):
@@ -2660,14 +2845,18 @@ def _build_xpro_patches(
         uc_pad = bytearray(uc_bytes)
         _pad_nop(uc_pad, len(uc_orig))
         draw_zoom_ext_addr = uc_lbls["draw_zoom_ext"]
-        draw_ver912_addr = uc_lbls["draw_ver912"]
+        cfn_puts_addr = uc_lbls["cfn_puts"]
         if anti_replay:
             speck_addr = uc_lbls["speck64"]
             ar_apply_phy_addr = uc_lbls["ar_apply_phy"]
+        else:
+            draw_ver912_addr = uc_lbls["draw_ver912"]
+            if xpro2_pl_bl:
+                preset_load_safe_addr = uc_lbls["preset_load_safe"]
         patches.append((
             spec.xpro_unpack_cave_addr, uc_orig, bytes(uc_pad),
-            "unpack_fn 7×16 B 压缩 + draw_zoom_ext + V9.1.2%s（%d/%d B）"
-            % (" + SPECK-64/128 + AR PHY" if anti_replay else "", len(uc_bytes), len(uc_orig)),
+            "unpack_fn 7×16 B 压缩 + draw_zoom_ext(1/%s..%s) + cfn_puts%s（%d/%d B）"
+            % (min_pwr_key, od_label, " + SPECK-64/128 + AR PHY" if anti_replay else " + V9.1.2", len(uc_bytes), len(uc_orig)),
         ))
 
     # =========================================================================
@@ -2685,7 +2874,7 @@ def _build_xpro_patches(
     a.cmp_imm(0, step3_max)
     a.bhs("s01")
     a.adr(2, "step3_tbl")
-    a.movs(3, 0)
+    a.movs(3, min_s3_idx)
     a.cmp_imm(5, 0xFE)
     a.beq("s3_found")
     a.movs(3, 1)
@@ -2694,17 +2883,17 @@ def _build_xpro_patches(
     a.cmp_reg(1, 5)
     a.bhs("s3_found")
     a.adds_imm3(3, 3, 1)
-    a.cmp_imm(3, 31)
+    a.cmp_imm(3, max_s3_idx)
     a.blo("s3_lp")
     a.label("s3_found")
     a.cmp_imm(4, 0)
     a.bne("s3_dn")
-    a.cmp_imm(3, 0)
+    a.cmp_imm(3, min_s3_idx)
     a.beq("s3_ret")
     a.subs_imm3(3, 3, 1)
     a.b("s3_ret")
     a.label("s3_dn")
-    a.cmp_imm(3, 31)
+    a.cmp_imm(3, max_s3_idx)
     a.bhs("s3_ret")
     a.adds_imm3(3, 3, 1)
     a.label("s3_ret")
@@ -2733,17 +2922,25 @@ def _build_xpro_patches(
     a.label("sp_ok")
     a.cmp_imm(4, 0)
     a.bne("s1_dn")
-    a.cmp_imm(5, 0xFE)
-    a.beq("s_fe")
-    a.cmp_imm(5, 0)
-    a.beq("s_fe")
-    a.cmp_reg(5, 3)
-    a.bls("s_zero")
-    a.subs_reg(0, 5, 3)
-    a.pop(0x170)
-    a.label("s_fe")
-    a.movs(0, 0xFE)
-    a.pop(0x170)
+    if overdrive_en:
+        a.cmp_imm(5, 0xFE)
+        a.beq("s_fe")
+        a.cmp_imm(5, 0)
+        a.beq("s_fe")
+        a.cmp_reg(5, 3)
+        a.bls("s_zero")
+        a.subs_reg(0, 5, 3)
+        a.pop(0x170)
+        a.label("s_fe")
+        a.movs(0, 0xFE)
+        a.pop(0x170)
+    else:
+        a.cmp_imm(5, 0xFE)
+        a.beq("s_zero")
+        a.cmp_reg(5, 3)
+        a.bls("s_zero")
+        a.subs_reg(0, 5, 3)
+        a.pop(0x170)
     a.label("s_zero")
     a.movs(0, 0)
     a.pop(0x170)
@@ -2751,9 +2948,9 @@ def _build_xpro_patches(
     a.cmp_imm(5, 0xFE)
     a.beq("s_zero")
     a.adds_reg(0, 5, 3)
-    a.cmp_imm(0, 0x64)
+    a.cmp_imm(0, max_pwr_code)
     a.bls("s_ret0")
-    a.movs(0, 0x64)
+    a.movs(0, max_pwr_code)
     a.label("s_ret0")
     a.pop(0x170)
     if not is_p:
@@ -2761,7 +2958,7 @@ def _build_xpro_patches(
         a.mov(0, 5)
         a.pop(0x170)
 
-    # 2b. draw_main_ext（主界面 M 功率扩展：1/512, 1/1024, 1.1/1 与小数）
+    # 2b. draw_main_ext（主界面 M 功率扩展：1/512..1/8192、-0.1..-3.0 与 1/1..1.3/1）
     a.label("dm_emit")
     a.push(0x104)
     a.mov(0, 4)
@@ -2828,11 +3025,28 @@ def _build_xpro_patches(
         a.movs(0, 0x5A)
         a.subs_reg(6, 0, 6)
         a.b("dm_frac")
-    a.label("dm_1024")
-    a.adr(3, "s_1024")
-    a.bl("dm_puts")
-    a.movs(0, 0x64)
-    a.subs_reg(6, 0, 6)
+        a.label("dm_1024")
+        a.adr(3, "s_1024")
+        a.bl("dm_puts")
+        a.movs(0, 0x64)
+        a.subs_reg(6, 0, 6)
+    elif max_pwr_code > 0x64:
+        a.cmp_imm(6, max_pwr_code); a.bls("dm_fok"); a.movs(6, max_pwr_code)
+        a.label("dm_fok")
+        a.movs(1, 0x64); a.adr(3, "s_1024")
+        a.label("dm_4lp")
+        a.cmp_reg(6, 1); a.bls("dm_4got")
+        a.adds_imm8(1, 10); a.adds_imm3(3, 3, 7); a.b("dm_4lp")
+        a.label("dm_4got")
+        a.subs_reg(6, 1, 6)
+        a.bl("dm_puts")
+    else:
+        a.cmp_imm(6, 0x64); a.bls("dm_fok"); a.movs(6, 0x64)
+        a.label("dm_fok")
+        a.adr(3, "s_1024")
+        a.bl("dm_puts")
+        a.movs(0, 0x64)
+        a.subs_reg(6, 0, 6)
     a.label("dm_frac")
     a.cmp_imm(6, 0)
     a.beq("dm_done")
@@ -2846,16 +3060,34 @@ def _build_xpro_patches(
     a.cmp_imm(6, 0xFE)
     a.bne("dm_dec_lo")
     a.movs(2, 1); a.bl("dm_emit")
-    a.movs(2, 0); a.movs(6, 1)
+    a.movs(2, 0); a.movs(6, od_digit)
     a.b("dm_d1")
     a.label("dm_dec_lo")
-    a.movs(0, 0x64)
-    a.subs_reg(6, 0, 6)
-    a.movs(2, 0)
-    a.cmp_imm(6, 10)
-    a.blo("dm_d1")
-    a.movs(2, 1)
-    a.subs_imm8(6, 10)
+    if is_p:
+        a.movs(0, 0x64)
+        a.subs_reg(6, 0, 6)
+        a.movs(2, 0)
+        a.cmp_imm(6, 10)
+        a.blo("dm_d1")
+        a.movs(2, 1)
+        a.subs_imm8(6, 10)
+    else:
+        if max_pwr_code > 0x64:
+            a.cmp_imm(6, 0x64); a.bhi("dm_dneg")
+        a.movs(0, 0x64)
+        a.subs_reg(6, 0, 6)
+        a.movs(2, 0)
+        if max_pwr_code > 0x64:
+            a.b("dm_d1")
+            a.label("dm_dneg")
+            a.cmp_imm(6, max_pwr_code); a.bls("dm_dnok"); a.movs(6, max_pwr_code)
+            a.label("dm_dnok")
+            a.subs_imm8(6, 0x64)
+            a.movs(2, 0x3E); a.bl("dm_emit")
+            a.movs(2, 0)
+            a.label("dm_nlp")
+            a.cmp_imm(6, 10); a.blo("dm_d1")
+            a.subs_imm8(6, 10); a.adds_imm3(2, 2, 1); a.b("dm_nlp")
     a.label("dm_d1")
     a.bl("dm_emit")
     a.movs(2, 0x40)
@@ -2866,35 +3098,21 @@ def _build_xpro_patches(
     a.add_sp(16)
     a.pop(0x1F0)
 
-    # 2c. 型号专用辅助函数（xpro2* C.Fn KEY / 限幅）
+    # 2c. 型号专用辅助函数（xpro2* C.Fn KEY；cfn_puts 寄宿 unpack_fn，rst_key/clamp_loop/boot_pwr 寄宿 ver_addr）
     if not is_p:
-        a.label("cfn_puts")
-        a.push(0x100)
-        a.label("cfn_plp")
-        a.ldrb_imm(2, 6, 0)
-        a.adds_imm3(6, 6, 1)
-        a.cmp_imm(2, 0xFF)
-        a.beq("cfn_pdn")
-        a.mov(0, 4); a.mov(1, 5); a.mov(3, 7)
-        a.bl(spec.xpro_cfn_chr_fn)
-        a.adds_imm3(5, 5, 7)
-        a.b("cfn_plp")
-        a.label("cfn_pdn")
-        a.pop(0x100)
-
         a.label("p2_key_hook")
         a.push(0x1F0)
         a.bl(spec.xpro_cfn_chr_fn)
         a.movs(4, 5); a.movs(5, spec.xpro_key_grid_x); a.adr(6, "s_KEY"); a.movs(7, 2)
-        a.bl("cfn_puts")
+        a.bl(cfn_puts_addr)
         a.pop(0x1F0)
 
         a.label("draw_sub_key")
         a.push(0x1F0)
-        a.movs(4, 0x0E); a.movs(5, 0x3E); a.adr(6, "s_KEY"); a.movs(7, 0); a.bl("cfn_puts")
+        a.movs(4, 0x0E); a.movs(5, 0x3E); a.adr(6, "s_KEY"); a.movs(7, 0); a.bl(cfn_puts_addr)
         a.movs(4, 0x0B)
         a.label("dsk_lp")
-        a.movs(5, 0x3C); a.bl("cfn_puts")
+        a.movs(5, 0x3C); a.bl(cfn_puts_addr)
         a.subs_imm8(4, 2)
         a.cmp_imm(4, 0x0B - 2 * key_max)
         a.bhs("dsk_lp")
@@ -2945,23 +3163,23 @@ def _build_xpro_patches(
         a.bl(spec.sync_fn)
         a.pop(0x1F8)
 
-        a.label("rst_key_hook")
-        a.raw(bytes.fromhex(spec.xpro_rst_hook_orig))
-        a.strb_imm(0, 1, key_off)
-        a.bx_lr()
-
-        a.label("clamp_loop_ok")
-        a.cmp_reg(2, 7); a.bls("cl_ok")
-        a.cmp_imm(2, 0xFE); a.beq("cl_ok")
-        a.strb_reg(7, 1, 0)
-        a.label("cl_ok")
-        a.bx_lr()
-
-    a.data_bytes("step3_tbl", _XPRO_STEP3_TBL)
-    a.data_bytes("s_11_1", bytes([1, 0x40, 1, 0x44, 1, 0xFF]))
+    a.data_bytes("step3_tbl", step3_tbl_bytes)
+    a.data_bytes(
+        "s_11_1",
+        bytes([1, 0x40, od_digit, 0x44, 1, 0xFF]) if overdrive_en else bytes([1, 0x44, 1, 0xFF]),
+    )
     if is_p:
         a.data_bytes("s_512", bytes([1, 0x44, 5, 1, 2, 0xFF]))
-    a.data_bytes("s_1024", bytes([1, 0x44, 1, 0, 2, 4, 0xFF]))
+        a.data_bytes("s_1024", bytes([1, 0x44, 1, 0, 2, 4, 0xFF]))
+    else:
+        s_dens = [bytes([1, 0x44, 1, 0, 2, 4, 0xFF])]
+        if max_pwr_code >= 0x6E:
+            s_dens.append(bytes([1, 0x44, 2, 0, 4, 8, 0xFF]))
+        if max_pwr_code >= 0x78:
+            s_dens.append(bytes([1, 0x44, 4, 0, 9, 6, 0xFF]))
+        if max_pwr_code >= 0x82:
+            s_dens.append(bytes([1, 0x44, 8, 1, 9, 2, 0xFF]))
+        a.data_bytes("s_1024", b"".join(s_dens))
     a.data_bytes("s_p0d", bytes([0x43, 0, 0x40, 0xFF]))
     if is_p and anti_replay:
         a.label("cc_tbl")
@@ -2984,8 +3202,8 @@ def _build_xpro_patches(
         cc_tbl_ext_addr = lbls["cc_tbl"]
     patches.append((
         spec.xpro_step_fn, step_orig, bytes(cave_padded),
-        "step_m_power 压缩重写（1.1/1[0xFE]..1/1..1/512..1/1024，绝不跳过 1/1）+ 主扩展 cave（%d/%d B）"
-        % (len(cave_bytes), step_cap),
+        "step_m_power 压缩重写（%s..1/1..1/%s，绝不跳过 1/1）+ 主扩展 cave（%d/%d B）"
+        % (od_label, min_pwr_key, len(cave_bytes), step_cap),
     ))
 
     # =========================================================================
@@ -3084,6 +3302,11 @@ def _build_xpro_patches(
         cc.movs(0, 0x7F); cc.mov(1, 13); cc.movs(2, 12); cc.bl(spec.xpro_wb_fn)
         cc.add_sp(20); cc.pop(0x1F0)
 
+        if not is_p:
+            _emit_xpro2_ver912(cc)
+        if xpro2_pl_bl:
+            _emit_xpro2_preset_hook(cc)
+
         if is_p:
             cc.data_bytes("phy_std", bytes([6, 4, 8, 0, 0x13, 0x22]))
             cc.data_bytes("phy_ar", bytes([6, 12, 8, 0x40, 0x13, 0x42]))
@@ -3098,6 +3321,10 @@ def _build_xpro_patches(
         _pad_nop(cc_pad, len(cc_orig))
         if is_p:
             ar_apply_phy_addr = cc_lbls["ar_apply_phy"]
+        else:
+            draw_ver912_addr = cc_lbls["draw_ver912"]
+            if xpro2_pl_bl:
+                preset_load_safe_addr = cc_lbls["preset_load_safe"]
         patches.append((
             spec.xpro_cc_init_fn, cc_orig, bytes(cc_pad),
             "CC2500_Init 压缩 + 12B SPECK-64/128 抗重放发包引擎(TX_ID=%d, %d/%d B)"
@@ -3290,13 +3517,14 @@ def _build_xpro_patches(
         patches.append((
             z_hook_a, bytes.fromhex(spec.xpro_draw_zoom_hook_orig),
             _t_bl(z_hook_a, draw_zoom_ext_addr),
-            "draw_power_zoom 入口 hook -> Zoom 大字支持 1.1/1、1/1024 及小数显示",
+            "draw_power_zoom 入口 hook -> Zoom 大字支持 %s、1/%s 及小数显示" % (od_label, min_pwr_key),
         ))
         patches.append((
             spec.xpro_p2_bl_addr, bytes.fromhex(spec.xpro_p2_bl_orig_hex),
             _t_bl(spec.xpro_p2_bl_addr, lbls["p2_key_hook"]),
             "C.Fn 第 2 页末字母 hook -> 追加独立 KEY 菜单项绘制",
         ))
+        bc_info = _XPRO2_BOOT_CLAMP.get(spec.device_id)
         va = _Thumb1Asm(spec.xpro_ver_addr)
         va.bl(draw_ver912_addr)
         va.b(spec.xpro_ver_addr + len(ver_orig))
@@ -3305,12 +3533,34 @@ def _build_xpro_patches(
         va.bne(spec.xpro_ver_addr - 2)
         va.bl(lbls["draw_sub_key"])
         va.b(spec.xpro_ver_addr - 2)
+        va.label("rst_key_hook")
+        va.raw(bytes.fromhex(spec.xpro_rst_hook_orig))
+        va.strb_imm(0, 1, key_off)
+        va.bx_lr()
+        va.label("clamp_loop_ok")
+        va.cmp_reg(2, 7); va.bls("cl_ok")
+        if overdrive_en:
+            va.cmp_imm(2, 0xFE); va.beq("cl_ok")
+        va.strb_reg(7, 1, 0)
+        va.label("cl_ok")
+        va.bx_lr()
+        if bc_info is not None:
+            bc_addr, bc_orig_hex, bc_vr, bc_mr, bc_br, bc_ir = bc_info
+            va.label("boot_pwr_ok")
+            va.cmp_imm(bc_vr, max_pwr_code); va.bls("bp_ok")
+            if overdrive_en:
+                va.cmp_imm(bc_vr, 0xFE); va.beq("bp_ok")
+            va.movs(bc_mr, max_pwr_code)
+            va.strb_reg(bc_mr, bc_br, bc_ir)
+            va.label("bp_ok")
+            va.bx_lr()
         vb, vlbls = va.finish()
-        assert len(vb) <= len(ver_orig), (len(vb), len(ver_orig))
+        if len(vb) > len(ver_orig):
+            raise RuntimeError("%s ver_addr cave 超限：%d > %d" % (spec.device_id, len(vb), len(ver_orig)))
         vp = bytearray(vb); _pad_nop(vp, len(ver_orig))
         patches.append((
             spec.xpro_ver_addr, ver_orig, bytes(vp),
-            "版本号 V9.1.2 跳板 + C.Fn KEY(%s) 子菜单分发跳板（%d/%d B）"
+            "版本号 V9.1.2 跳板 + C.Fn KEY(%s) 分发 + 复位/限幅/开机功率保护桩（%d/%d B）"
             % ("OFF/ON/AR" if anti_replay else "OFF/ON", len(vb), len(ver_orig)),
         ))
         patches.append((
@@ -3330,14 +3580,28 @@ def _build_xpro_patches(
         ))
         patches.append((
             spec.xpro_rst_hook_addr, bytes.fromhex(spec.xpro_rst_hook_orig),
-            _t_bl(spec.xpro_rst_hook_addr, lbls["rst_key_hook"]),
+            _t_bl(spec.xpro_rst_hook_addr, vlbls["rst_key_hook"]),
             "恢复出厂同步清零 settings[19] = 0（KEY 复位为 OFF）",
         ))
         patches.append((
             spec.xpro_clamp_lp_addr, bytes.fromhex(spec.xpro_clamp_lp_orig),
-            _t_bl(spec.xpro_clamp_lp_addr, lbls["clamp_loop_ok"]) + b"\xc0\x46",
-            "STEP 切换功率限幅保留 1.1/1(0xFE) 与 1/1024(0x64) 不被钳位",
+            _t_bl(spec.xpro_clamp_lp_addr, vlbls["clamp_loop_ok"]) + b"\xc0\x46",
+            "STEP 切换功率限幅保留 %s 与 1/%s(0x%02X) 不被钳位" % (od_label, min_pwr_key, max_pwr_code),
         ))
+        if bc_info is not None:
+            bc_addr, bc_orig_hex, _, _, _, _ = bc_info
+            patches.append((
+                bc_addr, bytes.fromhex(bc_orig_hex),
+                _t_bl(bc_addr, vlbls["boot_pwr_ok"]) + b"\xc0\x46",
+                "开机功率校验保留 1/%s(0x%02X)%s 不被重置（仍重置空白 Flash 0xFF）"
+                % (min_pwr_key, max_pwr_code, " 与 %s(0xFE)" % od_label if overdrive_en else ""),
+            ))
+        if xpro2_pl_bl and preset_load_safe_addr:
+            patches.append((
+                xpro2_pl_bl, _t_bl(xpro2_pl_bl, spec.xpro_unpack_fn),
+                _t_bl(xpro2_pl_bl, preset_load_safe_addr),
+                "PRE SETTING 预设加载加固 -> 保护 KEY/AR_Epoch 不回滚，加载后即时同步 CC2500 CH/SYNC/AR PHY",
+            ))
 
     return patches
 
@@ -3357,7 +3621,96 @@ _X2T_DEN_TBL = bytes([
     2, 5, 6, 0xFF,         # 8: 1/256
     5, 1, 2, 0xFF,         # 9: 1/512
     1, 0, 2, 4,            # 10: 1/1024（'0' 完整绘制，绝不跳过）
+    2, 0, 4, 8,            # 11: 1/2048
+    4, 0, 9, 6,            # 12: 1/4096
+    8, 1, 9, 2,            # 13: 1/8192
 ])
+
+
+# X2T 全 10 型号预设存储/解包配置表（全部经 Capstone 反汇编 + Unicorn 0 差异核实）
+# (unpack_fn, unpack_end, unpack_pref, saved_buf, pack_buf, mcu, f_unlock, f_erase, f_prog, f_lock, preset_base, set_hook, unpack_segs)
+_X2T_PRESET_TABLE: dict[str, tuple] = {
+    "x2tc": (
+        0x08015FB4, 0x0801644C, "70b5fe49", 0x20000768, 0x20000838, "g0",
+        0x0800BA60, 0x0800AB60, 0x0800BA00, 0x0800B9E4, 0x0801C800, 0x08011728,
+        ((164, 13, 1), (200, 40, 8), (166, 70, 2), (169, 75, 1), (2, 98, 1),
+         (174, 99, 1), (165, 100, 1), (20, 166, 16), (100, 2360, 32), (134, 2392, 2),
+         (136, 2396, 28), (4, 2424, 16), (36, 2440, 16), (68, 2456, 32), (172, 2488, 20),
+         (52, 2636, 16), (192, 2652, 16)),
+    ),
+    "x2tc_v1": (
+        0x0801269C, 0x08012B82, "30b5fe48", 0x20000964, 0x20000A40, "f0",
+        0x080092C4, 0x08009194, 0x08009248, 0x08009234, 0x0801C800, 0x0800E4F4,
+        ((164, 278, 1), (216, 304, 4), (166, 330, 2), (169, 335, 1), (2, 358, 1),
+         (174, 359, 1), (165, 360, 1), (20, 426, 16), (208, 442, 9), (100, 2888, 32),
+         (134, 2920, 2), (136, 2924, 28), (4, 2952, 16), (36, 2968, 16), (68, 2984, 32),
+         (172, 3016, 20), (52, 3164, 16), (192, 3180, 16)),
+    ),
+    "x2tf": (
+        0x08010888, 0x08010D6E, "30b5fe48", 0x20000A98, 0x20000B74, "f0",
+        0x080090C4, 0x08008F94, 0x08009048, 0x08009034, 0x0801C800, 0x0800DEDE,
+        ((164, 274, 1), (216, 300, 4), (166, 326, 2), (169, 331, 1), (2, 354, 1),
+         (174, 355, 1), (165, 356, 1), (20, 422, 16), (208, 438, 9), (100, 3196, 32),
+         (134, 3228, 2), (136, 3232, 28), (4, 3260, 16), (36, 3276, 16), (68, 3292, 32),
+         (172, 3324, 20), (52, 3472, 16), (192, 3488, 16)),
+    ),
+    "x2tn": (
+        0x080115DC, 0x08011AC2, "30b5fe48", 0x20000ADC, 0x20000BB8, "f0",
+        0x08008ECC, 0x08008D9C, 0x08008E50, 0x08008E3C, 0x0801C800, 0x0800D774,
+        ((164, 278, 1), (216, 304, 4), (166, 330, 2), (169, 335, 1), (2, 361, 1),
+         (174, 362, 1), (165, 363, 1), (20, 426, 16), (208, 442, 9), (100, 3343, 32),
+         (134, 3375, 2), (136, 3379, 28), (4, 3407, 16), (36, 3423, 16), (68, 3439, 32),
+         (172, 3471, 20), (52, 3718, 16), (192, 3734, 16)),
+    ),
+    "x2to": (
+        0x0800ED04, 0x0800F1EA, "30b5fe48", 0x20000998, 0x20000A74, "f0",
+        0x08008E58, 0x08008D28, 0x08008DDC, 0x08008DC8, 0x0801C800, 0x0800CC6C,
+        ((164, 274, 1), (216, 300, 4), (166, 326, 2), (169, 331, 1), (2, 353, 1),
+         (174, 354, 1), (165, 355, 1), (20, 418, 16), (208, 434, 9), (100, 2940, 32),
+         (134, 2972, 2), (136, 2976, 28), (4, 3004, 16), (36, 3020, 16), (68, 3036, 32),
+         (172, 3068, 20), (52, 3216, 16), (192, 3232, 16)),
+    ),
+    "x2tp": (
+        0x0800F368, 0x0800F84E, "30b5fe48", 0x200009B4, 0x20000A90, "f0",
+        0x08008D70, 0x08008C40, 0x08008CF4, 0x08008CE0, 0x0801C800, 0x0800D41C,
+        ((164, 274, 1), (216, 300, 4), (166, 326, 2), (169, 331, 1), (2, 353, 1),
+         (174, 354, 1), (165, 355, 1), (20, 418, 16), (208, 434, 9), (100, 2968, 32),
+         (134, 3000, 2), (136, 3004, 28), (4, 3032, 16), (36, 3048, 16), (68, 3064, 32),
+         (172, 3096, 20), (52, 3244, 16), (192, 3260, 16)),
+    ),
+    "x2ts_v1": (
+        0x0800FE5C, 0x08010342, "30b5fe48", 0x20000988, 0x20000A64, "f0",
+        0x080092D0, 0x080091A0, 0x08009254, 0x08009240, 0x0801C800, 0x0800DB88,
+        ((164, 274, 1), (216, 300, 4), (166, 326, 2), (169, 331, 1), (2, 353, 1),
+         (174, 354, 1), (165, 355, 1), (20, 418, 16), (208, 434, 9), (100, 2924, 32),
+         (134, 2956, 2), (136, 2960, 28), (4, 2988, 16), (36, 3004, 16), (68, 3020, 32),
+         (172, 3052, 20), (52, 3200, 16), (192, 3216, 16)),
+    ),
+    "x2tc_z01": (
+        0x080119BC, 0x08011E98, "30b5fe49", 0x20020184, 0x20020260, "m4",
+        0x08008D30, 0x08008C08, 0x08008C98, 0x08008C88, 0x0803C800, 0x0800D1AA,
+        ((216, 8, 4), (166, 34, 2), (169, 39, 1), (2, 63, 1), (174, 64, 1),
+         (165, 65, 1), (20, 134, 16), (208, 150, 9), (164, 324, 1), (100, 860, 32),
+         (134, 892, 2), (136, 896, 28), (4, 924, 16), (36, 940, 16), (68, 956, 32),
+         (172, 988, 20), (52, 1136, 16), (192, 1152, 16)),
+    ),
+    "x2tn_z01": (
+        0x08010D00, 0x080111DC, "30b5fe49", 0x20020300, 0x200203DC, "m4",
+        0x080087A8, 0x08008680, 0x08008710, 0x08008700, 0x0803C800, 0x0800C424,
+        ((216, 8, 4), (166, 42, 2), (169, 47, 1), (2, 75, 1), (174, 76, 1),
+         (165, 77, 1), (20, 142, 16), (208, 158, 9), (164, 364, 1), (100, 1278, 32),
+         (134, 1310, 2), (136, 1314, 28), (4, 1342, 16), (36, 1358, 16), (68, 1374, 32),
+         (172, 1406, 20), (52, 1694, 16), (192, 1710, 16)),
+    ),
+    "x2ts": (
+        0x0800EE64, 0x0800F340, "30b5fe49", 0x20020188, 0x20020264, "m4",
+        0x08008B70, 0x08008A48, 0x08008AD8, 0x08008AC8, 0x0803C800, 0x0800C7D8,
+        ((216, 12, 4), (166, 42, 2), (169, 47, 1), (2, 70, 1), (174, 71, 1),
+         (165, 72, 1), (20, 134, 16), (208, 150, 9), (164, 318, 1), (100, 864, 32),
+         (134, 896, 2), (136, 900, 28), (4, 928, 16), (36, 944, 16), (68, 960, 32),
+         (172, 992, 20), (52, 1140, 16), (192, 1156, 16)),
+    ),
+}
 
 
 def _build_x2t_patches(
@@ -3365,8 +3718,15 @@ def _build_x2t_patches(
     key: int,
     anti_replay: bool,
     tx_id: int,
+    options: dict | None = None,
 ) -> list[tuple]:
-    """构建 X2T 全系列补丁（独立 C.Fn KEY(OFF/ON/AR) + V9.1.2 + 16 组 + 1.1/1..1/1024 + 12B SPECK 抗重放）。"""
+    """构建 X2T 全系列补丁（独立 C.Fn KEY(OFF/ON/AR) + 5 槽位预设 SAVE/LOAD + V9.1.2 + 16 组 + 自定义 1/256..1/8192 & 1/1..1.3/1 + 12B SPECK 抗重放）。"""
+    min_pwr_key, max_pwr_code, max_s3_idx, od_level, overdrive_en = _parse_power_options(spec, options)
+    od_digit = 3 if od_level == "1.3" else (1 if od_level == "1.1" else 0)
+    min_s3_idx = 0 if overdrive_en else 1
+    step3_tbl_bytes = _XPRO_STEP3_TBL_8192[:max_s3_idx + 1]
+    od_label = "1.3/1" if od_level == "1.3" else ("1.1/1" if od_level == "1.1" else "1/1")
+
     patches: list[tuple] = []
     settings_base = spec.id_addr - 6
     ch_addr = spec.id_addr - 1
@@ -3377,6 +3737,212 @@ def _build_x2t_patches(
     k128 = antireplay.derive_master_key_128(key) if anti_replay else (0, 0, 0, 0)
     y_key_row = 7 if key_idx == 16 else 5
     dgr_start_r = spec.x2t_dec_gr[2]
+
+    preset_info = _X2T_PRESET_TABLE.get(spec.device_id)
+    save_idx = key_idx + 1
+    load_idx = key_idx + 2
+    preset_slot_addr = spec.x2t_ar_ctr_addr + 4
+    c5_lbls: dict[str, int] = {}
+
+    # =========================================================================
+    # Cave 5: unpack_fn 压缩（1,176..1,254 B）+ 5 槽位独立 2KB 页预设保存/读取 + Page 5 UI + SET 钩子
+    # =========================================================================
+    if preset_info is not None:
+        (unpack_fn, unpack_end, unpack_pref, saved_buf, pack_buf, mcu,
+         f_unlock, f_erase, f_prog, f_lock, preset_base, set_hook, unpack_segs) = preset_info
+        unpack_cap = unpack_end - unpack_fn
+        y_save_row = y_key_row - 2
+        y_load_row = y_key_row - 4
+        c5 = _Thumb1Asm(unpack_fn)
+
+        # 5a. unpack_fn() -> unpack_from_buf(r0=saved_buf)
+        c5.label("unpack_fn")
+        c5.ldr_lit(0, saved_buf)
+        c5.label("unpack_from_buf")
+        c5.push(0x1F0)                          # push {r4, r5, r6, r7, lr}
+        c5.mov(4, 0)                            # r4 = src_buf
+        c5.ldr_lit(5, spec.x2t_ram_base)        # r5 = ram_base
+        c5.adr(6, "unpack_tbl")                 # r6 = 4B entries: (u8 buf_off, u8 cnt, u16 ram_off)
+        c5.label("u_lp")
+        c5.ldrb_imm(2, 6, 1)                    # r2 = cnt
+        c5.cmp_imm(2, 0); c5.beq("u_dn")
+        c5.ldrb_imm(0, 6, 0)                    # r0 = buf_off
+        c5.ldrh_imm(1, 6, 2)                    # r1 = ram_off
+        c5.adds_imm3(6, 6, 4)
+        c5.adds_reg(0, 4, 0)                    # r0 = src_buf + buf_off
+        c5.adds_reg(1, 5, 1)                    # r1 = ram_base + ram_off
+        c5.label("u_cp")
+        c5.ldrb_imm(3, 0, 0); c5.strb_imm(3, 1, 0)
+        c5.adds_imm3(0, 0, 1); c5.adds_imm3(1, 1, 1)
+        c5.subs_imm3(2, 2, 1); c5.bne("u_cp")
+        c5.b("u_lp")
+        c5.label("u_dn")
+        c5.pop(0x1F0)
+
+        unpack_raw = bytearray()
+        for b_off, r_off, cnt in unpack_segs:
+            assert 0 <= b_off <= 0xFF and 1 <= cnt <= 0xFF and 0 <= r_off <= 0xFFFF
+            unpack_raw += struct.pack("<BBH", b_off, cnt, r_off)
+        unpack_raw += b"\x00\x00\x00\x00"
+        c5.data_bytes("unpack_tbl", bytes(unpack_raw))
+        c5.flush_lits()
+
+        # 5b. preset_save(r0=slot[0..4])：打包当前全部参数写入独立 2KB 页，绝不干扰原厂配置页
+        c5.label("preset_save")
+        c5.push(0x1F0)                          # push {r4, r5, r6, r7, lr}
+        c5.cmp_imm(0, 5); c5.blo("ps_go")
+        c5.pop(0x1F0)
+        c5.label("ps_go")
+        c5.mov(4, 0)                            # r4 = slot (0..4)
+        c5.lsls(5, 4, 11)                       # slot * 0x800
+        c5.ldr_lit(0, preset_base)
+        c5.adds_reg(5, 5, 0)                    # r5 = page_addr
+        c5.ldr_lit(6, pack_buf)
+        c5.mov(0, 6); c5.bl(spec.pack_fn)
+        c5.movs(0, 0xA5); c5.strb_imm(0, 6, 0)
+        c5.movs(0, 0x5A); c5.strb_imm(0, 6, 1)
+
+        if mcu == "g0":
+            c5.movs(0, 57); c5.adds_reg(0, 0, 4)
+            c5.bl(f_erase)
+            c5.emit16(0xB672)                   # cpsid i
+            c5.bl(f_unlock)
+            c5.ldr_lit(4, 0x40022000)           # STM32G0 FLASH_BASE
+            c5.movs(7, 0)
+            c5.label("ps_lp")
+            c5.movs(0, 1); c5.lsls(0, 0, 31); c5.str_imm(0, 4, 0x10)
+            c5.lsrs(0, 0, 8); c5.str_imm(0, 4, 0x10)
+            c5.lsrs(0, 0, 8); c5.str_imm(0, 4, 0x10)
+            c5.adds_reg(0, 6, 7)
+            c5.ldr_imm(2, 0, 0); c5.ldr_imm(3, 0, 4)
+            c5.adds_reg(1, 5, 7); c5.movs(0, 1)
+            c5.bl(f_prog)
+            c5.adds_imm8(7, 8); c5.cmp_imm(7, 208); c5.blo("ps_lp")
+            c5.bl(f_lock)
+            c5.emit16(0xB662)                   # cpsie i
+        elif mcu == "f0":
+            # STM32F0 HAL_FLASH_WaitForLastOperation 依赖 SysTick，严禁 cpsid i
+            c5.sub_sp(16)
+            c5.bl(f_unlock)
+            c5.movs(0, 0); c5.str_sp(0, 0); c5.str_sp(5, 4)
+            c5.movs(1, 1); c5.str_sp(1, 8); c5.str_sp(0, 12)
+            c5.mov(0, 13); c5.add_sp_imm(1, 12)
+            c5.bl(f_erase)
+            c5.movs(7, 0)
+            c5.label("ps_lp")
+            c5.ldr_reg(2, 6, 7); c5.movs(3, 0)
+            c5.adds_reg(1, 5, 7); c5.movs(0, 2)
+            c5.bl(f_prog)
+            c5.adds_imm8(7, 4); c5.cmp_imm(7, 220); c5.blo("ps_lp")
+            c5.bl(f_lock)
+            c5.add_sp(16)
+        else:
+            assert mcu == "m4", mcu
+            c5.bl(f_unlock)
+            c5.mov(0, 5); c5.bl(f_erase)
+            c5.movs(7, 0)
+            c5.label("ps_lp")
+            c5.adds_reg(0, 5, 7); c5.ldr_reg(1, 6, 7)
+            c5.bl(f_prog)
+            c5.adds_imm8(7, 4); c5.cmp_imm(7, 220); c5.blo("ps_lp")
+            c5.bl(f_lock)
+        c5.pop(0x1F0)
+
+        # 5c. preset_load(r0=slot[0..4])：校验 0xA5 0x5A 后直接从 Flash 解包，保护 KEY & 16-bit AR_Epoch，刷新 CC2500
+        c5.label("preset_load")
+        c5.push(0x1F0)
+        c5.cmp_imm(0, 5); c5.bhs("pl_ret")
+        c5.lsls(4, 0, 11)
+        c5.ldr_lit(1, preset_base); c5.adds_reg(4, 4, 1)
+        c5.ldrb_imm(0, 4, 0); c5.cmp_imm(0, 0xA5); c5.bne("pl_ret")
+        c5.ldrb_imm(0, 4, 1); c5.cmp_imm(0, 0x5A); c5.bne("pl_ret")
+        c5.ldr_lit(5, settings_base)
+        c5.ldrb_imm(6, 5, key_idx)              # 保护 KEY 模式
+        c5.ldrb_imm(7, 5, key_idx + 1)          # 保护 16-bit AR_Epoch
+        c5.ldrb_imm(0, 5, key_idx + 2); c5.lsls(0, 0, 8); c5.orrs(7, 0)
+        c5.mov(0, 4); c5.bl("unpack_from_buf")  # 不覆写 saved_buf，触发原厂 auto_save 与 RF diff 广播
+        c5.strb_imm(6, 5, key_idx)
+        c5.strb_imm(7, 5, key_idx + 1)
+        c5.lsrs(7, 7, 8); c5.strb_imm(7, 5, key_idx + 2)
+        c5.ldr_lit(0, ch_addr); c5.ldrb_imm(0, 0, 0); c5.bl(spec.x2t_rf_ch_fn)
+        c5.ldr_lit(0, spec.id_addr); c5.ldrb_imm(0, 0, 0); c5.bl(spec.sync_fn)
+        c5.label("pl_ret")
+        c5.pop(0x1F0)
+
+        # 5d. preset_set_hook（替换 set_hook 4 B `0a 29 12 d0`，保留紧后 `19 e0`）
+        c5.label("preset_set_hook")
+        c5.push(0x1FF)                          # push {r0..r7, lr}; [sp, #32] = lr
+        c5.cmp_imm(1, 10); c5.bne("psh_sv")
+        c5.ldr_sp(0, 32); c5.adds_imm8(0, 0x26); c5.str_sp(0, 32)
+        c5.b("psh_ret")
+        c5.label("psh_sv")
+        c5.cmp_imm(1, save_idx); c5.bne("psh_ld")
+        c5.ldr_lit(0, preset_slot_addr); c5.ldrb_imm(0, 0, 0)
+        c5.bl("preset_save")
+        c5.b("psh_ret")
+        c5.label("psh_ld")
+        c5.cmp_imm(1, load_idx); c5.bne("psh_ret")
+        c5.ldr_lit(0, preset_slot_addr); c5.ldrb_imm(0, 0, 0)
+        c5.bl("preset_load")
+        c5.label("psh_ret")
+        c5.pop(0x0FF)
+        c5.pop(0x100)
+        c5.flush_lits()
+
+        # 5e. p_puts(r0=y, r5=ptr) & preset_draw_ui(r0=cursor)：Page 5 左侧 SAVE/LOAD + 右侧 > P1 OK/-- + SET + 1-5
+        c5.label("p_puts")
+        c5.push(0x170)
+        c5.mov(4, 0)
+        c5.label("pp_lp")
+        c5.ldrb_imm(1, 5, 0); c5.cmp_imm(1, 0xFF); c5.beq("pp_dn")
+        c5.ldrb_imm(2, 5, 1); c5.adds_imm3(5, 5, 2)
+        c5.mov(0, 4); c5.movs(3, 2); c5.bl(spec.x2t_draw_glyph)
+        c5.b("pp_lp")
+        c5.label("pp_dn")
+        c5.pop(0x170)
+
+        c5.label("preset_draw_ui")
+        c5.push(0x1F0)
+        c5.mov(4, 0)
+        c5.movs(0, y_save_row); c5.adr(5, "s_save"); c5.bl("p_puts")
+        c5.movs(0, y_load_row); c5.adr(5, "s_load"); c5.bl("p_puts")
+        c5.cmp_imm(4, save_idx); c5.blo("pd_ret")
+        c5.ldr_lit(0, preset_slot_addr); c5.ldrb_imm(6, 0, 0)
+        c5.cmp_imm(6, 5); c5.blo("pd_sok"); c5.movs(6, 0)
+        c5.label("pd_sok")
+        c5.movs(0, 5); c5.movs(1, 0x46); c5.movs(2, 0x41); c5.movs(3, 2); c5.bl(spec.x2t_draw_glyph)
+        c5.movs(0, 5); c5.movs(1, 0x53); c5.movs(2, 0x19); c5.movs(3, 2); c5.bl(spec.x2t_draw_glyph)
+        c5.movs(0, 5); c5.movs(1, 0x5B); c5.adds_imm3(2, 6, 1); c5.movs(3, 2); c5.bl(spec.x2t_draw_glyph)
+        c5.lsls(7, 6, 11); c5.ldr_lit(0, preset_base); c5.adds_reg(7, 7, 0)
+        c5.ldrb_imm(0, 7, 0); c5.cmp_imm(0, 0xA5); c5.bne("pd_emp")
+        c5.ldrb_imm(0, 7, 1); c5.cmp_imm(0, 0x5A); c5.bne("pd_emp")
+        c5.movs(0, 5); c5.adr(5, "s_ok"); c5.bl("p_puts"); c5.b("pd_hl")
+        c5.label("pd_emp")
+        c5.movs(0, 5); c5.adr(5, "s_emp"); c5.bl("p_puts")
+        c5.label("pd_hl")
+        c5.movs(0, 0); c5.movs(1, 5); c5.bl(spec.x2t_draw_cfn_hl)
+        c5.movs(0, 3); c5.adr(5, "s_set"); c5.bl("p_puts")
+        c5.movs(0, 1); c5.adr(5, "s_15"); c5.bl("p_puts")
+        c5.label("pd_ret")
+        c5.pop(0x1F0)
+
+        c5.data_bytes("s_save", bytes([0x10, 0x1C, 0x18, 0x0A, 0x20, 0x1F, 0x28, 0x0E, 0xFF]))
+        c5.data_bytes("s_load", bytes([0x10, 0x15, 0x18, 0x18, 0x20, 0x0A, 0x28, 0x0D, 0xFF]))
+        c5.data_bytes("s_ok",   bytes([0x6B, 0x18, 0x73, 0x14, 0xFF]))
+        c5.data_bytes("s_emp",  bytes([0x6B, 0x45, 0x73, 0x45, 0xFF]))
+        c5.data_bytes("s_set",  bytes([0x53, 0x1C, 0x5B, 0x0E, 0x63, 0x1D, 0xFF]))
+        c5.data_bytes("s_15",   bytes([0x53, 0x01, 0x5B, 0x45, 0x63, 0x05, 0xFF]))
+
+        c5_bytes, c5_lbls = c5.finish()
+        if len(c5_bytes) > unpack_cap:
+            raise RuntimeError("%s X2T unpack/preset cave 超限：%d B > %d B" % (spec.device_id, len(c5_bytes), unpack_cap))
+        c5_pad = bytearray(c5_bytes)
+        _pad_nop(c5_pad, unpack_cap)
+        patches.append((
+            unpack_fn, (unpack_cap, bytes.fromhex(unpack_pref)), bytes(c5_pad),
+            "unpack_fn 压缩(精准复现) + 5 槽位独立 2KB 页预设保存/读取(SAVE/LOAD P1..P5, %d/%d B)"
+            % (len(c5_bytes), unpack_cap),
+        ))
 
     # =========================================================================
     # Cave 1: pack_fn 压缩（1,160..1,258 B）+ sync/rf_ch + V9.1.2 + KEY/GROUP UI/逻辑 + 16 组 hooks
@@ -3521,6 +4087,8 @@ def _build_x2t_patches(
     c1.ldr_lit(4, spec.x2t_cursor_addr); c1.ldrb_imm(4, 4, 0)
     c1.cmp_imm(4, 16); c1.blo("dk_ex")
     c1.movs(0, y_key_row); c1.adr(5, "s_key"); c1.bl("dk_puts")
+    if preset_info is not None:
+        c1.mov(0, 4); c1.bl(c5_lbls["preset_draw_ui"])
     c1.cmp_imm(4, key_idx); c1.bne("dk_ex")
     c1.movs(0, 5); c1.adr(5, "s_off"); c1.bl("dk_puts")
     c1.movs(0, 3); c1.adr(5, "s_on"); c1.bl("dk_puts")
@@ -3549,6 +4117,8 @@ def _build_x2t_patches(
     c1.label("cfn_inc_hook")
     c1.push(0x10F)                      # push {r0..r3, lr}
     c1.mov(0, spec.x2t_inc_item_r)
+    if preset_info is not None:
+        c1.cmp_imm(0, save_idx); c1.bhs("ci_preset")
     c1.cmp_imm(0, key_idx); c1.beq("ci_key")
     c1.cmp_imm(0, 12); c1.bne("ci_norm")
     c1.movs(5, 2); c1.b("ci_ret")
@@ -3566,10 +4136,29 @@ def _build_x2t_patches(
     c1.pop(0x00F)
     c1.mov(5, 4); c1.cmp_reg(4, 5)      # Z=1, C=1 -> bls 必跳，直奔函数退出
     c1.pop(0x100)
+    if preset_info is not None:
+        c1.label("ci_preset")
+        c1.subs_imm3(4, 4, 1); c1.uxtb(4, 4)
+        c1.ldr_lit(1, settings_base); c1.strb_reg(4, 1, 0)
+        c1.ldr_lit(1, preset_slot_addr); c1.ldrb_imm(2, 1, 0)
+        c1.adds_imm3(2, 2, 1); c1.cmp_imm(2, 5); c1.blo("ci_psok"); c1.movs(2, 0)
+        c1.label("ci_psok")
+        c1.strb_imm(2, 1, 0)
+        c1.pop(0x00F)
+        c1.mov(5, 4); c1.cmp_reg(4, 5)
+        c1.pop(0x100)
 
     # 1j. cfn_dec_hook(r0=settings, r1=item, r2=max_tbl)
     c1.label("cfn_dec_hook")
     c1.push(0x110)
+    if preset_info is not None:
+        c1.cmp_imm(1, save_idx); c1.blo("cd_std")
+        c1.ldr_lit(3, preset_slot_addr); c1.ldrb_imm(4, 3, 0)
+        c1.cmp_imm(4, 0); c1.bne("cd_psub"); c1.movs(4, 5)
+        c1.label("cd_psub")
+        c1.subs_imm3(4, 4, 1); c1.strb_imm(4, 3, 0)
+        c1.pop(0x110)
+        c1.label("cd_std")
     c1.ldrb_reg(3, 0, 1)
     c1.cmp_imm(3, 0); c1.beq("cd_wrap")
     c1.subs_imm3(3, 3, 1); c1.b("cd_st")
@@ -3622,6 +4211,8 @@ def _build_x2t_patches(
     c1.label("bv_t")
     if key_idx == 16:
         c1.strb_imm(6, 4, 19)
+    if preset_info is not None:
+        c1.ldr_lit(1, preset_slot_addr); c1.strb_imm(6, 1, 0)
     c1.movs(0, 0x14)
     c1.pop(0x1FE)
 
@@ -3699,7 +4290,7 @@ def _build_x2t_patches(
     ))
 
     # =========================================================================
-    # Cave 2: step_m_power 压缩重写（1.1/1..1/1..1/512..1/1024）+ SPECK-64/128 + WriteReg AR 过滤器
+    # Cave 2: step_m_power 压缩重写（自定义 1/1..1.3/1 .. 1/256..1/8192）+ SPECK-64/128 + WriteReg AR 过滤器
     # =========================================================================
     step_cap = spec.x2t_step_end - spec.x2t_step_fn
     step3_max = 3 if spec.x2t_is_9step else 2
@@ -3710,39 +4301,45 @@ def _build_x2t_patches(
     c2.mov(4, 0); c2.mov(5, 1)          # r4=dir (0=INC, 1=DEC), r5=cur_pwr
     c2.ldr_lit(0, settings_base); c2.ldrb_imm(0, 0, 11)
     c2.cmp_imm(0, step3_max); c2.bhs("s01")
-    # 0.3 档查表（32 项 0xFE, 0, 3, 7, ..., 0x5A, ..., 0x64，绝不跳过 1/1）
+    # 0.3 档查表（0xFE, 0, 3, ..., max_pwr_code，绝不跳过 1/1）
     c2.adr(2, "step3_tbl")
-    c2.movs(3, 0); c2.cmp_imm(5, 0xFE); c2.beq("s3_f")
+    c2.movs(3, min_s3_idx); c2.cmp_imm(5, 0xFE); c2.beq("s3_f")
     c2.movs(3, 1)
     c2.label("s3_lp")
     c2.ldrb_reg(1, 2, 3); c2.cmp_reg(1, 5); c2.bhs("s3_f")
-    c2.adds_imm3(3, 3, 1); c2.cmp_imm(3, 31); c2.blo("s3_lp")
+    c2.adds_imm3(3, 3, 1); c2.cmp_imm(3, max_s3_idx); c2.blo("s3_lp")
     c2.label("s3_f")
     c2.cmp_imm(4, 0); c2.bne("s3_dn")
-    c2.cmp_imm(3, 0); c2.beq("s3_ret")
+    c2.cmp_imm(3, min_s3_idx); c2.beq("s3_ret")
     c2.subs_imm3(3, 3, 1); c2.b("s3_ret")
     c2.label("s3_dn")
-    c2.cmp_imm(3, 31); c2.bhs("s3_ret")
+    c2.cmp_imm(3, max_s3_idx); c2.bhs("s3_ret")
     c2.adds_imm3(3, 3, 1)
     c2.label("s3_ret")
     c2.ldrb_reg(0, 2, 3); c2.pop(0x130)
-    # 0.1 档（0x64 <-> ... <-> 0x01 <-> 0x00 <-> 0xFE，绝不跳过 1/1）
+    # 0.1 档（max_pwr_code <-> ... <-> 0x01 <-> 0x00 [<-> 0xFE]，绝不跳过 1/1）
     c2.label("s01")
     c2.cmp_imm(4, 0); c2.bne("s1_dn")
-    c2.cmp_imm(5, 0xFE); c2.beq("s_fe")
-    c2.cmp_imm(5, 0); c2.beq("s_fe")
-    c2.cmp_imm(5, 0x64); c2.bhi("s_64")
-    c2.subs_imm3(0, 5, 1); c2.pop(0x130)
-    c2.label("s_fe")
-    c2.movs(0, 0xFE); c2.pop(0x130)
+    if overdrive_en:
+        c2.cmp_imm(5, 0xFE); c2.beq("s_fe")
+        c2.cmp_imm(5, 0); c2.beq("s_fe")
+        c2.cmp_imm(5, max_pwr_code); c2.bhi("s_max")
+        c2.subs_imm3(0, 5, 1); c2.pop(0x130)
+        c2.label("s_fe")
+        c2.movs(0, 0xFE); c2.pop(0x130)
+    else:
+        c2.cmp_imm(5, 0xFE); c2.beq("s_0")
+        c2.cmp_imm(5, 0); c2.beq("s_0")
+        c2.cmp_imm(5, max_pwr_code); c2.bhi("s_max")
+        c2.subs_imm3(0, 5, 1); c2.pop(0x130)
     c2.label("s1_dn")
     c2.cmp_imm(5, 0xFE); c2.beq("s_0")
-    c2.cmp_imm(5, 0x64); c2.bhs("s_64")
+    c2.cmp_imm(5, max_pwr_code); c2.bhs("s_max")
     c2.adds_imm3(0, 5, 1); c2.pop(0x130)
     c2.label("s_0")
     c2.movs(0, 0); c2.pop(0x130)
-    c2.label("s_64")
-    c2.movs(0, 0x64); c2.pop(0x130)
+    c2.label("s_max")
+    c2.movs(0, max_pwr_code); c2.pop(0x130)
 
     if anti_replay:
         c2.label("wreg_ar_filter")      # 外部非叶点 BL 调入，AR=2 时锁定 reg 6=12 / reg 8=0x40
@@ -3758,7 +4355,7 @@ def _build_x2t_patches(
         c2.label("speck64")
         c2.raw(antireplay.emit_speck64_128_thumb1())
 
-    c2.data_bytes("step3_tbl", _XPRO_STEP3_TBL)
+    c2.data_bytes("step3_tbl", step3_tbl_bytes)
     c2_bytes, c2_lbls = c2.finish()
     if len(c2_bytes) > step_cap:
         raise RuntimeError("%s X2T step cave 超限：%d B > %d B" % (spec.device_id, len(c2_bytes), step_cap))
@@ -3766,8 +4363,8 @@ def _build_x2t_patches(
     _pad_nop(c2_pad, step_cap)
     patches.append((
         spec.x2t_step_fn, (step_cap, bytes.fromhex(spec.x2t_step_prefix_hex)), bytes(c2_pad),
-        "step_m_power 压缩重写（1.1/1[0xFE]..1/1..1/512..1/1024）%s（%d/%d B）"
-        % (" + 88 B SPECK-64/128 + WriteReg AR 过滤器" if anti_replay else "", len(c2_bytes), step_cap),
+        "step_m_power 压缩重写（%s..1/1..1/%s）%s（%d/%d B）"
+        % (od_label, min_pwr_key, " + 88 B SPECK-64/128 + WriteReg AR 过滤器" if anti_replay else "", len(c2_bytes), step_cap),
     ))
 
     # =========================================================================
@@ -3858,7 +4455,7 @@ def _build_x2t_patches(
         ))
 
     # =========================================================================
-    # Cave 4: draw_power_main 原地重写（1.1/1, 1/1, 1/2..1/512, 1/1024, +0.x, 小数 10.1..0.0，零漏 '0' 零裁切）
+    # Cave 4: draw_power_main 原地重写（1/1..1.3/1, 1/2..1/512, 1/1024..1/8192, +0.x, 小数 10.3..0.0..-3.0，零漏 '0' 零裁切）
     # =========================================================================
     dpm_cap = spec.x2t_dpm_end - spec.x2t_dpm_start
     dec_thresh = 6 if spec.x2t_is_9step else 4
@@ -3875,16 +4472,19 @@ def _build_x2t_patches(
     # ---- 分数模式 ----
     c4.label("dm_frac")
     c4.cmp_imm(6, 0xFE); c4.bne("dm_fr_n")
-    # 1.1/1: snum(1,1), ssym(7,0x45 '.'), snum(9,1), ssym(15,0x3E '/'), bnum(20,1)
-    c4.movs(0, 0); c4.movs(1, 1); c4.movs(2, 1); c4.bl("dm_emit")
-    c4.movs(0, 1); c4.movs(1, 7); c4.movs(2, 0x45); c4.bl("dm_emit")
-    c4.movs(0, 0); c4.movs(1, 9); c4.movs(2, 1); c4.bl("dm_emit")
-    c4.movs(0, 1); c4.movs(1, 15); c4.movs(2, 0x3E); c4.bl("dm_emit")
-    c4.movs(0, 2); c4.movs(1, 20); c4.movs(2, 1); c4.bl("dm_emit")
-    c4.b("dm_done")
+    if overdrive_en:
+        # 1.1/1 或 1.3/1: snum(1,1), ssym(7,0x45 '.'), snum(9,od_digit), ssym(15,0x3E '/'), bnum(20,1)
+        c4.movs(0, 0); c4.movs(1, 1); c4.movs(2, 1); c4.bl("dm_emit")
+        c4.movs(0, 1); c4.movs(1, 7); c4.movs(2, 0x45); c4.bl("dm_emit")
+        c4.movs(0, 0); c4.movs(1, 9); c4.movs(2, od_digit); c4.bl("dm_emit")
+        c4.movs(0, 1); c4.movs(1, 15); c4.movs(2, 0x3E); c4.bl("dm_emit")
+        c4.movs(0, 2); c4.movs(1, 20); c4.movs(2, 1); c4.bl("dm_emit")
+        c4.b("dm_done")
+    else:
+        c4.movs(6, 0); c4.b("dm_fok")
 
     c4.label("dm_fr_n")
-    c4.cmp_imm(6, 0x64); c4.bls("dm_fok"); c4.movs(6, 0x64)
+    c4.cmp_imm(6, max_pwr_code); c4.bls("dm_fok"); c4.movs(6, max_pwr_code)
     c4.label("dm_fok")
     # stop = pwr // 10, rem = pwr % 10
     c4.movs(7, 0)
@@ -3892,11 +4492,11 @@ def _build_x2t_patches(
     c4.cmp_imm(6, 10); c4.blo("dm_div1d")
     c4.subs_imm8(6, 10); c4.adds_imm3(7, 7, 1); c4.b("dm_div1")
     c4.label("dm_div1d")
-    # r7=stop(0..10), r6=rem(0..9); 若 rem!=0 则 stop+=1, rem=10-rem
+    # r7=stop(0..13), r6=rem(0..9); 若 rem!=0 则 stop+=1, rem=10-rem
     c4.cmp_imm(6, 0); c4.beq("dm_nrem")
     c4.adds_imm3(7, 7, 1); c4.movs(0, 10); c4.subs_reg(6, 0, 6)
     c4.label("dm_nrem")
-    c4.cmp_imm(7, 10); c4.beq("dm_1024")
+    c4.cmp_imm(7, 10); c4.bhs("dm_4dig")
     # 1/1 .. 1/512（标准原厂间距：x+1 '1', x+7 '/', x+12,+19,+26 大数字, x+34 '+' x+41 '0' x+48 '.' x+51 rem）
     c4.movs(0, 0); c4.movs(1, 1); c4.movs(2, 1); c4.bl("dm_emit")
     c4.movs(0, 1); c4.movs(1, 7); c4.movs(2, 0x3E); c4.bl("dm_emit")
@@ -3909,36 +4509,46 @@ def _build_x2t_patches(
     c4.pop(0x00A)
     c4.adds_imm8(1, 7); c4.adds_imm3(3, 3, 1); c4.cmp_imm(3, 4); c4.blo("dm_dlp")
     c4.label("dm_ddn")
-    c4.cmp_imm(6, 0); c4.beq("dm_done")
+    c4.cmp_imm(6, 0); c4.beq("dm_done1")
     c4.movs(0, 1); c4.movs(1, 34); c4.movs(2, 0x40); c4.bl("dm_emit")
     c4.movs(0, 2); c4.movs(1, 41); c4.movs(2, 0); c4.bl("dm_emit")
     c4.movs(0, 2); c4.movs(1, 48); c4.movs(2, 0x40); c4.bl("dm_emit")
     c4.movs(0, 2); c4.movs(1, 51); c4.mov(2, 6); c4.bl("dm_emit")
-    c4.b("dm_done")
+    c4.label("dm_done1")
+    c4.pop(0x1F0)
 
-    # 1/1024（精确 1px 字符间距：1/ 1 0 2 4 + 0 . x 全部无粘连且末像素 x+57 < x+58 零裁切）
-    c4.label("dm_1024")
+    # 1/1024 .. 1/8192（精确 1px 字符间距：x+0 '1', x+5 '/', x+9/16/23/30 四位分母, x+37 '+' x+43 '0' x+49 '.' x+52 rem，末像素 x+57 < x+58 零裁切）
+    c4.label("dm_4dig")
     c4.movs(0, 0); c4.movs(1, 0); c4.movs(2, 1); c4.bl("dm_emit")
     c4.movs(0, 1); c4.movs(1, 5); c4.movs(2, 0x3E); c4.bl("dm_emit")
-    c4.movs(0, 2); c4.movs(1, 9); c4.movs(2, 1); c4.bl("dm_emit")
-    c4.movs(0, 2); c4.movs(1, 15); c4.movs(2, 0); c4.bl("dm_emit")
-    c4.movs(0, 2); c4.movs(1, 22); c4.movs(2, 2); c4.bl("dm_emit")
-    c4.movs(0, 2); c4.movs(1, 29); c4.movs(2, 4); c4.bl("dm_emit")
+    c4.lsls(7, 7, 2); c4.adr(0, "den_tbl"); c4.adds_reg(7, 0, 7)
+    c4.movs(0, 2); c4.movs(1, 9);  c4.ldrb_imm(2, 7, 0); c4.bl("dm_emit")
+    c4.movs(0, 2); c4.movs(1, 16); c4.ldrb_imm(2, 7, 1); c4.bl("dm_emit")
+    c4.movs(0, 2); c4.movs(1, 23); c4.ldrb_imm(2, 7, 2); c4.bl("dm_emit")
+    c4.movs(0, 2); c4.movs(1, 30); c4.ldrb_imm(2, 7, 3); c4.bl("dm_emit")
     c4.cmp_imm(6, 0); c4.beq("dm_done")
-    c4.movs(0, 1); c4.movs(1, 36); c4.movs(2, 0x40); c4.bl("dm_emit")
-    c4.movs(0, 2); c4.movs(1, 42); c4.movs(2, 0); c4.bl("dm_emit")
+    c4.movs(0, 1); c4.movs(1, 37); c4.movs(2, 0x40); c4.bl("dm_emit")
+    c4.movs(0, 2); c4.movs(1, 43); c4.movs(2, 0); c4.bl("dm_emit")
     c4.movs(0, 2); c4.movs(1, 49); c4.movs(2, 0x40); c4.bl("dm_emit")
     c4.movs(0, 2); c4.movs(1, 52); c4.mov(2, 6); c4.bl("dm_emit")
     c4.b("dm_done")
 
-    # ---- 小数模式（10.1 / 10.0 / 9.9 .. 0.0）----
+    # ---- 小数模式（10.3 / 10.1 / 10.0 / 9.9 .. 0.0 .. -3.0）----
     c4.label("dm_dec")
     c4.cmp_imm(6, 0xFE); c4.bne("dm_dec_n")
-    c4.movs(7, 10); c4.movs(6, 1); c4.b("dm_dec10")
+    c4.movs(7, 10); c4.movs(6, od_digit); c4.b("dm_dec10")
     c4.label("dm_dec_n")
-    c4.cmp_imm(6, 0x64); c4.bls("dm_dok"); c4.movs(6, 0x64)
+    c4.cmp_imm(6, max_pwr_code); c4.bls("dm_dok"); c4.movs(6, max_pwr_code)
     c4.label("dm_dok")
+    if max_pwr_code > 100:
+        c4.cmp_imm(6, 100); c4.bhi("dm_dneg")
     c4.movs(0, 100); c4.subs_reg(6, 0, 6)
+    if max_pwr_code > 100:
+        c4.b("dm_div2_init")
+        c4.label("dm_dneg")
+        c4.subs_imm8(6, 100)
+        c4.movs(0, 2); c4.movs(1, 5); c4.movs(2, 0x3E); c4.bl("dm_emit")
+    c4.label("dm_div2_init")
     c4.movs(7, 0)
     c4.label("dm_div2")
     c4.cmp_imm(6, 10); c4.blo("dm_div2d")
@@ -3983,8 +4593,8 @@ def _build_x2t_patches(
     _pad_nop(c4_pad, dpm_cap)
     patches.append((
         spec.x2t_dpm_start, (dpm_cap, bytes.fromhex(spec.x2t_dpm_prefix_hex)), bytes(c4_pad),
-        "draw_power_main 原地重写（1.1/1, 1/1, 1/2..1/512, 1/1024, +0.x, 小数 10.1..0.0，%d/%d B）"
-        % (len(c4_bytes), dpm_cap),
+        "draw_power_main 原地重写（%s..1/1..1/%s, +0.x, 小数同步，%d/%d B）"
+        % (od_label, min_pwr_key, len(c4_bytes), dpm_cap),
     ))
 
     # =========================================================================
@@ -4053,15 +4663,24 @@ def _build_x2t_patches(
         _t_bl(spec.x2t_group_draw_bl, c1_lbls["draw_group_opt2_hook"]),
         "C.Fn GROUP 绘制点 -> 追加第 3 选项 y=1 '16(0-F)'",
     ))
-    # 7) C.Fn 光标上限 +1 与 inc/dec 值调节钩子
+    # 7) C.Fn 光标上限（+KEY +SAVE +LOAD）与 inc/dec/SET 值调节钩子
+    cmax_new = (key_idx + 2) if preset_info is not None else key_idx
     patches.append((
-        spec.x2t_inc_cmax_addr, bytes([key_idx - 1]), bytes([key_idx]),
-        "C.Fn CW 光标上限 %d -> %d（包含独立 KEY 项）" % (key_idx - 1, key_idx),
+        spec.x2t_inc_cmax_addr, bytes([key_idx - 1]), bytes([cmax_new]),
+        "C.Fn CW 光标上限 %d -> %d（包含独立 KEY%s）"
+        % (key_idx - 1, cmax_new, " 与预设 SAVE/LOAD" if preset_info is not None else ""),
     ))
     patches.append((
-        spec.x2t_dec_cmax_addr, bytes([key_idx - 1]), bytes([key_idx]),
-        "C.Fn CCW 光标回绕 %d -> %d（包含独立 KEY 项）" % (key_idx - 1, key_idx),
+        spec.x2t_dec_cmax_addr, bytes([key_idx - 1]), bytes([cmax_new]),
+        "C.Fn CCW 光标回绕 %d -> %d（包含独立 KEY%s）"
+        % (key_idx - 1, cmax_new, " 与预设 SAVE/LOAD" if preset_info is not None else ""),
     ))
+    if preset_info is not None:
+        patches.append((
+            set_hook, bytes.fromhex("0a2912d0"),
+            _t_bl(set_hook, c5_lbls["preset_set_hook"]),
+            "C.Fn SET 确认钩子 -> BL preset_set_hook（SAVE/LOAD 读写独立 2KB 预设页，原厂 DIST 100%% 保留）",
+        ))
     patches.append((
         spec.x2t_inc_cmp_addr, bytes.fromhex(spec.x2t_inc_orig_hex),
         _t_bl(spec.x2t_inc_cmp_addr, c1_lbls["cfn_inc_hook"]),
@@ -4074,12 +4693,21 @@ def _build_x2t_patches(
         spec.x2t_dec_hook_addr, dec_orig, bytes(dec_new),
         "C.Fn CCW 调节 -> BL cfn_dec_hook（KEY 切换即时刷新 SYNC/AR PHY，GROUP 允许至 2）",
     ))
-    # 8) 开机校验 boot_validate（功率 0x50->0xFE 保留 1/1024 与 1.1/1，仍重置 0xFF；settings 循环保留 GROUP=2/KEY/Epoch）
-    patches.append((
-        spec.x2t_bv_pwr_addr, bytes.fromhex(spec.x2t_bv_pwr_orig_hex),
-        bytes.fromhex(spec.x2t_bv_pwr_new_hex),
-        "开机功率校验上限 0x50 -> 0xFE（保留 1/1024 与 1.1/1 掉电记忆，仍重置空白 Flash 0xFF）",
-    ))
+    # 8) 开机校验 boot_validate（功率 0x50 -> 0xFE/max_pwr_code，保留 1/256..1/8192 与 1.1/1..1.3/1，仍重置 0xFF；settings 循环保留 GROUP=2/KEY/Epoch）
+    bv_lim = 0xFE if overdrive_en else max_pwr_code
+    bv_pwr_orig = bytes.fromhex(spec.x2t_bv_pwr_orig_hex)
+    bv_pwr_new = bytearray(bv_pwr_orig)
+    if len(bv_pwr_new) == 2:
+        bv_pwr_new[0] = bv_lim
+    else:
+        assert len(bv_pwr_new) == 4 and bv_pwr_new[2] == 0x50
+        bv_pwr_new[2] = bv_lim
+    if bytes(bv_pwr_new) != bv_pwr_orig:
+        patches.append((
+            spec.x2t_bv_pwr_addr, bv_pwr_orig, bytes(bv_pwr_new),
+            "开机功率校验上限 0x50 -> 0x%02X（保留 1/%s%s 掉电记忆，仍重置空白 Flash 0xFF）"
+            % (bv_lim, min_pwr_key, " 与 %s" % od_label if overdrive_en else ""),
+        ))
     bv_orig = bytes.fromhex(spec.x2t_bv_orig_hex)
     bv_new = bytearray(_t_bl(spec.x2t_bv_start, c1_lbls["bv_validate_hook"]))
     _pad_nop(bv_new, len(bv_orig))
@@ -4091,21 +4719,24 @@ def _build_x2t_patches(
     patches.append((
         spec.x2t_psc_start, bytes.fromhex(spec.x2t_psc_orig_hex),
         _t_b_n(spec.x2t_psc_start, spec.x2t_psc_target),
-        "主循环 STEP=1/128 功率钳位 -> 跳过，保留 1/256..1/1024 与 1.1/1",
+        "主循环 STEP=1/128 功率钳位 -> 跳过，保留 1/%s 与 %s" % (min_pwr_key, od_label),
     ))
     for da_addr, da_orig_hex in spec.x2t_dec_all_min:
         da_orig = bytes.fromhex(da_orig_hex)
-        patches.append((
-            da_addr, da_orig, bytes([0x64, da_orig[1]]),
-            "DEC ALL 最小功率下限 0x%02X -> 0x64(1/1024)" % da_orig[0],
-        ))
-    for ia_addr, ia_orig_hex in spec.x2t_inc_all_max:
-        ia_orig = bytes.fromhex(ia_orig_hex)
-        patches.append((
-            ia_addr, ia_orig, bytes([0xFE, ia_orig[1]]),
-            "INC ALL 最大功率上限 0x%02X -> 0xFE(1.1/1)" % ia_orig[0],
-        ))
-    # 9b) C.Fn STEP 菜单文字同步更新：1/256(或1/512) -> 1/024，2.0(或1.0) -> 0.0
+        da_new = bytes([max_pwr_code, da_orig[1]])
+        if da_new != da_orig:
+            patches.append((
+                da_addr, da_orig, da_new,
+                "DEC ALL 最小功率下限 0x%02X -> 0x%02X(1/%s)" % (da_orig[0], max_pwr_code, min_pwr_key),
+            ))
+    if overdrive_en:
+        for ia_addr, ia_orig_hex in spec.x2t_inc_all_max:
+            ia_orig = bytes.fromhex(ia_orig_hex)
+            patches.append((
+                ia_addr, ia_orig, bytes([0xFE, ia_orig[1]]),
+                "INC ALL 最大功率上限 0x%02X -> 0xFE(%s)" % (ia_orig[0], od_label),
+            ))
+    # 9b) C.Fn STEP 菜单文字同步更新（按最低功率下限更新 3 位分母与小数提示）
     _X2T_STEP_UI = {
         "x2tc":     ((0x08006C44, 0x08006C50, 0x08006C5C), (0x08006D1A, 0x08006D26, 0x08006D32), 0x08006D44),
         "x2ts":     ((0x08004B9A, 0x08004BA6, 0x08004BB2), (0x08004C30, 0x08004C3C, 0x08004C4E), 0x08004C7E),
@@ -4118,21 +4749,32 @@ def _build_x2t_patches(
         "x2to":     ((0x08004840, 0x0800484C, 0x08004858), (0x080048D6, 0x080048E2, 0x080048F4), 0x08004924),
         "x2tp":     ((0x080046A8, 0x080046B4, 0x080046C0), (0x0800473E, 0x0800474A, 0x0800475C), 0x0800478C),
     }
+    _X2T_STEP_DIGITS = {
+        "256":  (2, 5, 6, 2),
+        "512":  (5, 1, 2, 1),
+        "1024": (0, 2, 4, 0),
+        "2048": (0, 4, 8, 1),
+        "4096": (0, 9, 6, 2),
+        "8192": (1, 9, 2, 3),
+    }
     step_ui = _X2T_STEP_UI.get(spec.device_id)
     if step_ui is not None:
         (f3_0, f3_1, f3_2), (f1_0, f1_1, f1_2), dec_a = step_ui
+        d0, d1, d2, dd = _X2T_STEP_DIGITS[min_pwr_key]
         if spec.x2t_is_9step:
-            for (a0, a1, a2), lbl in (((f3_0, f3_1, f3_2), "0.3"), ((f1_0, f1_1, f1_2), "0.1")):
-                patches.append((a0, bytes.fromhex("0522"), bytes.fromhex("0022"), f"C.Fn STEP 1/512 {lbl} -> 1/024 (百位 5->0)"))
-                patches.append((a1, bytes.fromhex("0122"), bytes.fromhex("0222"), f"C.Fn STEP 1/512 {lbl} -> 1/024 (十位 1->2)"))
-                patches.append((a2, bytes.fromhex("1a46"), bytes.fromhex("0422"), f"C.Fn STEP 1/512 {lbl} -> 1/024 (个位 2->4)"))
-            patches.append((dec_a, bytes.fromhex("0122"), bytes.fromhex("0022"), "C.Fn STEP 1.0(0.1) -> 0.0(0.1)"))
+            orig_t = (bytes.fromhex("0522"), bytes.fromhex("0122"), bytes.fromhex("1a46"))
+            orig_d = bytes.fromhex("0122")
         else:
-            for (a0, a1, a2), lbl in (((f3_0, f3_1, f3_2), "0.3"), ((f1_0, f1_1, f1_2), "0.1")):
-                patches.append((a0, bytes.fromhex("1a46"), bytes.fromhex("0022"), f"C.Fn STEP 1/256 {lbl} -> 1/024 (百位 2->0)"))
-                patches.append((a1, bytes.fromhex("0522"), bytes.fromhex("0222"), f"C.Fn STEP 1/256 {lbl} -> 1/024 (十位 5->2)"))
-                patches.append((a2, bytes.fromhex("0622"), bytes.fromhex("0422"), f"C.Fn STEP 1/256 {lbl} -> 1/024 (个位 6->4)"))
-            patches.append((dec_a, bytes.fromhex("1a46"), bytes.fromhex("0022"), "C.Fn STEP 2.0(0.1) -> 0.0(0.1)"))
+            orig_t = (bytes.fromhex("1a46"), bytes.fromhex("0522"), bytes.fromhex("0622"))
+            orig_d = bytes.fromhex("1a46")
+        new_t = (bytes([d0, 0x22]), bytes([d1, 0x22]), bytes([d2, 0x22]))
+        new_d = bytes([dd, 0x22])
+        for (a0, a1, a2), lbl in (((f3_0, f3_1, f3_2), "0.3"), ((f1_0, f1_1, f1_2), "0.1")):
+            for addr_i, o_b, n_b, pos in ((a0, orig_t[0], new_t[0], "百位"), (a1, orig_t[1], new_t[1], "十位"), (a2, orig_t[2], new_t[2], "个位")):
+                if n_b != o_b:
+                    patches.append((addr_i, o_b, n_b, f"C.Fn STEP {lbl} -> 1/{d0}{d1}{d2} ({pos})"))
+        if new_d != orig_d:
+            patches.append((dec_a, orig_d, new_d, f"C.Fn STEP 小数下限 -> {dd}.0(0.1)"))
     # 10) 16 组全套挂钩（DEC/INC 组范围、拨盘平滑 16 组滚动、SET 选中、RF 轮询/同步、第 2 行 F 组高亮）
     patches.append((
         spec.x2t_dec_gr[0], bytes.fromhex(spec.x2t_dec_gr[1]),
@@ -4216,7 +4858,7 @@ def _compute_patches(
     anti_replay, tx_id = _parse_ar_options(spec, options)
 
     if spec.x2t_enabled:
-        patches.extend(_build_x2t_patches(spec, key, anti_replay, tx_id))
+        patches.extend(_build_x2t_patches(spec, key, anti_replay, tx_id, options=options))
         for vaddr, vorig, vnew, vdesc in spec.ver_patches:
             patches.append((vaddr, bytes.fromhex(vorig), bytes.fromhex(vnew), vdesc))
         for eaddr, eorig, enew, edesc in spec.extra_patches:
@@ -4254,7 +4896,7 @@ def _compute_patches(
             % spec.hook_addr,
         ))
         if spec.xpro_kind:
-            patches.extend(_build_xpro_patches(spec, key, anti_replay, tx_id))
+            patches.extend(_build_xpro_patches(spec, key, anti_replay, tx_id, options=options))
 
     elif spec.profile == "cm4_cfn":
         orig_sync = bytes.fromhex(spec.orig_sync_hex)
@@ -4611,11 +5253,44 @@ def _compute_patches(
     else:
         raise ValueError("未知 profile: %r" % (spec.profile,))
 
-    # 通用版本与附加原地补丁（所有架构共用）
+    # 通用版本与附加原地补丁（所有架构共用；XPro II 按 min_power/overdrive_level 动态适配功率边界补丁）
     for vaddr, vorig, vnew, vdesc in spec.ver_patches:
         patches.append((vaddr, bytes.fromhex(vorig), bytes.fromhex(vnew), vdesc))
-    for eaddr, eorig, enew, edesc in spec.extra_patches:
-        patches.append((eaddr, bytes.fromhex(eorig), bytes.fromhex(enew), edesc))
+    if spec.xpro_kind == "xpro2":
+        min_pwr_key, max_pwr_code, _, od_level, overdrive_en = _parse_power_options(spec, options)
+        od_label = "1.3/1" if od_level == "1.3" else ("1.1/1" if od_level == "1.1" else "1/1")
+        for eaddr, eorig, enew, edesc in spec.extra_patches:
+            if eorig == "02e0502700e05a27":
+                dyn_new = bytes([max_pwr_code, 0x27, 0x00, 0xBF, max_pwr_code, 0x27, max_pwr_code, 0x27])
+                patches.append((
+                    eaddr, bytes.fromhex(eorig), dyn_new,
+                    "最低功率下限扩展至 1/%s(0x%02X)（%s）" % (min_pwr_key, max_pwr_code, edesc),
+                ))
+            elif eorig == "002a":
+                if overdrive_en:
+                    patches.append((
+                        eaddr, bytes.fromhex(eorig), bytes.fromhex("fe2a"),
+                        "ALL 群控递增上限由 1/1(0x00) 扩展至 %s(0xFE)" % od_label,
+                    ))
+            elif eorig == "5a2b":
+                if max_pwr_code != 0x5A:
+                    patches.append((
+                        eaddr, bytes.fromhex("5a2b01d95a23"),
+                        bytes([max_pwr_code, 0x2B, 0x01, 0xD9, max_pwr_code, 0x23]),
+                        "功率校验与钳位上限 1/512(0x5A) -> 1/%s(0x%02X)" % (min_pwr_key, max_pwr_code),
+                    ))
+            elif eorig == "5a29":
+                if max_pwr_code != 0x5A:
+                    patches.append((
+                        eaddr, bytes.fromhex("5a2901d95a21"),
+                        bytes([max_pwr_code, 0x29, 0x01, 0xD9, max_pwr_code, 0x21]),
+                        "功率校验与钳位上限 1/512(0x5A) -> 1/%s(0x%02X)" % (min_pwr_key, max_pwr_code),
+                    ))
+            else:
+                patches.append((eaddr, bytes.fromhex(eorig), bytes.fromhex(enew), edesc))
+    else:
+        for eaddr, eorig, enew, edesc in spec.extra_patches:
+            patches.append((eaddr, bytes.fromhex(eorig), bytes.fromhex(enew), edesc))
 
     return patches
 
@@ -5053,7 +5728,11 @@ def _run_unicorn_suite(
             % ("OFF/ON/AR" if anti_replay else "OFF/ON", "" if cfn_ok else " 失败: " + "; ".join(cfn_det)),
         ))
 
-        # 4d) 全功率步进 1/1024..1/512..1/1..1.1/1（绝不跳过 1/1）+ draw_power_main 真实像素无裁切实测
+        # 4d) 全功率步进 1/256..1/8192 .. 1/1 .. 1.1/1..1.3/1（绝不跳过 1/1）+ draw_power_main 真实像素无裁切实测
+        min_pwr_key, max_pwr_code, max_s3_idx, od_level, overdrive_en = _parse_power_options(spec, options)
+        min_s3_idx = 0 if overdrive_en else 1
+        step3_want = _XPRO_STEP3_TBL_8192[min_s3_idx:max_s3_idx + 1]
+        od_label = "1.3/1" if od_level == "1.3" else ("1.1/1" if od_level == "1.1" else "1/1")
         pwr_ok = True
         pwr_det: list[str] = []
         m_st, _ = make_emu(patched_payload, rf_stubs)
@@ -5067,13 +5746,36 @@ def _run_unicorn_suite(
             m_st.emu_start(spec.x2t_step_fn | 1, sentinel, count=5000)
             return m_st.reg_read(UC_ARM_REG_R0) & 0xFF
 
+        # 0.3 档完整上下行遍历
+        up_chain = [max_pwr_code]
+        for _ in range(45):
+            nxt = call_step(0, 0, up_chain[-1])
+            if nxt == up_chain[-1]:
+                break
+            up_chain.append(nxt)
+        dn_chain = [0xFE if overdrive_en else 0x00]
+        for _ in range(45):
+            nxt = call_step(0, 1, dn_chain[-1])
+            if nxt == dn_chain[-1]:
+                break
+            dn_chain.append(nxt)
+        if up_chain != list(reversed(step3_want)) or dn_chain != list(step3_want):
+            pwr_ok = False
+            pwr_det.append("0.3 chain mismatch up=%r dn=%r" % (up_chain[-4:], dn_chain[:4]))
+
         step01 = 3 if spec.x2t_is_9step else 2
-        for sm, d_dir, cin, want in (
-            (0, 0, 0x64, 0x61), (0, 0, 0x5A, 0x57), (0, 0, 0x03, 0x00), (0, 0, 0x00, 0xFE), (0, 0, 0xFE, 0xFE),
-            (0, 1, 0xFE, 0x00), (0, 1, 0x00, 0x03), (0, 1, 0x5A, 0x5D), (0, 1, 0x61, 0x64), (0, 1, 0x64, 0x64),
-            (step01, 0, 0x64, 0x63), (step01, 0, 0x5A, 0x59), (step01, 0, 0x01, 0x00), (step01, 0, 0x00, 0xFE), (step01, 0, 0xFE, 0xFE),
-            (step01, 1, 0xFE, 0x00), (step01, 1, 0x00, 0x01), (step01, 1, 0x63, 0x64), (step01, 1, 0x64, 0x64),
-        ):
+        top_code = 0xFE if overdrive_en else 0x00
+        s01_cases = [
+            (step01, 0, max_pwr_code, max_pwr_code - 1),
+            (step01, 0, 0x01, 0x00),
+            (step01, 0, 0x00, top_code),
+            (step01, 0, 0xFE, top_code),
+            (step01, 1, 0xFE, 0x00),
+            (step01, 1, 0x00, 0x01),
+            (step01, 1, max_pwr_code - 1, max_pwr_code),
+            (step01, 1, max_pwr_code, max_pwr_code),
+        ]
+        for sm, d_dir, cin, want in s01_cases:
             got = call_step(sm, d_dir, cin)
             if got != want:
                 pwr_ok = False
@@ -5094,30 +5796,48 @@ def _run_unicorn_suite(
             return bytes(m_dm.mem_read(spec.x2t_fb_addr, 1280))
 
         dec_m = 6 if spec.x2t_is_9step else 4
-        fb_11 = call_dpm(step01, 0xFE, 0)
+        fb_od = call_dpm(step01, 0xFE, 0)
         fb_1 = call_dpm(step01, 0x00, 0)
-        fb_512 = call_dpm(step01, 0x5A, 0)
-        fb_1024 = call_dpm(step01, 0x64, 0)
-        fb_1024p3 = call_dpm(step01, 0x61, 1)
-        fb_d101 = call_dpm(dec_m, 0xFE, 0)
+        fb_256 = call_dpm(step01, 0x50, 0)
+        fb_min = call_dpm(step01, max_pwr_code, 0)
+        fb_minp3 = call_dpm(step01, max_pwr_code - 3, 1)
+        fb_dod = call_dpm(dec_m, 0xFE, 0)
         fb_d100 = call_dpm(dec_m, 0x00, 0)
-        fb_d00 = call_dpm(dec_m, 0x64, 0)
+        fb_dmin = call_dpm(dec_m, max_pwr_code, 0)
         # 校验每页列 106..159 全 0（绝不越过右边界 x=106 裁切！）
         def has_clip(fb: bytes) -> bool:
             return any(fb[pg * 160 + col] != 0 for pg in range(8) for col in range(106, 160))
 
-        for nm, fbx in (("1.1/1", fb_11), ("1/1", fb_1), ("1/512", fb_512), ("1/1024", fb_1024),
-                        ("1/1024+0.3", fb_1024p3), ("10.1", fb_d101), ("10.0", fb_d100), ("0.0", fb_d00)):
+        check_fbs = [
+            (od_label, fb_od), ("1/1", fb_1), ("1/256", fb_256), ("1/" + min_pwr_key, fb_min),
+            ("1/%s+0.3" % min_pwr_key, fb_minp3), ("dec_od", fb_dod), ("10.0", fb_d100), ("dec_min", fb_dmin),
+        ]
+        if max_pwr_code > 0x64:
+            fb_1024 = call_dpm(step01, 0x64, 0)
+            fb_d00 = call_dpm(dec_m, 0x64, 0)
+            check_fbs.extend([("1/1024", fb_1024), ("0.0", fb_d00)])
+            if fb_min == fb_1024 or fb_dmin == fb_d00:
+                pwr_ok = False
+                pwr_det.append("dpm 8192/neg-dec not distinct from 1/1024/0.0")
+        for nm, fbx in check_fbs:
             if not any(fbx) or has_clip(fbx):
                 pwr_ok = False
                 pwr_det.append("dpm(%s) empty=%s clip=%s" % (nm, not any(fbx), has_clip(fbx)))
-        if fb_11 == fb_1 or fb_1024 == fb_512 or fb_d101 == fb_d100 or fb_d100 == fb_d00:
+        if overdrive_en:
+            if fb_od == fb_1 or fb_dod == fb_d100:
+                pwr_ok = False
+                pwr_det.append("dpm overdrive not distinct from 1/1")
+        else:
+            if fb_od != fb_1 or fb_dod != fb_d100:
+                pwr_ok = False
+                pwr_det.append("dpm off-overdrive 0xFE did not match 1/1")
+        if fb_d100 == fb_dmin:
             pwr_ok = False
-            pwr_det.append("dpm renders not distinct")
+            pwr_det.append("dpm dec min equals 10.0")
         results.append((
             pwr_ok,
-            "Unicorn 全功率步进与像素渲染（1/1024..1/512..1/1..1.1/1 与小数 0.0..10.1，绝不跳过 1/1，零右边界裁切）%s"
-            % ("" if pwr_ok else " 失败: " + "; ".join(pwr_det[:3])),
+            "Unicorn 全功率步进与像素渲染（1/%s..1/1..%s 与小数同步，绝不跳过 1/1，零右边界裁切）%s"
+            % (min_pwr_key, od_label, "" if pwr_ok else " 失败: " + "; ".join(pwr_det[:3])),
         ))
 
         # 4e) 16 组模式（GROUP=2: 16(0-F)）全套钩子 + 0xA9 原始功率透传实测
@@ -5272,6 +5992,205 @@ def _run_unicorn_suite(
                 ar_ok,
                 "Unicorn X2T 12B SPECK-64/128 抗重放发射端到端实测（TX_ID=%d，白化/8B前导/频偏/960us/Epoch掉电递增/WriteReg锁定/OFF回退）%s"
                 % (tx_id, "" if ar_ok else " 失败: " + "; ".join(ar_det[:3])),
+            ))
+
+        # 4g) 5 槽位预设保存/读取全链仿真（unpack_fn 比特等价 + 虚拟 NOR Flash 隔离擦写 + AR_Epoch/KEY 保护 + CC2500 同步 + Page 5 SAVE/LOAD 渲染）
+        p_info = _X2T_PRESET_TABLE.get(spec.device_id)
+        if p_info is not None:
+            (u_fn, _u_end, _u_pref, saved_buf, _pack_buf, p_mcu,
+             f_unlock, f_erase, f_prog, f_lock, p_base, p_sethook, _u_segs) = p_info
+            save_idx = key_idx + 1
+            load_idx = key_idx + 2
+            slot_ram = spec.x2t_ar_ctr_addr + 4
+            pr_ok = True
+            pr_det: list[str] = []
+
+            # (1) 压缩版 unpack_fn vs 原厂 unpack_fn 整片 RAM 100% 比特等价
+            if orig_payload is not None:
+                tb = bytes((i * 53 + 17) & 0xFF for i in range(220))
+                mu_uo, _ = make_emu(orig_payload, rf_stubs)
+                mu_un, _ = make_emu(patched_payload, rf_stubs)
+                for m_u in (mu_uo, mu_un):
+                    m_u.mem_write(spec.x2t_ram_base, b"\x00" * 4096)
+                    m_u.mem_write(saved_buf, tb)
+                    m_u.reg_write(UC_ARM_REG_SP, stack_top)
+                    m_u.reg_write(UC_ARM_REG_LR, sentinel | 1)
+                    m_u.emu_start(u_fn | 1, sentinel, count=60000)
+                if bytes(mu_uo.mem_read(spec.x2t_ram_base, 4096)) != bytes(mu_un.mem_read(spec.x2t_ram_base, 4096)):
+                    pr_ok = False
+                    pr_det.append("unpack_fn 与原厂 RAM 存在字节差异")
+
+            # (2) 虚拟 NOR Flash 5 槽位隔离保存/读取 + AR_Epoch/KEY 保护 + CC2500 CH/SYNC 刷新
+            mu_pr, ev_pr = make_emu(patched_payload, rf_stubs)
+            mu_pr.mem_write(p_base, b"\xFF" * (5 * 0x800))
+            stock_cfg_page = 0x0803F000 if p_base >= 0x08030000 else 0x0801F000
+            canary_4k = b"\xAA\x55" * 2048
+            mu_pr.mem_write(stock_cfg_page, canary_4k)
+
+            f_state = {"unlocked": False, "erased": [], "prog_cnt": 0, "oob": False}
+            for fa in (f_unlock, f_erase, f_prog, f_lock):
+                mu_pr.mem_write(fa, b"\x70\x47")
+
+            def on_x2t_flash(uc, addr, sz, ud):
+                if addr == f_unlock:
+                    f_state["unlocked"] = True
+                    uc.reg_write(UC_ARM_REG_R0, 0)
+                elif addr == f_lock:
+                    f_state["unlocked"] = False
+                    uc.reg_write(UC_ARM_REG_R0, 0)
+                elif addr == f_erase:
+                    if p_mcu == "g0":
+                        pg_addr = 0x08000000 + ((uc.reg_read(UC_ARM_REG_R0) & 0xFF) * 0x800)
+                    elif p_mcu == "f0":
+                        if not f_state["unlocked"]:
+                            f_state["oob"] = True
+                        init_ptr = uc.reg_read(UC_ARM_REG_R0)
+                        pg_addr = struct.unpack_from("<I", uc.mem_read(init_ptr + 4, 4), 0)[0]
+                    else:
+                        if not f_state["unlocked"]:
+                            f_state["oob"] = True
+                        pg_addr = uc.reg_read(UC_ARM_REG_R0)
+                    if not (p_base <= pg_addr < p_base + 5 * 0x800) or (pg_addr & 0x7FF):
+                        f_state["oob"] = True
+                    else:
+                        uc.mem_write(pg_addr, b"\xFF" * 0x800)
+                        f_state["erased"].append(pg_addr)
+                    uc.reg_write(UC_ARM_REG_R0, 0)
+                elif addr == f_prog:
+                    if not f_state["unlocked"]:
+                        f_state["oob"] = True
+                    if p_mcu == "g0":
+                        dst = uc.reg_read(UC_ARM_REG_R1)
+                        w = struct.pack("<II", uc.reg_read(UC_ARM_REG_R2), uc.reg_read(UC_ARM_REG_R3))
+                    elif p_mcu == "f0":
+                        dst = uc.reg_read(UC_ARM_REG_R1)
+                        w = struct.pack("<I", uc.reg_read(UC_ARM_REG_R2))
+                    else:
+                        dst = uc.reg_read(UC_ARM_REG_R0)
+                        w = struct.pack("<I", uc.reg_read(UC_ARM_REG_R1))
+                    if not (p_base <= dst and dst + len(w) <= p_base + 5 * 0x800):
+                        f_state["oob"] = True
+                    else:
+                        cur_b = bytes(uc.mem_read(dst, len(w)))
+                        uc.mem_write(dst, bytes(a & b for a, b in zip(cur_b, w)))
+                        f_state["prog_cnt"] += 1
+                    uc.reg_write(UC_ARM_REG_R0, 0)
+
+            mu_pr.hook_add(UC_HOOK_CODE, on_x2t_flash)
+
+            # 定位 MPwr[0..15] / Mode[0..15] / FEC[0..15] 相对 settings_base 偏移
+            mpwr_base = settings_base - 0x30
+            mode_base = settings_base - 0x40
+            fec_base = settings_base - 0x20
+
+            # 通过 preset_set_hook (r1=save_idx) 将第 1 组场景存入 P1(slot=0)（覆盖 max_pwr_code 与 top_code）
+            mu_pr.mem_write(slot_ram, bytes([0]))
+            mu_pr.mem_write(mode_base, bytes([1, 1, 0, 2, 2, 1] + [2] * 10))
+            mu_pr.mem_write(mpwr_base, bytes([max_pwr_code, top_code, 0x20, 0x50, 0x5A, 0x00] + [0x30] * 10))
+            mu_pr.mem_write(fec_base, bytes([0x09] * 16))
+            mu_pr.mem_write(ch_addr, bytes([11]))
+            mu_pr.mem_write(spec.id_addr, bytes([42]))
+            mu_pr.mem_write(spec.flag_addr, bytes([0, 0x01, 0x00]))
+            mu_pr.reg_write(UC_ARM_REG_SP, stack_top)
+            mu_pr.reg_write(UC_ARM_REG_R1, save_idx)
+            mu_pr.emu_start(p_sethook | 1, p_sethook + 4, count=120000)
+
+            # 修改 RAM 后再存入 P3(slot=2)
+            mu_pr.mem_write(slot_ram, bytes([2]))
+            mu_pr.mem_write(mpwr_base, bytes([0x10] * 16))
+            mu_pr.mem_write(ch_addr, bytes([3]))
+            mu_pr.mem_write(spec.id_addr, bytes([7]))
+            mu_pr.reg_write(UC_ARM_REG_SP, stack_top)
+            mu_pr.reg_write(UC_ARM_REG_R1, save_idx)
+            mu_pr.emu_start(p_sethook | 1, p_sethook + 4, count=120000)
+
+            # 推进 KEY=max_key, AR_Epoch=0x0042，篡改 RAM 后尝试加载空槽 P2(slot=1) -> 必须拒绝覆盖
+            mu_pr.mem_write(spec.flag_addr, bytes([max_key, 0x42, 0x00]))
+            mu_pr.mem_write(mpwr_base, bytes([0x33] * 16))
+            mu_pr.mem_write(slot_ram, bytes([1]))
+            mu_pr.reg_write(UC_ARM_REG_SP, stack_top)
+            mu_pr.reg_write(UC_ARM_REG_R1, load_idx)
+            mu_pr.emu_start(p_sethook | 1, p_sethook + 4, count=60000)
+            if bytes(mu_pr.mem_read(mpwr_base, 2)) != b"\x33\x33":
+                pr_ok = False
+                pr_det.append("空槽 P2 误覆盖 RAM")
+
+            # 加载 P1(slot=0)：断言 0x64(1/1024), 0xFE(1.1/1), CH=11, ID=42 精准恢复，KEY & AR_Epoch(0x0042) 0 回滚，且 CC2500 收到新 CH+SYNC!
+            ev_pr.clear()
+            mu_pr.mem_write(slot_ram, bytes([0]))
+            mu_pr.reg_write(UC_ARM_REG_SP, stack_top)
+            mu_pr.reg_write(UC_ARM_REG_R1, load_idx)
+            mu_pr.emu_start(p_sethook | 1, p_sethook + 4, count=120000)
+            got_mp = bytes(mu_pr.mem_read(mpwr_base, 6))
+            got_ch = mu_pr.mem_read(ch_addr, 1)[0]
+            got_id = mu_pr.mem_read(spec.id_addr, 1)[0]
+            got_f3 = bytes(mu_pr.mem_read(spec.flag_addr, 3))
+            wr_pr = {e[1]: e[2] for e in ev_pr if e[0] == "WriteReg"}
+            sv_pr = (wr_pr.get(4, -1) << 8) | wr_pr.get(5, -1)
+            want_sv_pr = common.private_sync(key, 42)
+            if (f_state["oob"] or f_state["erased"] != [p_base, p_base + 2 * 0x800]
+                    or bytes(mu_pr.mem_read(stock_cfg_page, 4096)) != canary_4k
+                    or got_mp != bytes([max_pwr_code, top_code, 0x20, 0x50, 0x5A, 0x00])
+                    or got_ch != 11 or got_id != 42
+                    or got_f3 != bytes([max_key, 0x42, 0x00])
+                    or sv_pr != want_sv_pr):
+                pr_ok = False
+                pr_det.append(
+                    "load P1 fail oob=%s er=%r mp=%s ch=%d id=%d f3=%s sv=0x%04X(want 0x%04X)"
+                    % (f_state["oob"], [hex(x) for x in f_state["erased"]], got_mp.hex(),
+                       got_ch, got_id, got_f3.hex(), sv_pr, want_sv_pr)
+                )
+
+            # (3) preset_set_hook 保留原厂 DIST (r1==10) 跳转至 set_hook + 0x2A
+            mu_pr.reg_write(UC_ARM_REG_SP, stack_top)
+            mu_pr.reg_write(UC_ARM_REG_R1, 10)
+            mu_pr.emu_start(p_sethook | 1, p_sethook + 0x2A, count=500)
+            if mu_pr.reg_read(UC_ARM_REG_PC) != p_sethook + 0x2A:
+                pr_ok = False
+                pr_det.append("DIST 分支跳转偏差 pc=0x%X" % mu_pr.reg_read(UC_ARM_REG_PC))
+
+            # (4) cfn_inc / cfn_dec 在 SAVE/LOAD 切槽 0->1->...->4->0 且 0 破坏 AR_Epoch
+            inc_r = UC_ARM_REG_R1 if spec.x2t_inc_item_r == 1 else UC_ARM_REG_R2
+            mu_pr.mem_write(slot_ram, bytes([4]))
+            mu_pr.mem_write(settings_base + save_idx, bytes([0x43]))  # 模拟原厂已先 +1 (原 0x42)
+            mu_pr.reg_write(UC_ARM_REG_SP, stack_top)
+            mu_pr.reg_write(inc_r, save_idx)
+            mu_pr.reg_write(UC_ARM_REG_R4, 0x43)
+            mu_pr.emu_start(spec.x2t_inc_cmp_addr | 1, spec.x2t_inc_cmp_addr + 4, count=5000)
+            if mu_pr.mem_read(slot_ram, 1)[0] != 0 or mu_pr.mem_read(settings_base + save_idx, 1)[0] != 0x42:
+                pr_ok = False
+                pr_det.append("cfn_inc preset slot=%d ep=0x%02X"
+                              % (mu_pr.mem_read(slot_ram, 1)[0], mu_pr.mem_read(settings_base + save_idx, 1)[0]))
+            dec_e = spec.x2t_dec_hook_addr + len(bytes.fromhex(spec.x2t_dec_orig_hex))
+            mu_pr.reg_write(UC_ARM_REG_SP, stack_top)
+            mu_pr.reg_write(UC_ARM_REG_R0, settings_base)
+            mu_pr.reg_write(UC_ARM_REG_R1, load_idx)
+            mu_pr.reg_write(UC_ARM_REG_R2, spec.x2t_cfn_max_tbl)
+            mu_pr.emu_start(spec.x2t_dec_hook_addr | 1, dec_e, count=5000)
+            if mu_pr.mem_read(slot_ram, 1)[0] != 4 or mu_pr.mem_read(settings_base + load_idx, 1)[0] != 0x00:
+                pr_ok = False
+                pr_det.append("cfn_dec preset slot=%d" % mu_pr.mem_read(slot_ram, 1)[0])
+
+            # (5) LCD 帧缓冲渲染：SAVE(已存 P1 OK) vs SAVE(空槽 P2 --)，零越界且像素可区分
+            def run_pr_fb(cur_v: int, sl_v: int) -> bytes:
+                mu_pr.mem_write(spec.x2t_fb_addr, b"\x00" * 1344)
+                mu_pr.mem_write(spec.x2t_cursor_addr, bytes([cur_v]))
+                mu_pr.mem_write(slot_ram, bytes([sl_v]))
+                mu_pr.reg_write(UC_ARM_REG_SP, stack_top)
+                mu_pr.reg_write(UC_ARM_REG_LR, sentinel | 1)
+                mu_pr.emu_start(spec.x2t_cfn_draw_fn | 1, sentinel, count=300000)
+                return bytes(mu_pr.mem_read(spec.x2t_fb_addr, 1344))
+
+            fb_p1 = run_pr_fb(save_idx, 0)
+            fb_p2 = run_pr_fb(load_idx, 1)
+            if any(fb_p1[1280:]) or any(fb_p2[1280:]) or not any(fb_p1[:1280]) or fb_p1 == fb_p2:
+                pr_ok = False
+                pr_det.append("preset LCD fb fail")
+
+            results.append((
+                pr_ok,
+                "Unicorn X2T 5 槽位预设(SAVE/LOAD P1..P5)全链实测（unpack 0 差异/独立 2KB 页隔离/空槽防覆盖/1/1024+1.1/1 还原/KEY+AR_Epoch 0 回滚/CC2500 刷新/Page 5 渲染）%s"
+                % ("" if pr_ok else " 失败: " + "; ".join(pr_det[:3])),
             ))
 
     elif spec.profile in ("cm0_cfn", "cm4_cfn"):
@@ -5553,7 +6472,13 @@ def _run_unicorn_suite(
                    "" if ui_ok else " 失败: " + "; ".join(ui_det[:4])),
             ))
 
-            # (4) 全功率步进 1/1024(0x64) <-> ... <-> 1/1(0x00) <-> 1.1/1(0xFE)（绝不跳过 1/1！）
+            # (4) 全功率步进（1/256..1/8192 <-> ... <-> 1/1 <-> 1.1/1..1.3/1，绝不跳过 1/1！）
+            min_pwr_key, max_pwr_code, max_s3_idx, od_level, overdrive_en = _parse_power_options(spec, options)
+            od_digit = 3 if od_level == "1.3" else (1 if od_level == "1.1" else 0)
+            min_s3_idx = 0 if overdrive_en else 1
+            step3_want = _XPRO_STEP3_TBL_8192[min_s3_idx:max_s3_idx + 1]
+            od_label = "1.3/1" if od_level == "1.3" else ("1.1/1" if od_level == "1.1" else "1/1")
+            top_code = 0xFE if overdrive_en else 0x00
             pwr_ok = True
             pwr_det = []
             def call_step(step_mode: int, dir_v: int, cur_v: int, dial_spd: int = 0) -> int:
@@ -5568,54 +6493,109 @@ def _run_unicorn_suite(
                 mu_s.emu_start(spec.xpro_step_fn | 1, sentinel, count=5000)
                 return mu_s.reg_read(UC_ARM_REG_R0) & 0xFF
 
-            # 0.3 档完整遍历（1/1024 <-> 1/1 <-> 1.1/1）
-            up_chain = [0x64]
-            for _ in range(35):
+            # 0.3 档完整遍历（1/min_pwr <-> 1/1 <-> od_label）
+            up_chain = [max_pwr_code]
+            for _ in range(45):
                 nxt = call_step(0, 0, up_chain[-1])
                 if nxt == up_chain[-1]:
                     break
                 up_chain.append(nxt)
-            dn_chain = [0xFE]
-            for _ in range(35):
+            dn_chain = [top_code]
+            for _ in range(45):
                 nxt = call_step(0, 1, dn_chain[-1])
                 if nxt == dn_chain[-1]:
                     break
                 dn_chain.append(nxt)
-            want_up = list(reversed(_XPRO_STEP3_TBL))
-            want_dn = list(_XPRO_STEP3_TBL)
+            want_up = list(reversed(step3_want))
+            want_dn = list(step3_want)
             if up_chain != want_up or dn_chain != want_dn:
                 pwr_ok = False
                 pwr_det.append("0.3阶梯不符 up=%r dn=%r" % (up_chain[-4:], dn_chain[:4]))
-            # 0.1 档：0x01 -> 0x00(1/1) -> 0xFE(1.1/1) -> 0x00(1/1) -> 0x01，且快速拨盘(10步)也不跳过 1/1！
+            # 0.1 档：0x01 -> 0x00(1/1) -> top_code -> 0x00(1/1) -> 0x01，且快速拨盘(10步)也不跳过 1/1！
             m01 = 2 if is_p else 3
             s_up1 = call_step(m01, 0, 0x01, 4)
             s_up2 = call_step(m01, 0, 0x00, 4)
             s_dn1 = call_step(m01, 1, 0xFE, 2)
-            s_dn2 = call_step(m01, 1, 0x63, 2)
+            s_dn2 = call_step(m01, 1, max_pwr_code - 1, 2)
+            s_dn3 = call_step(m01, 1, max_pwr_code, 2)
             s_fast = call_step(m01, 0, 0x05, 0x10)
-            if (s_up1, s_up2, s_dn1, s_dn2) != (0x00, 0xFE, 0x00, 0x64) or (not is_p and s_fast != 0x00):
+            if (s_up1, s_up2, s_dn1, s_dn2, s_dn3) != (0x00, top_code, 0x00, max_pwr_code, max_pwr_code) or (not is_p and s_fast != 0x00):
                 pwr_ok = False
-                pwr_det.append("0.1步进=%r fast=%r" % ((s_up1, s_up2, s_dn1, s_dn2), s_fast))
+                pwr_det.append("0.1步进=%r fast=%r" % ((s_up1, s_up2, s_dn1, s_dn2, s_dn3), s_fast))
+            # XPro II 开机功率校验 boot_pwr_ok 实测（保留 max_pwr_code & 0xFE[若开超频]，仍重置空白 Flash 0xFF）
+            bc_info = _XPRO2_BOOT_CLAMP.get(spec.device_id) if not is_p else None
+            if bc_info is not None:
+                bc_addr, _, bc_vr, bc_mr, bc_br, bc_ir = bc_info
+                reg_map_b = [UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3,
+                             UC_ARM_REG_R4, UC_ARM_REG_R5, UC_ARM_REG_R6, UC_ARM_REG_R7]
+                for in_p, want_p in (
+                    (max_pwr_code, max_pwr_code),
+                    (0xFE, 0xFE if overdrive_en else max_pwr_code),
+                    (0xFF, max_pwr_code),
+                ):
+                    mu_bc, _ = make_emu(patched_payload, rf_stubs)
+                    mp_a = spec.xpro_unpack_dsts[2]
+                    mu_bc.mem_write(mp_a, bytes([in_p]))
+                    mu_bc.reg_write(UC_ARM_REG_SP, stack_top)
+                    mu_bc.reg_write(reg_map_b[bc_vr], in_p)
+                    mu_bc.reg_write(reg_map_b[bc_mr], 0x46)
+                    mu_bc.reg_write(reg_map_b[bc_br], mp_a)
+                    mu_bc.reg_write(reg_map_b[bc_ir], 0)
+                    mu_bc.emu_start(bc_addr | 1, bc_addr + 6, count=5000)
+                    got_bc = mu_bc.mem_read(mp_a, 1)[0]
+                    if got_bc != want_p:
+                        pwr_ok = False
+                        pwr_det.append("boot_clamp(0x%02X)=0x%02X!=0x%02X" % (in_p, got_bc, want_p))
             results.append((
                 pwr_ok,
-                "Unicorn 全功率步进（1/1024[0x64]..1/512[0x5A]..1/1[0x00]..1.1/1[0xFE]，0.3/0.1/快拨均绝不跳过 1/1）%s"
-                % ("" if pwr_ok else " 失败: " + "; ".join(pwr_det)),
+                "Unicorn 全功率步进与开机校验（1/%s[0x%02X]..1/1[0x00]..%s，0.3/0.1/快拨均绝不跳过 1/1）%s"
+                % (min_pwr_key, max_pwr_code, od_label, "" if pwr_ok else " 失败: " + "; ".join(pwr_det)),
             ))
 
-            # (5) 真机功率 LCD 帧缓冲渲染（draw_power_main & draw_power_zoom：1.1/1, 1/512, 1/1024, 1/1024+0.3, 小数 10.1/0.0）
+            # (5) 真机功率 LCD 帧缓冲渲染（draw_power_main & draw_power_zoom：超频/1/1024..1/8192/+0.3/小数含负值 -3.0）
             dp_ok = True
             dp_det = []
             tot_dp_px = 0
-            # 主界面小字：检查 0xFE(1.1/1), 0x64(1/1024), 0x61(1/1024+0.3), 以及小数 10.1/0.0
+            dec_m_xp = 4 if is_p else 6
+            want_dm_od = [1, 0x40, od_digit, 0x44, 1] if overdrive_en else [1, 0x44, 1]
+            want_dz_od = [1, 0x0C, od_digit, 0x0D, 1] if overdrive_en else [1, 0x0D, 1]
             dm_cases = [
-                (0, 0xFE, [1, 0x40, 1, 0x44, 1]),
-                (0, 0x64, [1, 0x44, 1, 0, 2, 4]),
-                (0, 0x61, [1, 0x44, 1, 0, 2, 4, 0x43, 0, 0x40, 3]),
-                (4 if is_p else 6, 0xFE, [1, 0, 0x40, 1]),
-                (4 if is_p else 6, 0x64, [0, 0x40, 0]),
+                (0, 0xFE, want_dm_od),
+                (dec_m_xp, 0xFE, [1, 0, 0x40, od_digit]),
+            ]
+            dz_cases = [
+                (0, 0xFE, want_dz_od),
+                (dec_m_xp, 0xFE, [1, 0, 0x0C, od_digit]),
             ]
             if is_p:
                 dm_cases.append((0, 0x5A, [1, 0x44, 5, 1, 2]))
+                dz_cases.append((0, 0x5A, [1, 0x0D, 5, 1, 2]))
+            if max_pwr_code >= 0x64:
+                dm_cases.extend([
+                    (0, 0x64, [1, 0x44, 1, 0, 2, 4]),
+                    (0, 0x61, [1, 0x44, 1, 0, 2, 4, 0x43, 0, 0x40, 3]),
+                    (dec_m_xp, 0x64, [0, 0x40, 0]),
+                ])
+                dz_cases.extend([
+                    (0, 0x64, [1, 0x0D, 1, 0, 2, 4]),
+                    (0, 0x61, [1, 0x0D, 1, 0, 2, 4, 0x10, 0, 0x12, 3]),
+                    (dec_m_xp, 0x64, [0, 0x0C, 0]),
+                ])
+            if not is_p and max_pwr_code > 0x64:
+                den_digs = {0x6E: [2, 0, 4, 8], 0x78: [4, 0, 9, 6], 0x82: [8, 1, 9, 2]}[max_pwr_code]
+                neg_int = (max_pwr_code - 0x64) // 10
+                dm_cases.extend([
+                    (0, max_pwr_code, [1, 0x44] + den_digs),
+                    (0, max_pwr_code - 3, [1, 0x44] + den_digs + [0x43, 0, 0x40, 3]),
+                    (dec_m_xp, max_pwr_code, [0x3E, neg_int, 0x40, 0]),
+                    (dec_m_xp, 0x65, [0x3E, 0, 0x40, 1]),
+                ])
+                dz_cases.extend([
+                    (0, max_pwr_code, [1, 0x0D] + den_digs),
+                    (0, max_pwr_code - 3, [1, 0x0D] + den_digs + [0x10, 0, 0x12, 3]),
+                    (dec_m_xp, max_pwr_code, [0x0B, neg_int, 0x0C, 0]),
+                    (dec_m_xp, 0x65, [0x0B, 0, 0x0C, 1]),
+                ])
             for smode, pv, want_g in dm_cases:
                 for st in (0, 1):
                     mu_d, _ = make_emu(patched_payload, rf_stubs)
@@ -5636,18 +6616,8 @@ def _run_unicorn_suite(
                     tot_dp_px += fb_nz
                     if got_g != want_g or fb_nz == 0 or any(g[0] + 7 > 144 for g in g_log):
                         dp_ok = False
-                        dp_det.append("dm(m=%d,p=0x%02X,st=%d) g=%r nz=%d" % (smode, pv, st, got_g, fb_nz))
+                        dp_det.append("dm(m=%d,p=0x%02X,st=%d) g=%r want=%r nz=%d" % (smode, pv, st, got_g, want_g, fb_nz))
 
-            # Zoom 大字：检查 0xFE(1.1/1), 0x64(1/1024), 0x61(1/1024+0.3), 小数 10.1/0.0（及 xprop 0x5A=1/512）
-            dz_cases = [
-                (0, 0xFE, [1, 0x0C, 1, 0x0D, 1]),
-                (0, 0x64, [1, 0x0D, 1, 0, 2, 4]),
-                (0, 0x61, [1, 0x0D, 1, 0, 2, 4, 0x10, 0, 0x12, 3]),
-                (4 if is_p else 6, 0xFE, [1, 0, 0x0C, 1]),
-                (4 if is_p else 6, 0x64, [0, 0x0C, 0]),
-            ]
-            if is_p:
-                dz_cases.append((0, 0x5A, [1, 0x0D, 5, 1, 2]))
             for smode, pv, want_g in dz_cases:
                 mu_z, _ = make_emu(patched_payload, rf_stubs)
                 z_log: list[tuple] = []
@@ -5666,12 +6636,12 @@ def _run_unicorn_suite(
                 tot_dp_px += fb_nz
                 if got_z != want_g or fb_nz == 0 or any((z[0] + (14 if z[2] else 10)) > 144 for z in z_log):
                     dp_ok = False
-                    dp_det.append("dz(m=%d,p=0x%02X) g=%r max_x=%d nz=%d"
-                                  % (smode, pv, got_z, max((z[0] for z in z_log), default=0), fb_nz))
+                    dp_det.append("dz(m=%d,p=0x%02X) g=%r want=%r max_x=%d nz=%d"
+                                  % (smode, pv, got_z, want_g, max((z[0] for z in z_log), default=0), fb_nz))
             results.append((
                 dp_ok,
-                "Unicorn 真机功率显示渲染（主界面+Zoom 大字 1.1/1、1/512、1/1024+0.3、10.1 零漏 0 零裁剪，非空像素=%d）%s"
-                % (tot_dp_px, "" if dp_ok else " 失败: " + "; ".join(dp_det[:4])),
+                "Unicorn 真机功率显示渲染（主界面+Zoom 大字 %s、1/%s+0.3、小数同步 零漏 0 零裁剪，非空像素=%d）%s"
+                % (od_label, min_pwr_key, tot_dp_px, "" if dp_ok else " 失败: " + "; ".join(dp_det[:4])),
             ))
 
             # (6) 16 组与全功率 0xA9 射频发包校验（A..F=0x0A..0x0F, 0..9=0x00..0x09, ALL=0x50；0xFE/0x00/0x5A/0x64）
@@ -5788,6 +6758,57 @@ def _run_unicorn_suite(
                     ar_ok,
                     "Unicorn 12B SPECK-64/128 抗重放全链实测（TX_ID=%d，白化/8B前导/频偏/0x1A封堵/逐位一致/重放+篡改+跨信道拦截/OFF回退）%s"
                     % (tx_id, "" if ar_ok else " 失败: " + "; ".join(ar_det[:3])),
+                ))
+
+            # (8) XPro II 原生 5 槽位 PRE SETTING 加载加固实测（保留 1/1024+1.1/1、保护 KEY/AR_Epoch 0 回滚、即时刷新 CC2500 CH+SYNC）
+            pl_bl = _XPRO2_PRESET_LOAD_BL.get(spec.device_id, 0) if not is_p else 0
+            if pl_bl:
+                pl_ok = True
+                pl_det: list[str] = []
+                mu_pl, ev_pl = make_emu(patched_payload, rf_stubs)
+                pbuf = 0x20002000
+                # 先打包一组含 1/min_pwr(max_pwr_code) + top_code + CH=11 + ID=42 + 旧 KEY=0 + 旧 Epoch=1 的预设快照
+                mu_pl.mem_write(spec.xpro_settings_base, bytes([0] * 20))
+                mu_pl.mem_write(spec.flag_addr - 1, bytes([1, 0]))
+                mu_pl.mem_write(spec.xpro_ch_addr, bytes([11]))
+                mu_pl.mem_write(spec.id_addr, bytes([42]))
+                mu_pl.mem_write(spec.xpro_unpack_dsts[2], bytes([max_pwr_code, top_code] + [0x20] * 14))
+                mu_pl.reg_write(UC_ARM_REG_SP, stack_top)
+                mu_pl.reg_write(UC_ARM_REG_R0, pbuf)
+                mu_pl.reg_write(UC_ARM_REG_LR, sentinel | 1)
+                mu_pl.emu_start(spec.pack_fn | 1, sentinel, count=50000)
+                snap_old = bytes(mu_pl.mem_read(pbuf, 0xB8))
+
+                # 切换到当前新状态：Epoch=7, KEY=key_max, CH=2, ID=5, MPwr=0x10
+                mu_pl.mem_write(pbuf, snap_old)
+                mu_pl.mem_write(spec.flag_addr - 1, bytes([7, key_max]))
+                mu_pl.mem_write(spec.xpro_ch_addr, bytes([2]))
+                mu_pl.mem_write(spec.id_addr, bytes([5]))
+                mu_pl.mem_write(spec.xpro_unpack_dsts[2], bytes([0x10] * 16))
+                ev_pl.clear()
+                mu_pl.reg_write(UC_ARM_REG_SP, stack_top)
+                mu_pl.reg_write(UC_ARM_REG_R0, pbuf)
+                mu_pl.emu_start(pl_bl | 1, pl_bl + 4, count=60000)
+                got_mp = bytes(mu_pl.mem_read(spec.xpro_unpack_dsts[2], 2))
+                got_ep = mu_pl.mem_read(spec.flag_addr - 1, 1)[0]
+                got_ky = mu_pl.mem_read(spec.flag_addr, 1)[0]
+                got_ch = mu_pl.mem_read(spec.xpro_ch_addr, 1)[0]
+                got_id = mu_pl.mem_read(spec.id_addr, 1)[0]
+                wr_pl = {e[1]: e[2] for e in ev_pl if e[0] == "WriteReg"}
+                sv_pl = (wr_pl.get(4, -1) << 8) | wr_pl.get(5, -1)
+                want_sv = common.private_sync(key, 42)
+                if (got_mp != bytes([max_pwr_code, top_code]) or got_ep != 7 or got_ky != key_max
+                        or got_ch != 11 or got_id != 42 or sv_pl != want_sv
+                        or (anti_replay and (wr_pl.get(6) != 12 or wr_pl.get(8) != 0x40))):
+                    pl_ok = False
+                    pl_det.append(
+                        "mp=%s ep=%d ky=%d ch=%d id=%d sv=0x%04X(want 0x%04X) r6=%r"
+                        % (got_mp.hex(), got_ep, got_ky, got_ch, got_id, sv_pl, want_sv, wr_pl.get(6))
+                    )
+                results.append((
+                    pl_ok,
+                    "Unicorn XPro II PRE SETTING 预设加载加固实测（1/1024+1.1/1 还原、AR_Epoch/KEY 0 回滚、CC2500 CH+SYNC+AR PHY 即时同步）%s"
+                    % ("" if pl_ok else " 失败: " + "; ".join(pl_det)),
                 ))
 
     elif spec.profile == "cm0_x1r":
@@ -6485,6 +7506,103 @@ def _run_unicorn_suite(
 # ---------------------------------------------------------------------------
 # verify()
 # ---------------------------------------------------------------------------
+def _detect_options(spec: TriggerSpec, payload: bytes, key: int) -> dict | None:
+    """当 verify(..., options=None) 时，从已打补丁镜像自动反推构建选项（anti_replay/tx_id/min_power/overdrive_level）。"""
+    detected: dict = {}
+    if spec.x2t_enabled:
+        cc_off = spec.x2t_cc_init_fn - spec.base
+        cc_pfx = bytes.fromhex(spec.x2t_cc_init_prefix_hex)
+        ar_on = payload[cc_off:cc_off + len(cc_pfx)] != cc_pfx
+        detected["anti_replay"] = ar_on
+        da_off = spec.x2t_dec_all_min[0][0] - spec.base
+        max_code = payload[da_off]
+        detected["min_power"] = _MAX_CODE_TO_MIN_POWER.get(max_code, "1024")
+        ia_off = spec.x2t_inc_all_max[0][0] - spec.base
+        if payload[ia_off] != 0xFE:
+            detected["overdrive_level"] = "off"
+        else:
+            # 通过 Cave 4 字节区分 1.1 与 1.3
+            dpm_off = spec.x2t_dpm_start - spec.base
+            dpm_len = spec.x2t_dpm_end - spec.x2t_dpm_start
+            got_dpm = payload[dpm_off:dpm_off + dpm_len]
+            detected["overdrive_level"] = "1.1"
+            for cand_od in ("1.3", "1.1"):
+                cand_opts = dict(detected, overdrive_level=cand_od, tx_id=0)
+                for paddr, _, pnew, _ in _compute_patches(spec, key, cand_opts):
+                    if paddr == spec.x2t_dpm_start and pnew == got_dpm:
+                        detected["overdrive_level"] = cand_od
+                        break
+        if ar_on:
+            got_cc = payload[cc_off:cc_off + 444]
+            for tid in range(4):
+                cand_opts = dict(detected, tx_id=tid)
+                for paddr, _, pnew, _ in _compute_patches(spec, key, cand_opts):
+                    if paddr == spec.x2t_cc_init_fn and pnew == got_cc:
+                        detected["tx_id"] = tid
+                        break
+        return detected
+
+    if spec.xpro_kind == "xpro2":
+        cc_off = spec.xpro_cc_init_fn - spec.base
+        cc_orig = bytes.fromhex(spec.xpro_cc_init_orig_hex)
+        ar_on = payload[cc_off:cc_off + 4] != cc_orig[:4]
+        detected["anti_replay"] = ar_on
+        # 从 extra_patches 探测 min_power 与 overdrive_level
+        mp_code = 0x64
+        od_en = True
+        for eaddr, eorig, _, _ in spec.extra_patches:
+            if eorig == "02e0502700e05a27":
+                mp_code = payload[eaddr - spec.base]
+            elif eorig == "002a":
+                od_en = (payload[eaddr - spec.base] == 0xFE)
+        detected["min_power"] = _MAX_CODE_TO_MIN_POWER.get(mp_code, "1024")
+        if not od_en:
+            detected["overdrive_level"] = "off"
+        else:
+            st_off = spec.xpro_step_fn - spec.base
+            st_len = len(bytes.fromhex(spec.xpro_step_orig_hex))
+            got_st = payload[st_off:st_off + st_len]
+            detected["overdrive_level"] = "1.1"
+            for cand_od in ("1.3", "1.1"):
+                cand_opts = dict(detected, overdrive_level=cand_od, tx_id=0)
+                for paddr, _, pnew, _ in _compute_patches(spec, key, cand_opts):
+                    if paddr == spec.xpro_step_fn and pnew == got_st:
+                        detected["overdrive_level"] = cand_od
+                        break
+        if ar_on:
+            got_cc = payload[cc_off:cc_off + len(cc_orig)]
+            for tid in range(4):
+                cand_opts = dict(detected, tx_id=tid)
+                for paddr, _, pnew, _ in _compute_patches(spec, key, cand_opts):
+                    if paddr == spec.xpro_cc_init_fn and pnew == got_cc:
+                        detected["tx_id"] = tid
+                        break
+        return detected
+
+    if spec.xpro_cc_init_fn:
+        cc_off = spec.xpro_cc_init_fn - spec.base
+        cc_orig = bytes.fromhex(spec.xpro_cc_init_orig_hex)
+        ar_on = payload[cc_off:cc_off + 4] != cc_orig[:4]
+        detected["anti_replay"] = ar_on
+        if ar_on:
+            got_cc = payload[cc_off:cc_off + len(cc_orig)]
+            for tid in range(4):
+                cand_opts = {"anti_replay": True, "tx_id": tid}
+                for paddr, _, pnew, _ in _compute_patches(spec, key, cand_opts):
+                    if paddr == spec.xpro_cc_init_fn and pnew == got_cc:
+                        detected["tx_id"] = tid
+                        break
+        return detected
+
+    if spec.rx_ar_cc_init_fn:
+        cc_off = spec.rx_ar_cc_init_fn - spec.base
+        cc_orig = bytes.fromhex(spec.rx_ar_cc_init_orig_hex)
+        detected["anti_replay"] = (payload[cc_off:cc_off + 4] != cc_orig[:4])
+        return detected
+
+    return None
+
+
 def verify(
     spec: TriggerSpec,
     patched: bytes,
@@ -6522,6 +7640,9 @@ def verify(
         payload = cinfo["payload"]
     else:
         payload = patched
+
+    if options is None:
+        options = _detect_options(spec, payload, key)
 
     # 3) 所有补丁位逐字节核对
     patches = _compute_patches(spec, key, options)
