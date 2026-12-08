@@ -45,7 +45,7 @@ DEVICE = {
     "name": "Godox TT350P",
     "kind": "flash",
     "model": "TT350P",
-    "firmware_version": "V9.1",
+    "firmware_version": "V9.1.2",
     "image": "devices/tt350p/firmware/TT350P_V1.2.bin",
     "base": 0x08003000,
     "sha256": "6bbab90f9808fd0cfb18b650c888459af46c94c25b0242eb9c5d871c84965658",

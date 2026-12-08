@@ -25,7 +25,7 @@ SPEC = {
     "id": "v1c",
     "model": "V1C",
     "mount": "Canon",
-    "firmware_version": "V2.0",
+    "firmware_version": "V9.1.2",
     "fw_filename": "V1C_V2.0.bin",
     "image_size": 88032,
     "sha256": "4435dda84903cb97cfaf34f7eeb15ecb6168771d60b57da1c346e6a9ca36edfb",

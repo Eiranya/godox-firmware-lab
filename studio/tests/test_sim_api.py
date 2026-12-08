@@ -648,7 +648,7 @@ class SimApiFullTest(unittest.TestCase):
         import dfuse as kp_dfuse
         from sim.manager import StudioSimManager
 
-        # 1) 验证 x3pros 默认 keybtn 长按真机发 [D5 00] + options={"mode": "id99"} 热切换
+        # 1) 验证 x3pros keybtn(touch_ui=False) 长按真机发 [D5 00] + options={"mode": "id99"} 热切换
         st, add_kb, _, _ = http_req(
             self.port,
             "/api/sim/nodes",
@@ -661,6 +661,7 @@ class SimApiFullTest(unittest.TestCase):
                 "key_enabled": False,
                 "channel": 1,
                 "rf_id": 5,
+                "options": {"touch_ui": False},
             },
         )
         self.assertEqual(st, 200, add_kb)
@@ -970,7 +971,7 @@ class SimApiFullTest(unittest.TestCase):
         # 4) /api/firmware/status + /api/ble/* + /api/usbc/* 联调
         st, fws, _, _ = http_req(self.port, "/api/firmware/status")
         self.assertEqual(st, 200)
-        self.assertEqual(fws["total"], 121)
+        self.assertEqual(fws["total"], 122)
         self.assertEqual(fws["fetchable"], 121)
         st, bl, _, _ = http_req(
             self.port, "/api/ble/lights", "POST",
@@ -1008,7 +1009,7 @@ class SimApiFullTest(unittest.TestCase):
         self.assertEqual(protocol.decode_power_byte(0x64), -10)
         self.assertEqual(protocol.decode_power_byte(0xF6), -10)
 
-        # 2) 加载影棚并检查 16 分组 + 补丁版本号 V9.1.2 / V9.1
+        # 2) 加载影棚并检查 16 分组 + 补丁版本号统一 V9.1.2
         st, _preset, _, _ = http_req(
             self.port, "/api/sim/preset", "POST", {"preset": "key_isolation", "key": "0xD798"}
         )
@@ -1019,13 +1020,13 @@ class SimApiFullTest(unittest.TestCase):
         self.assertEqual(set(by_id["x3c-mine"]["groups_state"].keys()), set(protocol.GROUP_NAMES))
         self.assertEqual(by_id["x3c-mine"]["patched_fw_version"], "V9.1.2")
         self.assertEqual(by_id["ad100-mine"]["patched_fw_version"], "V9.1.2")
-        # 原厂模式应返回原厂版本号，切为 patched 后 AD200 返回 2 位段码屏版本号 V9.1
-        self.assertNotEqual(by_id["ad200-public"]["patched_fw_version"], "V9.1")
+        # 原厂模式应返回原厂基础版本号（非 V9.1.2），切为 patched 后统一返回 V9.1.2
+        self.assertNotEqual(by_id["ad200-public"]["patched_fw_version"], "V9.1.2")
         st, ad200_p, _, _ = http_req(
             self.port, "/api/sim/nodes/ad200-public/config", "POST", {"firmware_mode": "patched", "key_enabled": True}
         )
         self.assertEqual(st, 200, ad200_p)
-        self.assertEqual(ad200_p["node"]["patched_fw_version"], "V9.1")
+        self.assertEqual(ad200_p["node"]["patched_fw_version"], "V9.1.2")
 
         # 3) 机顶闪光灯 (V1C) 在无线 RX 模式下接收 16 分组 (F / 0 / 9) 的 1/1024 与 1.1/1 控制
         st, v1_add, _, _ = http_req(
@@ -1158,7 +1159,7 @@ class SimApiFullTest(unittest.TestCase):
             seq_no_opt.append(cyc2["node"]["wireless_mode"])
         self.assertEqual(seq_no_opt, ["ONCAM", "TX", "RX"])
 
-        # 6) 接收器 x1rc / x1rc_g1 全系无线 ID 0..99 (KEY^ID 与 50024/(ID+1)) 及 V9.1 版本号
+        # 6) 接收器 x1rc / x1rc_g1 全系无线 ID 0..99 (KEY^ID 与 50024/(ID+1)) 及统一 V9.1.2 版本号
         for rx_dev in ("x1rc", "x1rc_g1"):
             nid = rx_dev + "-id-test"
             st, rx_add, _, _ = http_req(
@@ -1178,7 +1179,7 @@ class SimApiFullTest(unittest.TestCase):
             )
             self.assertEqual(st, 200, rx_add)
             self.assertTrue(rx_add["node"]["supports_wireless_id"])
-            self.assertEqual(rx_add["node"]["patched_fw_version"], "V9.1")
+            self.assertEqual(rx_add["node"]["patched_fw_version"], "V9.1.2")
             self.assertEqual(rx_add["node"]["sync_hex"], "0xD798")
 
             st, c37, _, _ = http_req(self.port, f"/api/sim/nodes/{nid}/config", "POST", {"rf_id": 37, "key_enabled": True})

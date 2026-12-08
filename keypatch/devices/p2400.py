@@ -41,7 +41,7 @@ DEVICE = {
     "name": "Godox P2400",
     "kind": "flash",
     "model": "P2400",
-    "firmware_version": "V2.7",
+    "firmware_version": "V9.1.2",
     "image": "devices/p2400/firmware/P2400_GODOX_V2.7.bin",
     "base": 0x08003000,
     "sha256": "fab545092583fc6bcd3ac5f5cb7436c9baf94b5a84d4654073477d89d387f4b3",

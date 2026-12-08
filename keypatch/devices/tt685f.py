@@ -23,7 +23,7 @@ SPEC = {
     "name": 'Godox TT685F',
     "kind": 'flash',
     "model": 'TT685F',
-    "firmware_version": 'V1.1',
+    "firmware_version": 'V9.1.2',
     "filename": 'TT685F_V1.1.fri',
     "fri_size": 0x35639,
     "fri_sha256": '1d996d7ad35ae6ae90211f1c7c46cb763a1812fd0d72594e5a718e692d9c3a2f',

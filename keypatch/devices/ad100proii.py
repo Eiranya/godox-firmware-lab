@@ -615,7 +615,7 @@ DEVICE = {
     "name": "Godox AD100Pro II",
     "kind": "flash",
     "model": "AD100Pro II",
-    "firmware_version": "V1.07",
+    "firmware_version": "V9.1.2",
     "contributor": "Eiranya",
     "image": "devices/ad100proii/firmware/AD100ProII_RF433V1_07.bin",
     "base": BASE,

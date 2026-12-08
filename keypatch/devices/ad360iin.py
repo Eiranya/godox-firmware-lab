@@ -23,7 +23,7 @@ SPEC = {
     "name": 'Godox AD360II-N',
     "kind": 'flash',
     "model": 'AD360II-N',
-    "firmware_version": 'V2.7',
+    "firmware_version": 'V9.1.2',
     "filename": 'AD360IIN_V2.7.fri',
     "fri_size": 0x30BE6,
     "fri_sha256": 'ae5c07cf2b49d259793d620ca7accfeb8a9703d906826a85347966b1e22e56ad',

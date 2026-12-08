@@ -6128,4 +6128,6 @@ def verify(spec: X3Spec, patched: bytes, key: int,
     if spec.has_version_brand:
         results.extend(verify_version_brand(spec, patched))
 
+    import gc
+    gc.collect()
     return results

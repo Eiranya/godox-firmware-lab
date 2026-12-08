@@ -34,7 +34,7 @@ DEVICE = {
     "name": "Godox XPro-O",
     "kind": "trigger",
     "model": "XPro-O",
-    "firmware_version": "V1.3",
+    "firmware_version": "V9.1.2",
     "image": "devices/xproo/firmware/XproO V1.3.dfu",
     "base": 0x08003000,
     "sha256": "33b08ed78dbd937680dbc6477c387c07653361c3148bfbef0984931c759d3d3a",

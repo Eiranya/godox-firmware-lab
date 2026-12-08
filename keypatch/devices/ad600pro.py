@@ -52,7 +52,7 @@ DEVICE = {
     "name": "Godox AD600Pro",
     "kind": "flash",
     "model": "AD600Pro",
-    "firmware_version": "V9.1.2 (base V1.9)",
+    "firmware_version": "V9.1.2",
     "image": "devices/ad600pro/firmware/AD600pro_V1.90.dfu",
     "base": 0x08003000,
     "sha256": "c5ee8043cb2dc86ae2c54558820f21cc44d4b80067bd462a22e72687e72649ac",

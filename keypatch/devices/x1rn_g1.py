@@ -22,7 +22,7 @@ SPEC = {
     "name": 'Godox X1R-N (G1)',
     "kind": 'trigger',
     "model": 'X1R-N (G1)',
-    "firmware_version": 'V22',
+    "firmware_version": 'V9.1.2',
     "filename": 'X1R_Nikon_V22.fri',
     "fri_size": 42963,
     "fri_sha256": 'd57b9ac277fd1767edbbfa59ac1455c4ec4804eddc9b7bbe5b33915cc1bc86ec',

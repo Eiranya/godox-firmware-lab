@@ -25,7 +25,7 @@ SPEC = {
     "name": 'Godox X1T-N',
     "kind": 'trigger',
     "model": 'X1T-N',
-    "firmware_version": 'V25',
+    "firmware_version": 'V9.1.2',
     "filename": 'X1T-N_V25.fri',
     "fri_size": 0x28E57,
     "fri_sha256": 'e158589b9d21e832ba90ee9a6f83bcd17b5a8558f5cc04181295da9d4636aba8',

@@ -33,7 +33,7 @@ DEVICE = {
     "name": "Godox X1T-O",
     "kind": "trigger",
     "model": "X1T-O",
-    "firmware_version": "V06 (9.1)",
+    "firmware_version": "V9.1.2",
     "image": "devices/x1to/firmware/X1T-O_V06.dfu",
     "base": 0x08003000,
     "sha256": "c435539eca682f2ebfcc59cea08c34be07724fad0933604f2a86913167dbc0e1",

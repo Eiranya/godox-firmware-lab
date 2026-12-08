@@ -25,7 +25,7 @@ SPEC = {
     "id": "v860iiif",
     "model": "V860III-F",
     "mount": "Fujifilm",
-    "firmware_version": "V1.1",
+    "firmware_version": "V9.1.2",
     "fw_filename": "V860IIIF_V1.1.bin",
     "image_size": 80432,
     "sha256": "7f83b9dac413f8d16b4838aff079ffb10b5056718b5c86482c3097ef227d5308",

@@ -44,7 +44,7 @@ DEVICE = {
     "name": 'Godox V100 O',
     "kind": "flash",
     "model": 'V100 O',
-    "firmware_version": 'V1.04',
+    "firmware_version": 'V9.1.2',
     "image": "devices/v100o/firmware/V100O_V1.04.bin",
     "base": BASE,
     "sha256": 'ed75d761ba9ddc52f9bbc8855480a75298de539f2f48582d0157390e85c3b732',

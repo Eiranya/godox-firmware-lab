@@ -77,7 +77,7 @@ DEVICE = {
     "image": "devices/ad100pro/firmware/AD100pro_V1.2.bin",
     "kind": "flash",                     # trigger=引闪器 / flash=闪光灯（studio 用）
     "model": "AD100 Pro",
-    "firmware_version": "V1.2",
+    "firmware_version": "V9.1.2",
     "base": 0x08003000,
     "sha256": "3a3d3b917615bb20339f6c355ebe66d8d94e8199509c1e820007542c1ebf4e7c",
     "out_name": "AD100pro_V1.2_key{key:04X}.bin",

@@ -302,13 +302,11 @@
     { key: 'flash', label: '闪光灯', icon: 'flash', icoClass: 'ico-flash', kindClass: 'kind-flash' }
   ];
 
-  /* 补丁固件机内版本号推断：2 位段码/微型屏为 V9.1，其余为 V9.1.2 */
-  var TWO_DIGIT_VER_RE = /^(ad200$|ad200a$|ad200_v1$|ad300$|tt350|v350|x1t|x1r)/;
+  /* 补丁固件版本号：全系 122 款统一为 V9.1.2（2 位段码屏机内受玻璃位宽所限显示 U-9.1 / U 91） */
   var SPEEDLITE_ID_RE = /^(v1|v480|v860|v350|tt685|tt350|it30|it32|luxmaster)/;
   function patchedFwVersion(dev) {
     if (dev && dev.patched_fw_version) return String(dev.patched_fw_version);
-    var id = String((dev && dev.id) || dev || '').toLowerCase();
-    return TWO_DIGIT_VER_RE.test(id) ? 'V9.1' : 'V9.1.2';
+    return 'V9.1.2';
   }
   function isSpeedliteDev(dev) {
     if (!dev || dev.kind === 'trigger' || dev.kind === 'receiver') return false;
@@ -317,17 +315,17 @@
 
   /* 刷入后「密钥开关」对照：来自 keypatch/devices/*.py 的补丁语义 */
   var USAGE_SWITCH = {
-    x3c: { on: '快捷面板 KEY 磁贴或长按拨轮 / M / C ≈1.5 秒 → 密钥模式（打开时密钥灯嘀响一声）', tip: '补丁版 V9.1.2 · 支持 16 分组 A-F/0-9、无线 ID 00–99 (KEY^ID) 与 1/1024..1.1/1；双发兼容普通灯' },
-    x3s: { on: '快捷面板 KEY 磁贴或长按拨轮 / M / C ≈1.5 秒 → 密钥模式', tip: '补丁版 V9.1.2 · 支持 16 分组 A-F/0-9、无线 ID 00–99 (KEY^ID) 与 1/1024..1.1/1' },
-    x3pro: { on: '菜单新增独立 KEY 项或长按拨轮 ≈1.5 秒 → 密钥模式', tip: '补丁版 V9.1.2 · 全 16 分组 A-F/0-9 · 无线 ID 00–99 · 1/1024..1.1/1' },
-    x3pros: { on: '菜单新增独立 KEY 项 → ON（原厂无线 ID 00–99 独立可用）', tip: '补丁版 V9.1.2 · 双发兼容普通灯 · 16 分组 A-F/0-9 · 1/1024..1.1/1' },
-    x2ts: { on: 'X2T-S (Z01 / CM4)：MENU → C.Fn 新增独立 KEY 项 → ON（原厂 BEEP 完整保留）', tip: '补丁版 V9.1.2 · 掉电保存 · 16 分组 A-F/0-9 · ID 00–99 · 1/1024..1.1/1' },
-    x2ts_v1: { on: 'X2T-S (标准版 / 非 Z01 · CM0)：MENU → C.Fn 新增独立 KEY 项 → ON', tip: '补丁版 V9.1.2 · 掉电保存 · 16 分组 A-F/0-9 · ID 00–99 · 1/1024..1.1/1' },
-    x2tc: { on: 'X2T-C (Z02)：MENU → C.Fn 新增独立 KEY 项 → ON（原厂 LIGHT 背光完整保留）', tip: '补丁版 V9.1.2 · 掉电保存 · 16 分组 A-F/0-9 · ID 00–99 · 1/1024..1.1/1' },
+    x3c: { on: '快捷面板 KEY 磁贴或长按拨轮 / M / C ≈1.5 秒 → 密钥模式（打开时密钥灯嘀响一声）', tip: '补丁版 V9.1.2 · 支持 5 槽位预设保存/读取、16 分组 A-F/0-9、无线 ID 00–99 (KEY^ID) 与 1/256..1/8192 & 1/1..1.3/1；双发兼容普通灯' },
+    x3s: { on: '快捷面板 KEY 磁贴或长按拨轮 / M / C ≈1.5 秒 → 密钥模式', tip: '补丁版 V9.1.2 · 支持 5 槽位预设保存/读取、16 分组 A-F/0-9、无线 ID 00–99 (KEY^ID) 与 1/256..1/8192 & 1/1..1.3/1' },
+    x3pro: { on: '菜单新增独立 KEY 项或长按拨轮 ≈1.5 秒 → 密钥模式', tip: '补丁版 V9.1.2 · 全 16 分组 A-F/0-9 · 无线 ID 00–99 · 1/256..1/8192 & 1/1..1.3/1 · 原生预设与造型灯闪光' },
+    x3pros: { on: '菜单新增独立 KEY 项 → ON（原厂无线 ID 00–99 独立可用）', tip: '补丁版 V9.1.2 · 双发兼容普通灯 · 16 分组 A-F/0-9 · 1/256..1/8192 & 1/1..1.3/1' },
+    x2ts: { on: 'X2T-S (Z01 / CM4)：MENU → C.Fn 新增独立 KEY 项 → ON（原厂 BEEP 完整保留）', tip: '补丁版 V9.1.2 · 5 槽位预设保存/读取 · 掉电保存 · 16 分组 A-F/0-9 · ID 00–99 · 1/256..1/8192 & 1/1..1.3/1' },
+    x2ts_v1: { on: 'X2T-S (标准版 / 非 Z01 · CM0)：MENU → C.Fn 新增独立 KEY 项 → ON', tip: '补丁版 V9.1.2 · 5 槽位预设保存/读取 · 掉电保存 · 16 分组 A-F/0-9 · ID 00–99 · 1/256..1/8192 & 1/1..1.3/1' },
+    x2tc: { on: 'X2T-C (Z02)：MENU → C.Fn 新增独立 KEY 项 → ON（原厂 LIGHT 背光完整保留）', tip: '补丁版 V9.1.2 · 5 槽位预设保存/读取 · 掉电保存 · 16 分组 A-F/0-9 · ID 00–99 · 1/256..1/8192 & 1/1..1.3/1' },
     ad100: { on: 'C.Fn 新增独立 KEY 项 → ON', tip: '补丁版 V9.1.2 · 改值即时生效，掉电保存 · 16 分组 A-F/0-9 · ID 00–99 · 1/1024..1.1/1' },
-    ad200: { on: 'C.Fn 新增独立 KEY 项 → ON（原厂功能 100% 保留）', tip: '补丁版 V9.1 · 改值即时生效 · 16 分组 A-F/0-9 · ID 00–99 · 1/1024..1.1/1' },
+    ad200: { on: 'C.Fn 新增独立 KEY 项 → ON（原厂功能 100% 保留）', tip: '补丁版 V9.1.2（2 位段码屏显示 U-9.1）· 改值即时生效 · 16 分组 A-F/0-9 · ID 00–99 · 1/1024..1.1/1' },
     ad200proii_mask: { on: '菜单新增独立 KEY 项 → ON（原厂蒙版 MASK 完整保留）', tip: '补丁版 V9.1.2 · 16 分组 A-F/0-9 · ID 00–99 · 1/1024..1.1/1' },
-    ad300: { on: 'C.Fn 新增独立 KEY 项 → ON（原厂功能 100% 保留）', tip: '补丁版 V9.1 · 改值即时生效 · 16 分组 A-F/0-9 · ID 00–99 · 1/1024..1.1/1' },
+    ad300: { on: 'C.Fn 新增独立 KEY 项 → ON（原厂功能 100% 保留）', tip: '补丁版 V9.1.2（2 位段码屏显示 U-9.1）· 改值即时生效 · 16 分组 A-F/0-9 · ID 00–99 · 1/1024..1.1/1' },
     v1c: { on: 'C.Fn 新增独立 KEY 项 → ON（原厂 LIGHT 完整保留）', tip: '补丁版 V9.1.2 · 无线标识 TX/RX · C.Fn 屏蔽光控 · 正常/RX 双模式 1/1024..1.1/1 · 16 分组' },
     v1s: { on: 'C.Fn 新增独立 KEY 项 → ON（原厂 LIGHT 完整保留）', tip: '补丁版 V9.1.2 · 无线标识 TX/RX · C.Fn 屏蔽光控 · 正常/RX 双模式 1/1024..1.1/1 · 16 分组' },
     v860iiic: { on: 'C.Fn 新增独立 KEY 项 → ON（原厂 LIGHT 完整保留）', tip: '补丁版 V9.1.2 · 无线标识 TX/RX · C.Fn 屏蔽光控 · 正常/RX 双模式 1/1024..1.1/1 · 16 分组' },
@@ -2496,91 +2494,91 @@
   /* ------------------------------------------------------------ 演示数据 */
   var MOCK_MODELS = [
     {
-      id: 'x3c', name: 'Godox X3-C', kind: 'trigger', model: 'X3-C', firmware_version: 'V1.38', patched_fw_version: 'V9.1.2',
-      base: '0x08004800', notes: 'V9.1.2 · 快捷面板独立 KEY 磁贴 + 双发兼容 · 16 分组 A-F/0-9 · ID锁 00–99 (KEY^ID) · 1/1024..1.1/1',
+      id: 'x3c', name: 'Godox X3-C', kind: 'trigger', model: 'X3-C', firmware_version: 'V9.1.2', patched_fw_version: 'V9.1.2',
+      base: '0x08004800', notes: 'V9.1.2 · 快捷面板独立 KEY 磁贴 + 5 槽位预设 + 双发兼容 · 16 分组 A-F/0-9 · ID锁 00–99 (KEY^ID) · 1/256..1/8192 & 1/1..1.3/1',
       out_name: 'X3_C_v1.38_app_key{key:04X}.bin',
       original_sha256: '45fdd9522c432f4be60a470741d3e5c12a7ee629eb2b277aed5187639f85ef62',
       firmware: { present: true, size: 1021468, matches: true, path: 'devices/x3c/firmware/X3_C_v1.38_app.bin' }
     },
     {
-      id: 'x3pros', name: 'Godox X3 Pro (S)', kind: 'trigger', model: 'X3 Pro S', firmware_version: 'V1.11', patched_fw_version: 'V9.1.2',
-      base: '0x08020000', notes: 'V9.1.2 · 独立菜单 KEY 开关 + 双发兼容 · 16 分组 A-F/0-9 · ID锁 00–99 · 1/1024..1.1/1',
+      id: 'x3pros', name: 'Godox X3 Pro (S)', kind: 'trigger', model: 'X3 Pro S', firmware_version: 'V9.1.2', patched_fw_version: 'V9.1.2',
+      base: '0x08020000', notes: 'V9.1.2 · 独立菜单 KEY 开关 + 双发兼容 · 16 分组 A-F/0-9 · ID锁 00–99 · 1/256..1/8192 & 1/1..1.3/1',
       out_name: 'X3pro_S_v1.11_app_key{key:04X}.bin',
       original_sha256: '4b3465cab7975749dd3d109aa1b6f60ee065402869aa88d7b007325def90e103',
       firmware: { present: true, size: 1931868, matches: true, path: 'devices/x3pros/firmware/X3pro_S_v1.11_app.bin' }
     },
     {
-      id: 'x3s', name: 'Godox X3-S', kind: 'trigger', model: 'X3-S', firmware_version: 'V1.25', patched_fw_version: 'V9.1.2',
-      base: '0x08004800', notes: 'V9.1.2 · 独立 KEY 磁贴 / 长按拨轮 + 双发兼容 · 16 分组 A-F/0-9 · ID锁 00–99 · 1/1024..1.1/1',
+      id: 'x3s', name: 'Godox X3-S', kind: 'trigger', model: 'X3-S', firmware_version: 'V9.1.2', patched_fw_version: 'V9.1.2',
+      base: '0x08004800', notes: 'V9.1.2 · 独立 KEY 磁贴 / 长按拨轮 + 5 槽位预设 + 双发兼容 · 16 分组 A-F/0-9 · ID锁 00–99 · 1/256..1/8192 & 1/1..1.3/1',
       out_name: 'X3_S_v1.25_app_key{key:04X}.bin',
       original_sha256: '3cd40ef3f91369d3147c538cf6745f9308d82e14ad94c9bad9c8f129e0753e4d',
       firmware: { present: true, size: 1012268, matches: true, path: 'devices/x3s/firmware/X3_S_v1.25_app.bin' }
     },
     {
-      id: 'x2ts', name: 'Godox X2T-S (Z01 / CM4)', kind: 'trigger', model: 'X2T-S Z01', firmware_version: 'V1.4', patched_fw_version: 'V9.1.2',
-      base: '0x08003000', notes: 'V9.1.2 · X2T-S Z01 (CM4) · C.Fn 新增独立 KEY 项（原厂 BEEP 100% 保留）· 16 分组 A-F/0-9 · ID锁 00–99 · 1/1024..1.1/1',
+      id: 'x2ts', name: 'Godox X2T-S (Z01 / CM4)', kind: 'trigger', model: 'X2T-S Z01', firmware_version: 'V9.1.2', patched_fw_version: 'V9.1.2',
+      base: '0x08003000', notes: 'V9.1.2 · X2T-S Z01 (CM4) · C.Fn 新增独立 KEY 项 + 5 槽位预设（原厂 BEEP 100% 保留）· 16 分组 A-F/0-9 · ID锁 00–99 · 1/256..1/8192 & 1/1..1.3/1',
       out_name: 'X2T-S_V1.4_key{key:04X}.bin',
       original_sha256: '478476447ff8d55496180facf578662dcbf9a1af0cf21f79df048b7df0a76efc',
       firmware: { present: true, size: 58628, matches: true, path: 'devices/x2ts/firmware/X2T-S_V1.4.bin' }
     },
     {
-      id: 'x2ts_v1', name: 'Godox X2T-S (标准版 / 非 Z01 · CM0)', kind: 'trigger', model: 'X2T-S', firmware_version: 'V1.4', patched_fw_version: 'V9.1.2',
-      base: '0x08003000', notes: 'V9.1.2 · X2T-S 标准版 (非 Z01 · CM0) · C.Fn 独立 KEY 项 · 16 分组 A-F/0-9 · ID锁 00–99 · 1/1024..1.1/1',
+      id: 'x2ts_v1', name: 'Godox X2T-S (标准版 / 非 Z01 · CM0)', kind: 'trigger', model: 'X2T-S', firmware_version: 'V9.1.2', patched_fw_version: 'V9.1.2',
+      base: '0x08003000', notes: 'V9.1.2 · X2T-S 标准版 (非 Z01 · CM0) · C.Fn 独立 KEY 项 + 5 槽位预设 · 16 分组 A-F/0-9 · ID锁 00–99 · 1/256..1/8192 & 1/1..1.3/1',
       out_name: 'X2T-S_V1.4_noZ01_key{key:04X}.bin',
       original_sha256: '5ef99293fb2182bd2b686e49b767b96384935efbd7a5a0323eae293d85f35c98',
       firmware: { present: true, size: 62576, matches: true, path: 'devices/x2ts_v1/firmware/X2T-S_V1.4.bin' }
     },
     {
-      id: 'x2tc', name: 'Godox X2T-C (Z02)', kind: 'trigger', model: 'X2T-C Z02', firmware_version: 'V1.01', patched_fw_version: 'V9.1.2',
-      base: '0x08005000', notes: 'V9.1.2 · X2T-C Z02 · C.Fn 新增独立 KEY 项（原厂 LIGHT 背光 100% 保留）· 16 分组 A-F/0-9 · ID锁 00–99 · 1/1024..1.1/1',
+      id: 'x2tc', name: 'Godox X2T-C (Z02)', kind: 'trigger', model: 'X2T-C Z02', firmware_version: 'V9.1.2', patched_fw_version: 'V9.1.2',
+      base: '0x08005000', notes: 'V9.1.2 · X2T-C Z02 · C.Fn 新增独立 KEY 项 + 5 槽位预设（原厂 LIGHT 背光 100% 保留）· 16 分组 A-F/0-9 · ID锁 00–99 · 1/256..1/8192 & 1/1..1.3/1',
       out_name: 'X2TC_Z02_V1.01_key{key:04X}.bin',
       original_sha256: 'd185e4101ad61422f2ac2bc9ee7ade1e6c245c6002361dfd50ed5f9e7b90210b',
       firmware: { present: true, size: 79748, matches: true, path: 'devices/x2tc/firmware/X2TC_Z02_V1.01.bin' }
     },
     {
-      id: 'ad100', name: 'Godox AD100 Pro', kind: 'flash', model: 'AD100 Pro', firmware_version: 'V1.2', patched_fw_version: 'V9.1.2',
+      id: 'ad100', name: 'Godox AD100 Pro', kind: 'flash', model: 'AD100 Pro', firmware_version: 'V9.1.2', patched_fw_version: 'V9.1.2',
       base: '0x08003000', notes: 'V9.1.2 · C.Fn 独立 KEY 开关 · 16 分组 A-F/0-9 · ID锁 00–99 · 1/1024..1/1..1.1/1',
       out_name: 'AD100pro_V1.2_key{key:04X}.bin',
       original_sha256: '3a3d3b917615bb20339f6c355ebe66d8d94e8199509c1e820007542c1ebf4e7c',
       firmware: { present: true, size: 50248, matches: true, path: 'devices/ad100pro/firmware/AD100pro_V1.2.bin' }
     },
     {
-      id: 'ad200', name: 'Godox AD200 Pro', kind: 'flash', model: 'AD200 Pro', firmware_version: 'V1.60', patched_fw_version: 'V9.1',
-      base: '0x08003000', notes: 'V9.1 · C.Fn 独立 KEY 开关 · 16 分组 A-F/0-9 · ID锁 00–99 · 1/1024..1/1..1.1/1',
+      id: 'ad200', name: 'Godox AD200 Pro', kind: 'flash', model: 'AD200 Pro', firmware_version: 'V9.1.2', patched_fw_version: 'V9.1.2',
+      base: '0x08003000', notes: 'V9.1.2 · C.Fn 独立 KEY 开关 · 16 分组 A-F/0-9 · ID锁 00–99 · 1/1024..1/1..1.1/1',
       out_name: 'AD200pro_V1.60_key{key:04X}.bin',
       original_sha256: 'fc0f77f1eb1c9f9d6f1f96d15daa5722ae33a57fceffe1da02739530dd798bd0',
       firmware: { present: true, size: 46380, matches: true, path: 'devices/ad200pro/firmware/AD200pro_V1.60.bin' }
     },
     {
-      id: 'v1c', name: 'Godox V1C', kind: 'flash', model: 'V1C', firmware_version: 'V2.0', patched_fw_version: 'V9.1.2',
+      id: 'v1c', name: 'Godox V1C', kind: 'flash', model: 'V1C', firmware_version: 'V9.1.2', patched_fw_version: 'V9.1.2',
       base: '0x08003000', notes: 'V9.1.2 · C.Fn 新增独立 KEY 项 + 屏蔽光控（原厂 LIGHT 保留）· TX/RX 标识 · 正常/RX 双模式 1/1024..1.1/1 · 16 分组',
       out_name: 'V1C_V2.0_key{key:04X}.bin',
       original_sha256: '4435dda84903cb97cfaf34f7eeb15ecb6168771d60b57da1c346e6a9ca36edfb',
       firmware: { present: true, size: 88032, matches: true, path: 'devices/v1c/firmware/V1C_V2.0.bin' }
     },
     {
-      id: 'v1s', name: 'Godox V1S', kind: 'flash', model: 'V1S', firmware_version: 'V1.8', patched_fw_version: 'V9.1.2',
+      id: 'v1s', name: 'Godox V1S', kind: 'flash', model: 'V1S', firmware_version: 'V9.1.2', patched_fw_version: 'V9.1.2',
       base: '0x08003000', notes: 'V9.1.2 · C.Fn 新增独立 KEY 项 + 屏蔽光控（原厂 LIGHT 保留）· TX/RX 标识 · 正常/RX 双模式 1/1024..1.1/1 · 16 分组',
       out_name: 'V1S_V1.8_key{key:04X}.bin',
       original_sha256: '87a0600046e1b7c2198a7ac8fac15959bb3a5d582edf44d8e0df38706dcb917a',
       firmware: { present: true, size: 78500, matches: true, path: 'devices/v1s/firmware/V1S_V1.8.bin' }
     },
     {
-      id: 'v860iiis', name: 'Godox V860III-S', kind: 'flash', model: 'V860III-S', firmware_version: 'V1.1', patched_fw_version: 'V9.1.2',
+      id: 'v860iiis', name: 'Godox V860III-S', kind: 'flash', model: 'V860III-S', firmware_version: 'V9.1.2', patched_fw_version: 'V9.1.2',
       base: '0x08003000', notes: 'V9.1.2 · C.Fn 新增独立 KEY 项 + 屏蔽光控（原厂 LIGHT 保留）· TX/RX 标识 · 正常/RX 双模式 1/1024..1.1/1 · 16 分组',
       out_name: 'V860IIIS_V1.1_key{key:04X}.bin',
       original_sha256: 'bdc8f3547808d121f15a6c58b9363c5792c957c2dce2a16b203276ab078d0b20',
       firmware: { present: true, size: 79300, matches: true, path: 'devices/v860iiis/firmware/V860IIIS_V1.1.bin' }
     },
     {
-      id: 'v860iiic', name: 'Godox V860III-C', kind: 'flash', model: 'V860III-C', firmware_version: 'V1.3', patched_fw_version: 'V9.1.2',
+      id: 'v860iiic', name: 'Godox V860III-C', kind: 'flash', model: 'V860III-C', firmware_version: 'V9.1.2', patched_fw_version: 'V9.1.2',
       base: '0x08003000', notes: 'V9.1.2 · C.Fn 新增独立 KEY 项 + 屏蔽光控（原厂 LIGHT 保留）· TX/RX 标识 · 正常/RX 双模式 1/1024..1.1/1 · 16 分组',
       out_name: 'V860IIIC_V1.3_key{key:04X}.bin',
       original_sha256: '8530a7e85ce1098d64d72d7ea4a28f3fdfb489e3d39da49be1ffa166f6ba270d',
       firmware: { present: true, size: 87612, matches: true, fetchable: true, path: 'devices/v860iiic/firmware/V860IIIC_V1.3.bin' }
     },
     {
-      id: 'v100c', name: 'Godox V100 C', kind: 'flash', model: 'V100 C', firmware_version: 'V1.0', patched_fw_version: 'V9.1.2',
+      id: 'v100c', name: 'Godox V100 C', kind: 'flash', model: 'V100 C', firmware_version: 'V9.1.2', patched_fw_version: 'V9.1.2',
       base: '0x08020000', notes: 'V9.1.2 · AMOLED 触控热靴灯 · 16 分组 A-F/0-9 · ID锁 00–99 · TX/RX · 屏蔽光控 · 正常/RX 双模式 1/1024..1.1/1',
       out_name: 'V100C_V1.0_key{key:04X}.bin',
       original_sha256: 'a1b2c3d4e5f60718293a4b5c6d7e8f90123456789abcdef0123456789abcdef0',
@@ -2591,22 +2589,22 @@
       }
     },
     {
-      id: 'ad300proii', name: 'Godox AD300Pro II', kind: 'flash', model: 'AD300Pro II', firmware_version: 'V1.05', patched_fw_version: 'V9.1.2',
+      id: 'ad300proii', name: 'Godox AD300Pro II', kind: 'flash', model: 'AD300Pro II', firmware_version: 'V9.1.2', patched_fw_version: 'V9.1.2',
       base: '0x08020000', notes: 'V9.1.2 · TFT 彩屏外拍灯 · 独立 KEY 项 · 16 分组 A-F/0-9 · ID锁 00–99 · 1/1024..1.1/1 · 蓝牙常亮同步',
       out_name: 'AD300ProII_App_V1_05_key{key:04X}.bin',
       original_sha256: 'b2c3d4e5f60718293a4b5c6d7e8f90123456789abcdef0123456789abcdef01',
       firmware: { present: true, size: 131072, matches: true, fetchable: true, path: 'devices/ad300proii/firmware/AD300ProII_App_V1_05.bin' }
     },
     {
-      id: 'xpro2c', name: 'Godox XProII-C', kind: 'trigger', model: 'XProII-C', firmware_version: 'V1.52', patched_fw_version: 'V9.1.2',
-      base: '0x08005000', notes: 'V9.1.2 · 独立 C.Fn KEY 项 · 16 分组 A-F/0-9 全控 · ID锁 00–99 · 1/1024..1.1/1 · 蓝牙同步',
+      id: 'xpro2c', name: 'Godox XProII-C', kind: 'trigger', model: 'XProII-C', firmware_version: 'V9.1.2', patched_fw_version: 'V9.1.2',
+      base: '0x08005000', notes: 'V9.1.2 · 独立 C.Fn KEY 项 + 原生预设保护 · 16 分组 A-F/0-9 全控 · ID锁 00–99 · 1/256..1/8192 & 1/1..1.3/1 · 蓝牙同步',
       out_name: 'XProIIC_V1.52_key{key:04X}.bin',
       original_sha256: 'c3d4e5f60718293a4b5c6d7e8f90123456789abcdef0123456789abcdef012',
       firmware: { present: true, size: 98304, matches: true, fetchable: true, path: 'devices/xpro2c/firmware/XProIIC_V1.52.bin' }
     },
     {
-      id: 'x1rc', name: 'Godox X1R-C (G3)', kind: 'receiver', model: 'X1R-C', firmware_version: 'V26', patched_fw_version: 'V9.1',
-      base: '0x08003000', notes: 'V9.1 · 微型接收器 · 按住 CH 开机切换 KEY · 16 分组 A-F/0-9 · 新增无线 ID 锁 00–99 · 1/1024..1.1/1',
+      id: 'x1rc', name: 'Godox X1R-C (G3)', kind: 'receiver', model: 'X1R-C', firmware_version: 'V9.1.2', patched_fw_version: 'V9.1.2',
+      base: '0x08003000', notes: 'V9.1.2 · 微型接收器 · 按住 CH 开机切换 KEY · 16 分组 A-F/0-9 · 新增无线 ID 锁 00–99 · 1/1024..1.1/1',
       out_name: 'X1R-C_V26_key{key:04X}.bin',
       original_sha256: 'caceafa3695ecb6ca02743c80350d5d852974fde5c0556ef4985a9f89bc95559',
       firmware: { present: true, size: 24024, matches: true, fetchable: true, path: 'devices/x1rc/firmware/X1R-C_V26.bin' }

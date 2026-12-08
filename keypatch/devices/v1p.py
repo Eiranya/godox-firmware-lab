@@ -25,7 +25,7 @@ SPEC = {
     "id": "v1p",
     "model": "V1P",
     "mount": "Pentax",
-    "firmware_version": "V1.2",
+    "firmware_version": "V9.1.2",
     "fw_filename": "V1P_V1.2.bin",
     "image_size": 76432,
     "sha256": "d2a1604af8125606d7cff46a4b6775be6263ef036e02f295ea562e4d957fe3e4",

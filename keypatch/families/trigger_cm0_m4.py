@@ -38,6 +38,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import gc
 import hashlib
 import os
 import struct
@@ -2370,12 +2371,13 @@ def _build_xpro_patches(
     def _emit_xpro2_preset_hook(asm: _Thumb1Asm) -> None:
         asm.label("preset_load_safe")
         asm.push(0x170)                                 # push {r4, r5, r6, lr}
-        asm.ldr_lit(4, spec.xpro_settings_base)
-        asm.ldrb_imm(5, 4, key_off - 1)                 # 保护 settings[18] (AR_Epoch)
-        asm.ldrb_imm(6, 4, key_off)                     # 保护 settings[19] (KEY 模式)
+        asm.ldr_lit(4, spec.flag_addr)                  # 复用已有 flag_addr 常量池（flag_addr == settings[19]）
+        asm.subs_imm3(4, 4, 1)                          # r4 = &settings[18] (AR_Epoch), [r4,#1] = settings[19] (KEY)
+        asm.ldrb_imm(5, 4, 0)                           # 保护 settings[18] (AR_Epoch)
+        asm.ldrb_imm(6, 4, 1)                           # 保护 settings[19] (KEY 模式)
         asm.bl(spec.xpro_unpack_fn)                     # unpack_fn(r0=pack_buf)
-        asm.strb_imm(5, 4, key_off - 1)
-        asm.strb_imm(6, 4, key_off)
+        asm.strb_imm(5, 4, 0)
+        asm.strb_imm(6, 4, 1)
         asm.ldr_lit(0, spec.xpro_ch_addr); asm.ldrb_imm(0, 0, 0)
         asm.bl(spec.xpro_rf_ch_fn)
         asm.ldr_lit(0, spec.id_addr); asm.ldrb_imm(0, 0, 0)
@@ -2386,15 +2388,13 @@ def _build_xpro_patches(
         asm.label("draw_ver912")
         asm.push(0x130)                                 # push {r4, r5, lr}
         asm.adr(4, "v912_tbl")
-        asm.movs(5, 0)
+        asm.movs(5, 3)
         asm.label("v9_lp")
-        asm.movs(0, 0x10); asm.ldrb_reg(1, 4, 5); asm.adds_imm3(5, 5, 1)
-        asm.ldrb_reg(2, 4, 5); asm.adds_imm3(5, 5, 1); asm.movs(3, 0)
+        asm.movs(0, 0x10); asm.ldrb_imm(1, 4, 0); asm.ldrb_imm(2, 4, 1); asm.movs(3, 0)
         asm.bl(spec.xpro_ver_chr_fn)
-        asm.movs(0, 0x10); asm.ldrb_reg(1, 4, 5); asm.adds_imm3(5, 5, 1)
-        asm.ldrb_reg(2, 4, 5); asm.adds_imm3(5, 5, 1)
+        asm.movs(0, 0x10); asm.ldrb_imm(1, 4, 2); asm.ldrb_imm(2, 4, 3)
         asm.bl(spec.xpro_ver_dig_fn)
-        asm.cmp_imm(5, 12); asm.blo("v9_lp")
+        asm.adds_imm3(4, 4, 4); asm.subs_imm3(5, 5, 1); asm.bne("v9_lp")
         asm.pop(0x130)
         asm.data_bytes("v912_tbl", bytes([
             0x6A, 0x1F, 0x71, 9,
@@ -2687,15 +2687,15 @@ def _build_xpro_patches(
         uc.pop(0x100)
 
         uc.label("dz_puts")
-        uc.push(0x108)
+        uc.push(0x100)
         uc.label("dz_plp")
-        uc.ldr_sp(3, 0); uc.ldrb_imm(2, 3, 0)
+        uc.ldrb_imm(2, 4, 0)
         uc.cmp_imm(2, 0xFF); uc.beq("dz_pdn")
-        uc.adds_imm3(3, 3, 1); uc.str_sp(3, 0)
+        uc.adds_imm3(4, 4, 1)
         uc.bl("dz_emit")
         uc.b("dz_plp")
         uc.label("dz_pdn")
-        uc.pop(0x108)
+        uc.pop(0x100)
 
         uc.label("cfn_puts")
         uc.push(0x100)
@@ -2726,7 +2726,7 @@ def _build_xpro_patches(
         uc.bhs("dz_dec")
         uc.cmp_imm(6, 0xFE)
         uc.bne("dz_1024")
-        uc.adr(3, "z_od_tbl")
+        uc.adr(4, "z_od_tbl")
         uc.bl("dz_puts")
         uc.b("dz_done")
         uc.label("dz_1024")
@@ -2734,37 +2734,38 @@ def _build_xpro_patches(
         if max_pwr_code > 0x64:
             uc.cmp_imm(6, max_pwr_code); uc.bls("dz_fok"); uc.movs(6, max_pwr_code)
             uc.label("dz_fok")
-            uc.movs(1, 0x64); uc.adr(3, "z_1024")
+            uc.movs(1, 0x64); uc.adr(4, "z_1024")
             uc.label("dz_4lp")
             uc.cmp_reg(6, 1); uc.bls("dz_4got")
-            uc.adds_imm8(1, 10); uc.adds_imm3(3, 3, 7); uc.b("dz_4lp")
+            uc.adds_imm8(1, 10); uc.adds_imm3(4, 4, 7); uc.b("dz_4lp")
             uc.label("dz_4got")
             uc.subs_reg(6, 1, 6)
             uc.bl("dz_puts")
         else:
             uc.cmp_imm(6, 0x64); uc.bls("dz_fok"); uc.movs(6, 0x64)
             uc.label("dz_fok")
-            uc.adr(3, "z_1024")
+            uc.adr(4, "z_1024")
             uc.bl("dz_puts")
             uc.movs(0, 0x64)
             uc.subs_reg(6, 0, 6)
         uc.cmp_imm(6, 0)
         uc.beq("dz_done")
         uc.subs_imm3(7, 7, 1)
-        uc.mov(0, 7); uc.mov(1, 5); uc.movs(2, 0x10); uc.bl(spec.xpro_med_num_fn)
-        uc.adds_imm8(5, 10)
-        uc.mov(0, 7); uc.mov(1, 5); uc.movs(2, 0); uc.bl(spec.xpro_med_num_fn)
-        uc.adds_imm8(5, 10)
-        uc.mov(0, 7); uc.mov(1, 5); uc.movs(2, 0x12); uc.bl(spec.xpro_med_num_fn)
-        uc.adds_imm8(5, 5)
-        uc.mov(0, 7); uc.mov(1, 5); uc.mov(2, 6); uc.bl(spec.xpro_med_num_fn)
+        uc.adr(4, "z_med_tbl")
+        uc.label("dz_mlp")
+        uc.ldrb_imm(2, 4, 0)
+        uc.cmp_imm(2, 0xFF); uc.bne("dz_mg"); uc.mov(2, 6)
+        uc.label("dz_mg")
+        uc.mov(0, 7); uc.mov(1, 5); uc.bl(spec.xpro_med_num_fn)
+        uc.ldrb_imm(0, 4, 1); uc.adds_reg(5, 5, 0); uc.adds_imm3(4, 4, 2)
+        uc.cmp_imm(0, 0); uc.bne("dz_mlp")
         uc.b("dz_done")
         uc.label("dz_dec")
         uc.adds_imm8(5, 15)
         uc.cmp_imm(6, 0xFE)
         uc.bne("dz_dec_lo")
-        uc.adr(3, "z_od_tbl")
-        uc.adds_imm3(3, 3, 6 if overdrive_en else 4)
+        uc.adr(4, "z_od_tbl")
+        uc.adds_imm3(4, 4, 6 if overdrive_en else 4)
         uc.bl("dz_puts")
         uc.b("dz_done")
         uc.label("dz_dec_lo")
@@ -2838,6 +2839,7 @@ def _build_xpro_patches(
         if max_pwr_code >= 0x82:
             z_dens.append(bytes([1, 0x0D, 8, 1, 9, 2, 0xFF]))
         uc.data_bytes("z_1024", b"".join(z_dens))
+        uc.data_bytes("z_med_tbl", bytes([0x10, 10, 0, 10, 0x12, 5, 0xFF, 0]))
 
         uc_bytes, uc_lbls = uc.finish()
         if len(uc_bytes) > len(uc_orig):
@@ -3276,7 +3278,7 @@ def _build_xpro_patches(
         cc.ldr_sp(5, 0)
         cc.ldr_lit(4, spec.xpro_ar_ctr_addr); cc.ldr_imm(6, 4, 0); cc.cmp_imm(6, 0); cc.bne("ctr_inc")
         if not is_p:
-            cc.ldr_lit(0, spec.flag_addr - 1)
+            cc.ldr_lit(0, spec.flag_addr); cc.subs_imm3(0, 0, 1)
             cc.ldrb_imm(6, 0, 0); cc.adds_imm3(6, 6, 1)
             cc.strb_imm(6, 0, 0); cc.lsls(6, 6, 6)
         else:
@@ -3710,6 +3712,23 @@ _X2T_PRESET_TABLE: dict[str, tuple] = {
          (134, 896, 2), (136, 900, 28), (4, 928, 16), (36, 944, 16), (68, 960, 32),
          (172, 992, 20), (52, 1140, 16), (192, 1156, 16)),
     ),
+}
+
+# X2T 全 10 型号开机版本绘制函数表（原地重写为精确 6 字符 V9.1.2）：
+# (entry_addr, func_size, clear_fb_addr_or_0, orig_prefix_8b_hex)
+# clear_fb == 0 (x2tc): 签名为 draw_boot_ver(r0=y, r1=base_x)
+# clear_fb != 0 (其余 9 款): 签名为 draw_boot_ver(void)，先 clear_fb(0) 再在 y=5 居中绘制 V9.1.2
+_X2T_BOOT_VER_FUNCS: dict[str, tuple[int, int, int, str]] = {
+    "x2tc":     (0x08009C52, 66, 0x00000000, "30b505460c461f22"),
+    "x2ts":     (0x08007D24, 74, 0x0800642C, "30b50020fef780fb"),
+    "x2tc_z01": (0x08007C28, 74, 0x08006258, "30b50020fef714fb"),
+    "x2tn_z01": (0x080078E4, 74, 0x08005FAC, "30b50020fef760fb"),
+    "x2tc_v1":  (0x08007990, 60, 0x08005FFC, "00b50020fef732fb"),
+    "x2tn":     (0x080076CC, 60, 0x08005D90, "00b50020fef75efb"),
+    "x2ts_v1":  (0x08007A70, 60, 0x08006170, "00b50020fef77cfb"),
+    "x2tf":     (0x08007678, 60, 0x08005DDC, "00b50020fef7aefb"),
+    "x2to":     (0x080075D8, 60, 0x08005CD8, "00b50020fef77cfb"),
+    "x2tp":     (0x0800765C, 60, 0x08005D20, "00b50020fef75efb"),
 }
 
 
@@ -4612,7 +4631,7 @@ def _build_x2t_patches(
         spec.x2t_rf_ch_fn, bytes.fromhex(spec.x2t_rf_ch_orig8_hex), ch8,
         "rf_set_ch 前 8 B -> BL rf_ch_body + b tail_helper（同步施加 CC2500 AR 频偏/白化/8B 前导）",
     ))
-    # 3) 版本号段 ver_start..ver_end -> BL draw_ver_912 + NOPs（C.Fn 右上角 + 开机画面同步 V9.12）
+    # 3) 版本号段 ver_start..ver_end -> BL draw_ver_912 + NOPs（C.Fn 右上角 + 开机画面同步精确绘制 V9.1.2）
     ver_len = spec.x2t_ver_end - spec.x2t_ver_start
     ver_new = bytearray(_t_bl(spec.x2t_ver_start, c1_lbls["draw_ver_912"]))
     _pad_nop(ver_new, ver_len)
@@ -4620,22 +4639,58 @@ def _build_x2t_patches(
         spec.x2t_ver_start, (ver_len, bytes.fromhex(spec.x2t_ver_prefix_hex)), bytes(ver_new),
         "C.Fn 右上角版本号改写为 V9.1.2（y=7, x=135..159，完整无裁切）",
     ))
-    _X2T_BOOT_VER_PATCHES = {
-        "x2tc":     [(0x08009C62, "0122", "0922"), (0x08009C7C, "0022", "0122"), (0x08009C88, "0122", "0222")],
-        "x2ts":     [(0x08007D36, "2824", "0c24"), (0x08007D3A, "0122", "0922")],
-        "x2tc_z01": [(0x08007C3A, "2824", "0c24"), (0x08007C3E, "0122", "0922")],
-        "x2tn_z01": [(0x080078F6, "2124", "0c24"), (0x080078FA, "0122", "0922")],
-        "x2tc_v1":  [(0x080079A4, "0122", "0922"), (0x080079B6, "0422", "0122"), (0x080079C0, "0022", "0222")],
-        "x2tn":     [(0x080076E0, "0122", "0922"), (0x080076F2, "0422", "0122"), (0x080076FC, "0322", "0222")],
-        "x2ts_v1":  [(0x08007A84, "0122", "0922"), (0x08007A96, "0422", "0122"), (0x08007AA0, "0022", "0222")],
-        "x2tf":     [(0x0800768C, "0122", "0922"), (0x0800769E, "0422", "0122"), (0x080076A8, "0022", "0222")],
-        "x2to":     [(0x080075EC, "0122", "0922"), (0x080075FE, "0322", "0122"), (0x08007608, "0022", "0222")],
-        "x2tp":     [(0x08007670, "0122", "0922"), (0x08007682, "0322", "0122"), (0x0800768C, "0022", "0222")],
-    }
-    for bv_addr, bv_orig, bv_new in _X2T_BOOT_VER_PATCHES.get(spec.device_id, ()):
+    bv_cfg = _X2T_BOOT_VER_FUNCS.get(spec.device_id)
+    if bv_cfg is not None:
+        bv_addr, bv_size, bv_clear_fb, bv_pref = bv_cfg
+        bn0_fn = spec.x2t_dpm_helpers[2]
+        bv = _Thumb1Asm(bv_addr)
+        if bv_clear_fb == 0:
+            # x2tc: draw_boot_ver(r0=y, r1=base_x) -> 绘制 V9.1.2（33px 宽，与原厂 32px 基本等宽）
+            bv.push(0x170)                      # push {r4, r5, r6, lr}
+            bv.mov(5, 0)                        # r5 = y
+            bv.mov(4, 1)                        # r4 = base_x
+            bv.adr(6, "bv_tbl")
+            bv.label("bv_lp")
+            bv.ldrb_imm(1, 6, 0)                # dx
+            bv.cmp_imm(1, 0xFF); bv.beq("bv_done")
+            bv.adds_reg(1, 1, 4); bv.uxtb(1, 1) # x = (base_x + dx) & 0xFF
+            bv.ldrb_imm(2, 6, 1)                # glyph
+            bv.mov(0, 5)                        # y
+            bv.bl(bn0_fn)
+            bv.adds_imm3(6, 6, 2)
+            bv.b("bv_lp")
+            bv.label("bv_done")
+            bv.pop(0x170)                       # pop {r4, r5, r6, pc}
+            bv.data_bytes("bv_tbl", bytes([
+                0, 0x1F, 7, 9, 14, 0x40, 17, 1, 24, 0x40, 27, 2, 0xFF,
+            ]))
+        else:
+            # 其余 9 款 X2T: draw_boot_ver(void) -> clear_fb(0) + y=5 居中绘制 V9.1.2（x=60..98 / 160px）
+            bv.push(0x110)                      # push {r4, lr}
+            bv.movs(0, 0)
+            bv.bl(bv_clear_fb)
+            bv.adr(4, "bv_tbl")
+            bv.label("bv_lp")
+            bv.ldrb_imm(1, 4, 0)                # x
+            bv.cmp_imm(1, 0xFF); bv.beq("bv_done")
+            bv.ldrb_imm(2, 4, 1)                # glyph
+            bv.movs(0, 5)                       # y = 5
+            bv.bl(bn0_fn)
+            bv.adds_imm3(4, 4, 2)
+            bv.b("bv_lp")
+            bv.label("bv_done")
+            bv.pop(0x110)                       # pop {r4, pc}
+            bv.data_bytes("bv_tbl", bytes([
+                0x3C, 0x1F, 0x44, 9, 0x4C, 0x40, 0x50, 1, 0x58, 0x40, 0x5C, 2, 0xFF,
+            ]))
+        bv_bytes, _ = bv.finish()
+        if len(bv_bytes) > bv_size:
+            raise RuntimeError("%s boot_ver 超限：%d > %d" % (spec.device_id, len(bv_bytes), bv_size))
+        bv_pad = bytearray(bv_bytes)
+        _pad_nop(bv_pad, bv_size)
         patches.append((
-            bv_addr, bytes.fromhex(bv_orig), bytes.fromhex(bv_new),
-            "开机画面版本号同步改写为 V9.12（0x%08X）" % bv_addr,
+            bv_addr, (bv_size, bytes.fromhex(bv_pref)), bytes(bv_pad),
+            "开机画面版本号原地重写为精确 V9.1.2（0x%08X, %d/%d B）" % (bv_addr, len(bv_bytes), bv_size),
         ))
     # 4) C.Fn 第 5 页页数（仅 16 项机型 4->5）与 x2tf 隐藏页屏蔽
     if spec.x2t_page_cnt_addr:
@@ -5722,9 +5777,41 @@ def _run_unicorn_suite(
                 or not any(fb_g2[:1280])):
             cfn_ok = False
             cfn_det.append("fb_cfn fail oob=%s eq01=%s" % (any(fb_k0[1280:]), fb_k0 == fb_k1))
+        # 4c-3: 开机版本画面精确 V9.1.2 实测（校验 6 字符字形 [V,9,.,1,.,2] + 真实帧缓冲无越界）
+        bv_cfg = _X2T_BOOT_VER_FUNCS.get(spec.device_id)
+        if bv_cfg is not None:
+            bv_addr, _bv_sz, bv_clear_fb, _bv_pref = bv_cfg
+            bn0_fn = spec.x2t_dpm_helpers[2]
+            bv_calls: list[tuple[int, int, int]] = []
+            m_bv, _ = make_emu(patched_payload, rf_stubs)
+            m_bv.mem_write(spec.x2t_fb_addr, b"\x00" * 1344)
+            def _on_bn0(uc, address, size, user_data):
+                if (address & ~1) == (bn0_fn & ~1):
+                    bv_calls.append((
+                        uc.reg_read(UC_ARM_REG_R0) & 0xFF,
+                        uc.reg_read(UC_ARM_REG_R1) & 0xFF,
+                        uc.reg_read(UC_ARM_REG_R2) & 0xFF,
+                    ))
+            m_bv.hook_add(UC_HOOK_CODE, _on_bn0, begin=bn0_fn & ~1, end=(bn0_fn & ~1) + 2)
+            m_bv.reg_write(UC_ARM_REG_SP, stack_top)
+            m_bv.reg_write(UC_ARM_REG_LR, sentinel | 1)
+            if bv_clear_fb == 0:
+                m_bv.reg_write(UC_ARM_REG_R0, 3)
+                m_bv.reg_write(UC_ARM_REG_R1, 0x40)
+            m_bv.emu_start(bv_addr | 1, sentinel, count=100000)
+            fb_bv = bytes(m_bv.mem_read(spec.x2t_fb_addr, 1344))
+            got_glyphs = [c[2] for c in bv_calls]
+            got_xs = [c[1] for c in bv_calls]
+            want_glyphs = [0x1F, 9, 0x40, 1, 0x40, 2]
+            if (got_glyphs != want_glyphs
+                    or any(got_xs[i] >= got_xs[i + 1] for i in range(len(got_xs) - 1))
+                    or (got_xs and got_xs[-1] + 6 > 160)
+                    or any(fb_bv[1280:]) or not any(fb_bv[:1280])):
+                cfn_ok = False
+                cfn_det.append("boot_ver912 fail glyphs=%s xs=%s oob=%s" % (got_glyphs, got_xs, any(fb_bv[1280:])))
         results.append((
             cfn_ok,
-            "Unicorn 独立 C.Fn KEY(%s) 与 V9.1.2 / GROUP 16(0-F) 帧缓冲实测（原厂 LIGHT/BEEP 100%% 完整保留）%s"
+            "Unicorn 独立 C.Fn KEY(%s) 与开机/C.Fn V9.1.2 / GROUP 16(0-F) 帧缓冲实测（原厂 LIGHT/BEEP 100%% 完整保留）%s"
             % ("OFF/ON/AR" if anti_replay else "OFF/ON", "" if cfn_ok else " 失败: " + "; ".join(cfn_det)),
         ))
 
@@ -7689,5 +7776,8 @@ def verify(
         results.append((True, "Unicorn 未安装，已跳过指令仿真（全部静态与边界校验已通过）"))
         return results
 
-    results.extend(_run_unicorn_suite(spec, payload, orig_payload, key, options))
+    try:
+        results.extend(_run_unicorn_suite(spec, payload, orig_payload, key, options))
+    finally:
+        gc.collect()
     return results

@@ -62,7 +62,7 @@ DEVICE = {
     "image": "devices/ad200pro/firmware/AD200pro_V1.60.bin",
     "kind": "flash",                     # trigger=引闪器 / flash=闪光灯（studio 用）
     "model": "AD200 Pro",
-    "firmware_version": "V1.60",
+    "firmware_version": "V9.1.2",
     "base": 0x08003000,
     "sha256": "fc0f77f1eb1c9f9d6f1f96d15daa5722ae33a57fceffe1da02739530dd798bd0",
     "out_name": "AD200pro_V1.60_key{key:04X}.bin",

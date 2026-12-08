@@ -52,7 +52,7 @@ DEVICE = {
     "name": "Godox AD400 Pro",
     "kind": "flash",
     "model": "AD400 Pro",
-    "firmware_version": "V1.50",
+    "firmware_version": "V9.1.2",
     "image": "devices/ad400/firmware/AD400pro_V1.50.bin",
     "base": 0x08003000,
     "sha256": "7eea75d17dea9d0ab8345ea4410148305ffb755b241132e3c5facd936a429dcb",

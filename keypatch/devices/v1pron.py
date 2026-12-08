@@ -25,7 +25,7 @@ SPEC = {
     "id": "v1pron",
     "model": "V1Pro-N",
     "mount": "Nikon",
-    "firmware_version": "V1.2",
+    "firmware_version": "V9.1.2",
     "fw_filename": "V1Npro_V1.2.bin",
     "image_size": 80828,
     "sha256": "00cf8eb8e143bd594aed736428ba3bdc80d0488c5d2f04c08b86c714a9f8b024",

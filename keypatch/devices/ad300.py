@@ -55,7 +55,7 @@ DEVICE = {
     "name": "Godox AD300 Pro",
     "kind": "flash",                     # trigger=引闪器 / flash=闪光灯（studio 用）
     "model": "AD300 Pro",
-    "firmware_version": "V1.30",
+    "firmware_version": "V9.1.2",
     "image": "devices/ad300pro/firmware/AD300pro_V1.30.bin",
     "base": 0x08003000,
     "sha256": "e3be6a63581adb2b3d3225286706ee14d185f8a8ddd18c50ea50069a98765932",

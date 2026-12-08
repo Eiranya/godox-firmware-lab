@@ -44,7 +44,7 @@ DEVICE = {
     "name": 'Godox V480 N',
     "kind": "flash",
     "model": 'V480 N',
-    "firmware_version": 'V1.04',
+    "firmware_version": 'V9.1.2',
     "image": "devices/v480n/firmware/V480N_V1.04.bin",
     "base": BASE,
     "sha256": '05c99d39df6b06c7f3918e2ce8be678ed4525069e38ccca29375050e8a4c2e37',

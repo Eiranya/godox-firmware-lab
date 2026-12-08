@@ -22,7 +22,7 @@ SPEC = {
     "name": 'Godox X1R-S (G1)',
     "kind": 'trigger',
     "model": 'X1R-S (G1)',
-    "firmware_version": 'V05',
+    "firmware_version": 'V9.1.2',
     "filename": 'X1R_S_V05.fri',
     "fri_size": 38639,
     "fri_sha256": '140da97b37c5c18380bddf50510c6fab235fa191a95cbb7b6b818d83383b76d0',

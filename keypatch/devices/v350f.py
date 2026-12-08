@@ -36,7 +36,7 @@ DEVICE = {
     "name": "Godox V350F",
     "kind": "flash",
     "model": "V350F",
-    "firmware_version": "V1.0",
+    "firmware_version": "V9.1.2",
     "image": "devices/v350f/firmware/V350F_V1.0.dfu",
     "base": 0x08003000,
     "sha256": "4849573fa9d7386cb2706ad2b606c771e1ce87bdab1268a12b362b53e2ccb97a",

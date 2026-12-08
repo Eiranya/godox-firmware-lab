@@ -49,7 +49,7 @@ DEVICE = {
     "name": "Godox AD200",
     "kind": "flash",
     "model": "AD200",
-    "firmware_version": "V2.6",
+    "firmware_version": "V9.1.2",
     "image": "devices/ad200_v1/firmware/AD200 V2.6.dfu",
     "base": 0x08003000,
     "sha256": "aafad9dc8fc739c1681ad473366bdd10b36ffa1fac91737218f0cf133a1b4af2",

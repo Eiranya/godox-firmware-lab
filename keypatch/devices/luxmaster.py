@@ -50,7 +50,7 @@ DEVICE = {
     "name": 'Godox Lux Master',
     "kind": "flash",
     "model": 'Lux Master',
-    "firmware_version": 'V1.02',
+    "firmware_version": 'V9.1.2',
     "image": "devices/luxmaster/firmware/Lux_Master_V1.02.bin",
     "base": BASE,
     "sha256": '79e6e1ceb482b26a8aba1b4ccce64890ad7d7ab22fee403455c8103795cd3130',

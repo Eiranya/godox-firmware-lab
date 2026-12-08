@@ -23,7 +23,7 @@ SPEC = {
     "name": 'Godox V860IIF',
     "kind": 'flash',
     "model": 'V860IIF',
-    "firmware_version": 'V1.2',
+    "firmware_version": 'V9.1.2',
     "filename": 'V860IIF_V1.2.fri',
     "fri_size": 0x3697F,
     "fri_sha256": '7c3555a002d66e93f90d38a31f794dba2e41719ab5c9801aa1f2e95efe1d0ea4',

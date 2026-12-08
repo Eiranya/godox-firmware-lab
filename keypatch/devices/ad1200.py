@@ -47,7 +47,7 @@ DEVICE = {
     "name": "Godox AD1200 Pro",
     "kind": "flash",
     "model": "AD1200 Pro",
-    "firmware_version": "V1.2",
+    "firmware_version": "V9.1.2",
     "image": "devices/ad1200/firmware/AD1200pro_V1.2.bin",
     "base": 0x08003000,
     "sha256": "10568f9f98dbfc638e5bbcd916a31cb24edea0664e80c1e0c6ee4e0df5c44d98",

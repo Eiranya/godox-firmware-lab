@@ -25,7 +25,7 @@ SPEC = {
     "id": "v860iiic",
     "model": "V860III-C",
     "mount": "Canon",
-    "firmware_version": "V1.3",
+    "firmware_version": "V9.1.2",
     "fw_filename": "V860IIIC_V1.3.bin",
     "image_size": 87612,
     "sha256": "8530a7e85ce1098d64d72d7ea4a28f3fdfb489e3d39da49be1ffa166f6ba270d",

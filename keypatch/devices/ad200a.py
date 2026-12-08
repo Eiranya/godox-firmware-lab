@@ -51,7 +51,7 @@ DEVICE = {
     "name": "Godox AD200 Pro (Version A)",
     "kind": "flash",
     "model": "AD200 Pro (VerA)",
-    "firmware_version": "V1.60",
+    "firmware_version": "V9.1.2",
     "image": "devices/ad200a/firmware/AD200pro_V1.60_VerA.bin",
     "base": 0x08003000,
     "sha256": "7cf66503f996e45348538b43aacb081bf2448d34e5cb02e8086c5cdfba7b7b2a",

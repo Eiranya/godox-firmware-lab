@@ -6700,4 +6700,6 @@ def verify(spec: X3ProSpec, patched: bytes, key: int,
         results.append((pwr_ok, "原厂开关键 (PA6) 长按关机 100% 保留未改（keyscan/long_cmp A&B 原厂字节完好）"))
     else:
         results += _check_button(spec, patched, key, touch_ui=touch_ui)
+    import gc
+    gc.collect()
     return results

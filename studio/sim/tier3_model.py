@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import os
+import re
 import struct
 import sys
 import threading
@@ -125,16 +126,32 @@ def infer_patched_fw_version(
     panel_style: str = "",
     info: dict[str, Any] | None = None,
 ) -> str:
-    """返回设备运行补丁固件时的机内显示版本号（'V9.1.2' 或 2 位段码屏 'V9.1'）。"""
+    """返回设备运行补丁固件时的统一版本号（全系 122 款均为 'V9.1.2'）。"""
     if isinstance(info, dict):
         explicit = info.get("patched_fw_version") or info.get("patched_firmware_version")
         if isinstance(explicit, str) and explicit.strip():
             return explicit.strip()
-    did = str(device_id or "").strip().lower()
-    ps = str(panel_style or "").strip().lower()
-    if did in _TWO_DIGIT_SEG_IDS or did.startswith(_TWO_DIGIT_SEG_PREFIXES) or ps == "seg_lcd_ad200":
-        return "V9.1"
     return "V9.1.2"
+
+
+_STOCK_VER_RE = re.compile(r"[Vv](\d+(?:[._]\d+)*)")
+
+
+def infer_stock_fw_version(info: dict[str, Any] | None, fallback: str = "") -> str:
+    """从原厂固件文件名推断原厂基础版本号（供 original 模式区分展示）。"""
+    if isinstance(info, dict):
+        base = info.get("base_firmware_version")
+        if isinstance(base, str) and base.strip():
+            return base.strip()
+        fw = info.get("firmware") if isinstance(info.get("firmware"), dict) else {}
+        for cand in (info.get("image"), fw.get("path"), info.get("out_name")):
+            if isinstance(cand, str) and cand:
+                m = _STOCK_VER_RE.search(os.path.basename(cand))
+                if m:
+                    return "V" + m.group(1).replace("_", ".")
+    if fallback and fallback != "V9.1.2":
+        return fallback
+    return "Original"
 
 
 def normalize_node_group(group: Any, *, is_trigger: bool = False) -> str:
@@ -489,10 +506,10 @@ class BaseSimNode:
         return frames
 
     def effective_fw_version(self) -> str:
-        """当前运行固件版本号：补丁模式返回 V9.1.2 / V9.1，原厂模式返回原厂版本。"""
+        """当前运行固件版本号：补丁模式统一返回 V9.1.2，原厂模式返回原厂基础版本。"""
         if self.firmware_mode == "patched":
             return infer_patched_fw_version(self.device_id, self.panel_style, self._device_info)
-        return self.firmware_version or ""
+        return infer_stock_fw_version(self._device_info, self.firmware_version)
 
     def _export_groups_state(self) -> dict[str, dict[str, Any]]:
         out: dict[str, dict[str, Any]] = {}

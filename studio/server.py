@@ -28,7 +28,7 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
-VERSION = "1.0.0"
+VERSION = "9.1.2"
 MAX_BODY = 32 * 1024 * 1024      # 32 MB 请求体上限
 MAX_UPLOAD = 16 * 1024 * 1024    # 16 MB 固件上传上限
 
@@ -124,11 +124,11 @@ def _suggest_key(bad: int | None) -> int:
 # 兜底元数据：仅在 keypatch/devices/<id>.py 的 DEVICE 缺少 kind/model/firmware_version 时使用。
 # 正常情况下设备元数据优先来自设备模块（devices.list_devices()），这里只是老模块的补齐表。
 _FALLBACK_META = {
-    "ad100": {"kind": "flash", "model": "AD100 Pro", "firmware_version": "V1.2"},
-    "ad200": {"kind": "flash", "model": "AD200 Pro", "firmware_version": "V1.60"},
-    "x3c": {"kind": "trigger", "model": "X3-C", "firmware_version": "V1.38"},
-    "x3pros": {"kind": "trigger", "model": "X3 Pro S", "firmware_version": "V1.11"},
-    "x2ts": {"kind": "trigger", "model": "X2T-S", "firmware_version": "V1.4"},
+    "ad100": {"kind": "flash", "model": "AD100 Pro", "firmware_version": "V9.1.2"},
+    "ad200": {"kind": "flash", "model": "AD200 Pro", "firmware_version": "V9.1.2"},
+    "x3c": {"kind": "trigger", "model": "X3-C", "firmware_version": "V9.1.2"},
+    "x3pros": {"kind": "trigger", "model": "X3 Pro S", "firmware_version": "V9.1.2"},
+    "x2ts": {"kind": "trigger", "model": "X2T-S", "firmware_version": "V9.1.2"},
 }
 
 
@@ -151,7 +151,7 @@ _SHA256_CACHE_LOCK = threading.Lock()
 
 
 def _cached_file_sha256(abs_path: str) -> tuple[bool, int | None, str | None]:
-    """基于 (mtime_ns, size) 的轻量缓存，避免每次 /api/devices 重复读取与哈希 121 份固件。"""
+    """基于 (mtime_ns, size) 的轻量缓存，避免每次 /api/devices 重复读取与哈希 122 份固件。"""
     if not abs_path:
         return False, None, None
     try:
@@ -204,16 +204,22 @@ def _build_feature_summary(device_id: str, kind: str, info: dict) -> dict:
                 "effect": "12B SPECK-64/128 滚动码 + 32-bit MAC + CC2500 硬件白化 + 密钥频偏(>403.2us 物理阻断 ESP32-S3 重放)，支持 W=4096 滑动窗与 KeeLoq 重同步。",
             })
 
-    if "unlock_1024" in opt_ids or "1/1024" in text or "1/512" in text:
+    if "unlock_1024" in opt_ids or "min_power_level" in opt_ids or "1/8192" in text or "1/1024" in text or "1/512" in text:
         features.append({
-            "name": "超低功率解锁 (1/1024 / 1/512)",
-            "effect": "解锁大光圈近距补光所需的 1/512、1/1024 超微弱功率档位，避免高感/大光圈过曝。",
+            "name": "超低功率解锁 (1/256..1/8192)",
+            "effect": "解锁大光圈近距补光所需的 1/512、1/1024 及自定义 1/2048..1/8192 超微弱功率档位，避免高感/大光圈过曝。",
         })
 
-    if "overdrive_11" in opt_ids or "1.1/1" in text:
+    if "overdrive_11" in opt_ids or "overdrive_level" in opt_ids or "1.3/1" in text or "1.1/1" in text:
         features.append({
-            "name": "1.1/1 安全满放档 (途径 A)",
-            "effect": "不改动高压电容目标电压（零过压风险），仅安全延长 IGBT 放动脉宽，在 1/1 之上多出一档 1.1/1 强力输出且绝不跳过 1/1。",
+            "name": "1.1/1..1.3/1 安全超频满放 (途径 A)",
+            "effect": "不改动高压电容目标电压（零过压风险），仅安全延长 IGBT 放动脉宽，在 1/1 之上多出 1.1/1..1.3/1 强力输出且绝不跳过 1/1。",
+        })
+
+    if "预设" in text or "preset" in low:
+        features.append({
+            "name": "多槽位预设保存/读取 (Flash 掉电持久)",
+            "effect": "支持保存并一键恢复多组完整布光预设（分组模式、功率、缩放与频道），切换预设时自动保护 KEY 与抗重放状态。",
         })
 
     if "16 组" in text or "16组" in text or "0..9" in text or "0-9" in text:
@@ -249,7 +255,7 @@ def _build_feature_summary(device_id: str, kind: str, info: dict) -> dict:
     if "ui_redesign" in opt_ids or "touch_ui" in opt_ids:
         features.append({
             "name": "界面与字库优化 (V9.1.2)",
-            "effect": "新增独立 KEY/AR 状态徽标与防溢屏动态字号（1/1024、1.1/1 完整显示零豆腐块），版本号升级为 9.1.2 / 9.1。",
+            "effect": "新增独立 KEY/AR 状态徽标与防溢屏动态字号（1/1024..1/8192、1.1/1..1.3/1 完整显示零豆腐块），固件版本统一升级为 V9.1.2。",
         })
 
     side_effect = str(usage.get("side_effect") or "").strip()

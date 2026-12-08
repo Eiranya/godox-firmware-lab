@@ -25,7 +25,7 @@ SPEC = {
     "name": 'Godox AD600/AD600B',
     "kind": 'flash',
     "model": 'AD600/AD600B',
-    "firmware_version": 'V2.6',
+    "firmware_version": 'V9.1.2',
     "filename": 'AD600_V2.6.fri',
     "fri_size": 0x2525A,
     "fri_sha256": '2fc705b51231f3d3305272c7c5c4defefe2eebcf111c4a1afb015dd776571f47',

@@ -523,6 +523,16 @@ def eval_family_long_press(
     fmod = importlib.import_module(family_name)
 
     if family_name == "families.x3pro_family":
+        ks_off = spec.keyscan_fn - spec.base
+        ks_orig = getattr(spec, "keyscan_orig", b"")
+        if (ks_orig and 0 <= ks_off <= len(payload) - len(ks_orig)
+                and payload[ks_off:ks_off + len(ks_orig)] == ks_orig
+                and getattr(spec, "ui_dist_click_fn", 0)):
+            # touch_ui=True 模式保留原厂 PA6 电源键，改由 TouchGFX 菜单 DIST/KEY 触发切换
+            return eval_family_touch_key(
+                family_name, spec, payload, ident, channel, prev_on,
+                0 if prev_on else 1, private_key, exec_mode,
+            )
         cnt = 0
         latch = 0
         key_on = prev_on

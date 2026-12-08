@@ -25,7 +25,7 @@ SPEC = {
     "id": "v1n",
     "model": "V1N",
     "mount": "Nikon",
-    "firmware_version": "V1.6",
+    "firmware_version": "V9.1.2",
     "fw_filename": "V1N_V1.6.bin",
     "image_size": 77732,
     "sha256": "496a4b867e2e455ae228874229e45d6fa7b6478d0cd4ebaa7040f77ba2f0365b",

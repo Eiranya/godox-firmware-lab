@@ -25,7 +25,7 @@ SPEC = {
     "id": "v1o",
     "model": "V1O",
     "mount": "Olympus / Panasonic",
-    "firmware_version": "V1.3",
+    "firmware_version": "V9.1.2",
     "fw_filename": "V1O_V1.3.bin",
     "image_size": 75096,
     "sha256": "9ed1c310f4f398a5bd55e9a0832f3e75fc84bc206eb8ea6f2cb80093c2acd2fe",

@@ -3,7 +3,7 @@
 """studio/fw_fetcher.py — 神牛官方固件自动拉取与 SHA-256 校验安装引擎。
 
 纯 Python 3.11 标准库实现（零外部 pip 依赖）：
-  - 读取 studio/official_sources.json 中的 121 台设备官方下载源；
+  - 读取 studio/official_sources.json 中的 122 台设备官方下载源；
   - 单设备粒度互斥锁，避免并发请求重复下载同一设备固件；
   - 支持直接二进制（.bin/.dfu/.fri）、.zip（含嵌套 zip 与 CP437/GB18030 文件名解码）、
     .rar（自动探测系统 tar.exe / 7z / UnRAR / WinRAR）以及官网实时页面抓取兜底；
@@ -59,11 +59,11 @@ _CRAWL_MAX_PAGES = 12
 _CRAWL_MAX_CANDIDATES = 6
 
 _FALLBACK_META = {
-    "ad100": {"kind": "flash", "model": "AD100 Pro", "firmware_version": "V1.2"},
-    "ad200": {"kind": "flash", "model": "AD200 Pro", "firmware_version": "V1.60"},
-    "x3c": {"kind": "trigger", "model": "X3-C", "firmware_version": "V1.38"},
-    "x3pros": {"kind": "trigger", "model": "X3 Pro S", "firmware_version": "V1.11"},
-    "x2ts": {"kind": "trigger", "model": "X2T-S", "firmware_version": "V1.4"},
+    "ad100": {"kind": "flash", "model": "AD100 Pro", "firmware_version": "V9.1.2"},
+    "ad200": {"kind": "flash", "model": "AD200 Pro", "firmware_version": "V9.1.2"},
+    "x3c": {"kind": "trigger", "model": "X3-C", "firmware_version": "V9.1.2"},
+    "x3pros": {"kind": "trigger", "model": "X3 Pro S", "firmware_version": "V9.1.2"},
+    "x2ts": {"kind": "trigger", "model": "X2T-S", "firmware_version": "V9.1.2"},
 }
 
 _SAFE_DEVICE_ID = set("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_-")

@@ -25,7 +25,7 @@ SPEC = {
     "id": "v1s",
     "model": "V1S",
     "mount": "Sony",
-    "firmware_version": "V1.8",
+    "firmware_version": "V9.1.2",
     "fw_filename": "V1S_V1.8.bin",
     "image_size": 78500,
     "sha256": "87a0600046e1b7c2198a7ac8fac15959bb3a5d582edf44d8e0df38706dcb917a",

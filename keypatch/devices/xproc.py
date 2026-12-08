@@ -34,7 +34,7 @@ DEVICE = {
     "name": "Godox XPro-C",
     "kind": "trigger",
     "model": "XPro-C",
-    "firmware_version": "V2.0",
+    "firmware_version": "V9.1.2",
     "image": "devices/xproc/firmware/Xpro-C V2.0.dfu",
     "base": 0x08003000,
     "sha256": "acdc5215076dde18bd245b13934c58b737f42ece7f2e20cc184329b38a4408ea",
