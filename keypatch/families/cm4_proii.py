@@ -1796,6 +1796,17 @@ def _find_it30_touch_slider_1024_patches(
     return patches
 
 
+def _detect_lv_obj_is_valid_va(pay: bytes | None) -> int:
+    """自动定位 LVGL lv_obj_is_valid(const lv_obj_t *obj) 入口 VA（防跨屏切页悬空指针 UAF 死机）。"""
+    if pay is None:
+        return 0
+    sig = bytes.fromhex("2de9f05f81460020")
+    pos = pay.find(sig)
+    if pos < 0 or pay.find(sig, pos + 2) != -1:
+        return 0
+    return BASE + pos
+
+
 def _detect_it30_tx16_info(pay: bytes, ext: ITExtSpec) -> dict[str, int] | None:
     """自动检测 iT30 Pro 主控全 16 组 (A..F, 0..9) 所需的全部原厂地址（含快门/试闪前 0xB2 广播引闪点）。"""
     idx_sp = pay.find(bytes.fromhex("4ff0a90c"))
@@ -4060,6 +4071,7 @@ def _plan_it_ext(
         if (is_it30pro and orig_payload is not None and (ui or touch))
         else None
     )
+    lv_is_valid_va = _detect_lv_obj_is_valid_va(orig_payload)
 
     def orig_at(va: int, n: int) -> bytes:
         if orig_payload is None:
@@ -5303,6 +5315,11 @@ def _plan_it_ext(
         a.ldr_i(4, 4, 0)
         a.cmp_i(4, 0)
         a.bcc16("eq", "rkl_ret")
+        if lv_is_valid_va:
+            a.mov_r(0, 4)
+            a.bl(lv_is_valid_va)
+            a.cmp_i(0, 0)
+            a.bcc16("eq", "rkl_ret")
         a.ldr_lit(5, EXT_RAM_ATK_ALARM)
         a.ldrb_i(5, 5, 0)
         a.cmp_i(5, 0)
@@ -5365,6 +5382,11 @@ def _plan_it_ext(
             a.ldr_i(4, 4, 0)
             a.cmp_i(4, 0)
             a.bcc16("eq", "rml_ret")
+            if lv_is_valid_va:
+                a.mov_r(0, 4)
+                a.bl(lv_is_valid_va)
+                a.cmp_i(0, 0)
+                a.bcc16("eq", "rml_ret")
             a.ldr_lit(0, ext.mode_ram)
             a.ldrb_i(0, 0, 0)
             a.and_i(0, 0, 3)
@@ -5436,10 +5458,15 @@ def _plan_it_ext(
             a.label("tmc_ret")
             a.pop([4, 5], pc=True)
 
+        # cave_sbar_wrap: 本地闪光 / RX 从属屏共用（绝不创建 TX 分组按钮、绝不解引用已销毁 TX 卡片！）
         a.label("cave_sbar_wrap")
         a.push([4, 5], lr=True)
         a.mov_r(4, 0)
         a.bl(ext.sbar_va)
+        if tx16_info is not None:
+            a.ldr_lit(1, TX16_RAM_LBL)
+            a.movs(0, 0)
+            a.str_i(0, 1, 0)                # 离开 TX 屏立即清零 TX16_RAM_LBL，杜绝悬空指针
         a.mov_r(0, 4)
         a.bl(ext.lv_label_create_va)
         a.mov_r(5, 0)
@@ -5448,7 +5475,16 @@ def _plan_it_ext(
         a.movs(2, 0)
         a.ldr_lit(1, ext.font17_va)
         a.bl(ext.lv_set_text_font_va)
-        a.movs(3, 4)
+        if touch and is_it30pro:
+            # 扩大点击热区 (pad_ver=2, pad_hor=4)，对齐 y=2 令文字基线仍严格对齐 y=4
+            for pad_off, pad_v in ((232, 2), (242, 4), (252, 4), (262, 2)):
+                a.movs(2, 0)
+                a.movs(1, pad_v)
+                a.mov_r(0, 5)
+                a.bl(ext.lv_set_bg_color_va + pad_off)
+            a.movs(3, 2)
+        else:
+            a.movs(3, 4)
         a.movs(2, 24)
         a.rsb_i(2, 2, 0)
         a.movs(1, 2)
@@ -5479,7 +5515,15 @@ def _plan_it_ext(
             a.movs(2, 0)
             a.mov_r(0, 5)
             a.bl(ext.lv_set_text_color_va)
-            a.movs(3, 4)
+            if is_it30pro:
+                for pad_off, pad_v in ((232, 2), (242, 4), (252, 4), (262, 2)):
+                    a.movs(2, 0)
+                    a.movs(1, pad_v)
+                    a.mov_r(0, 5)
+                    a.bl(ext.lv_set_bg_color_va + pad_off)
+                a.movs(3, 2)
+            else:
+                a.movs(3, 4)
             a.movs(2, 26)
             a.movs(1, 2)
             a.mov_r(0, 5)
@@ -5493,8 +5537,16 @@ def _plan_it_ext(
             a.mov_r(0, 5)
             a.bl(ext.lv_obj_add_event_cb_va)
             a.bl("refresh_mode_lbl")
+        a.pop([4, 5], pc=True)
+
+        # cave_sbar_wrap_tx: 仅挂钩 TX 主控屏 Status_bar 调用点 (sbar_callers[1])，在卡片创建后添加圆角分组翻页胶囊并居中刷新卡片
         if tx16_info is not None:
-            # 顶栏 TX 分组页薄荷绿可点击胶囊 (x=+74, y=4): A-D/E-1/2-5/6-9 (C) 或 A-C/D-F/0-2/3-5/6-8/9-B (S/N/F/O/L)
+            a.label("cave_sbar_wrap_tx")
+            a.push([4, 5], lr=True)
+            a.mov_r(4, 0)
+            a.bl("cave_sbar_wrap")
+            # 顶栏 TX 分组页圆角深青绿按钮 (x=+72, y=2, pad_hor=6, pad_ver=2, radius=6):
+            # A-D/E-1/2-5/6-9 (C) 或 A-C/D-F/0-2/3-5/6-8/9-B (S/N/F/O/L)
             a.mov_r(0, 4)
             a.bl(ext.lv_label_create_va)
             a.mov_r(5, 0)
@@ -5509,8 +5561,19 @@ def _plan_it_ext(
             a.movs(2, 0)
             a.mov_r(0, 5)
             a.bl(ext.lv_set_text_color_va)
-            a.movs(3, 4)
-            a.movs(2, 74)
+            a.ldr_lit(0, 0x000F403C)        # 深青绿胶囊底色
+            a.bl(ext.lv_color_hex_va)
+            a.mov_r(1, 0)
+            a.movs(2, 0)
+            a.mov_r(0, 5)
+            a.bl(ext.lv_set_bg_color_va)
+            for st_off, st_v in ((24, 0xFF), (272, 6), (232, 2), (242, 6), (252, 6), (262, 2)):
+                a.movs(2, 0)
+                a.movs(1, st_v)
+                a.mov_r(0, 5)
+                a.bl(ext.lv_set_bg_color_va + st_off)
+            a.movs(3, 2)
+            a.movs(2, 72)
             a.movs(1, 2)
             a.mov_r(0, 5)
             a.bl(ext.lv_obj_align_va)
@@ -5523,7 +5586,7 @@ def _plan_it_ext(
             a.mov_r(0, 5)
             a.bl(ext.lv_obj_add_event_cb_va)
             a.bl("refresh_tx16_labels")
-        a.pop([4, 5], pc=True)
+            a.pop([4, 5], pc=True)
 
     # 7b) iT30 Pro 主控全 16 分组 (A..F, 0..9) 翻页引擎 + 2.4G RF send_prop 动态组号映射
     if tx16_info is not None:
@@ -5623,17 +5686,24 @@ def _plan_it_ext(
             a.pop([0, 1, 2, 4, 5, 6, 7], lr=True)
             a.b(tx16_info["send_prop_fn_va"])
 
-        # (b) refresh_tx16_labels: 刷新顶栏分组页胶囊 + 刷新无线卡片左侧组标文字与 FONT_GRP20
+        # (b) refresh_tx16_labels: 刷新顶栏分组页胶囊 + 刷新无线卡片左侧组标文字 (24px 全十六进制字库 + 重新居中对齐防偏歪)
         a.label("refresh_tx16_labels")
-        a.push([4, 5, 6, 7], lr=True)
+        a.push([4, 5, 6, 7], lr=True)        # 20 B
+        a.sub_sp(12)                         # +12 B = 32 B (8B 对齐); [sp+0]=y_ofs, [sp+4]=card_pill
         a.ldr_lit(4, TX16_RAM_BASE)
         a.ldrb_i(5, 4, 0)                    # r5 = tx_bank
-        a.ldr_i(0, 4, 4)                     # r0 = txbank_lbl_obj
-        a.cmp_i(0, 0)
+        a.ldr_i(4, 4, 4)                     # r4 = txbank_lbl_obj
+        a.cmp_i(4, 0)
         a.bcc16("eq", "rt16_cards")
+        if lv_is_valid_va:
+            a.mov_r(0, 4)
+            a.bl(lv_is_valid_va)
+            a.cmp_i(0, 0)
+            a.bcc16("eq", "rt16_cards")
         a.lsls_i(1, 5, 2)                    # bank * 4 ("A-D\0" 每项 4B)
         a.adr(2, "s_tx_banks")
         a.adds_r(1, 2, 1)
+        a.mov_r(0, 4)
         a.bl(ext.lv_label_set_text_va)
         a.label("rt16_cards")
         a.ldr_lit(6, tx16_info["ui_struct_va"])
@@ -5644,13 +5714,21 @@ def _plan_it_ext(
             a.adds_i(0, tx_slot0)            # slot = rel + 1
         a.lsls_i(0, 0, 2)                    # slot * 4
         a.adds_r(0, 6, 0)
+        a.ldr_i(1, 0, 0x14)                  # r1 = card left pill ([ui_struct + 0x14 + slot*4])
+        a.str_sp(1, 4)
         a.ldr_i(4, 0, 0x34)                  # r4 = card group label lv_obj_t*
         a.cmp_i(4, 0)
         a.bcc16("eq", "rt16_next")
-        # 设全十六进制字体 FONT_GRP20（0..9, A..F 零豆腐块）
-        if ext.font_grp20_va:
+        if lv_is_valid_va:
+            a.mov_r(0, 4)
+            a.bl(lv_is_valid_va)
+            a.cmp_i(0, 0)
+            a.bcc16("eq", "rt16_next")
+        # 设全十六进制 24px 字体 FONT_MENU24（与原厂 25px M 同高，0..9/A..F 零豆腐块）
+        card_font_va = ext.font_menu24_va or ext.font_grp20_va
+        if card_font_va:
             a.movs(2, 0)
-            a.ldr_lit(1, ext.font_grp20_va)
+            a.ldr_lit(1, card_font_va)
             a.mov_r(0, 4)
             a.bl(ext.lv_set_text_font_va)
         # 计算组名索引 idx = (bank * tx_n_slots + rel) & 0x0F -> s_hex16[idx*2]
@@ -5666,10 +5744,27 @@ def _plan_it_ext(
         a.adds_r(1, 2, 1)
         a.mov_r(0, 4)
         a.bl(ext.lv_label_set_text_va)
+        # 重新居中对齐至左侧卡片色块 lv_obj_align_to(card_lbl, card_pill, LV_ALIGN_CENTER=9, 0, -3)
+        a.ldr_sp(0, 4)
+        a.cmp_i(0, 0)
+        a.bcc16("eq", "rt16_next")
+        if lv_is_valid_va:
+            a.bl(lv_is_valid_va)
+            a.cmp_i(0, 0)
+            a.bcc16("eq", "rt16_next")
+        a.movs(0, 3)
+        a.rsb_i(0, 0, 0)                     # y_ofs = -3
+        a.str_sp(0, 0)
+        a.movs(3, 0)                         # x_ofs = 0
+        a.movs(2, 9)                         # LV_ALIGN_CENTER = 9
+        a.ldr_sp(1, 4)                       # r1 = card_pill
+        a.mov_r(0, 4)                        # r0 = card_lbl
+        a.bl(ext.lv_obj_align_va + 0x1C)     # lv_obj_align_to
         a.label("rt16_next")
         a.adds_i(7, 1)
         a.cmp_i(7, tx_n_slots)
         a.bcc16("lo", "rt16_lp")
+        a.add_sp(12)
         a.pop([4, 5, 6, 7], pc=True)
 
         # (c) touch_txbank_cb: 点击顶栏分组页胶囊 -> 保存当前页 -> 切换下一页 -> 载入新页 16 组状态 -> 刷新卡片
@@ -5809,6 +5904,11 @@ def _plan_it_ext(
             a.raw(ch.encode("ascii") + b"\x00")
 
     ext_blob, syms = a.build()
+    if lv_is_valid_va:
+        syms["lv_is_valid_va"] = lv_is_valid_va
+    if tx16_info is not None:
+        for tk, tv in tx16_info.items():
+            syms["tx16_" + tk] = tv
 
     # 28 B LVGL 回退字库放置：若有 aux_cave_va 则放 aux_cave，否则紧跟 ext_blob 尾部（4B 对齐）
     fb_va = 0
@@ -6209,15 +6309,17 @@ def _plan_it_ext(
                 "iT32 CC2500 TX_4B_v2 发射等待延时 520us -> 1000us（确保 12B 完整发出）",
             ))
 
-    # 主屏状态栏徽标
+    # 主屏状态栏徽标（TX 主控屏 sbar_callers[1] 独占 cave_sbar_wrap_tx，本地/RX 屏走 cave_sbar_wrap 杜绝切屏 UAF）
     if ui or touch or ar:
-        for scva in ext.sbar_callers:
+        for idx, scva in enumerate(ext.sbar_callers):
+            is_tx_caller = (tx16_info is not None and "cave_sbar_wrap_tx" in syms and idx == 1)
+            tgt_sym = "cave_sbar_wrap_tx" if is_tx_caller else "cave_sbar_wrap"
             patches.append((
                 _off(scva),
                 t32_bl(scva, ext.sbar_va),
-                t32_bl(scva, syms["cave_sbar_wrap"]),
+                t32_bl(scva, syms[tgt_sym]),
                 "主屏 Status_bar 调用点 0x%08X 挂钩独立 KEY/AR/ATK 徽标%s"
-                % (scva, "与触屏快捷切换/TX16分组翻页" if touch else ""),
+                % (scva, "与 TX16 分组圆角胶囊" if is_tx_caller else ("与触屏快捷切换" if touch else "")),
             ))
 
     if tx16_info is not None and "cave_tx16_send_prop" in syms:
@@ -8056,55 +8158,141 @@ def _verify_it_ext(
             % (atk_rep, atk_j2),
         )
 
-    # 6) ui_redesign & touch_ui: 状态栏 KEY(金)/AR(青)/ATK(红)/STD(灰) + 触屏循环切换
+    # 0c) 静态反汇编守卫：严防 lv_obj_add_flag_va (orrs 0x4320) 与 lv_obj_clear_flag_va (bics 0x43A0) 颠倒
+    if ext.lv_obj_add_flag_va and ext.lv_obj_clear_flag_va:
+        af_off = _off(ext.lv_obj_add_flag_va)
+        cf_off = _off(ext.lv_obj_clear_flag_va)
+        af_chunk = payload[af_off:af_off + 64]
+        cf_chunk = payload[cf_off:cf_off + 64]
+        af_ok = (b"\x20\x43" in af_chunk) and (b"\xa0\x43" not in af_chunk)
+        cf_ok = (b"\xa0\x43" in cf_chunk) and (b"\x20\x43" not in cf_chunk)
+        check(
+            af_ok and cf_ok,
+            "LVGL 标志函数机器码校验: add_flag(0x%08X)=orrs(%s) clear_flag(0x%08X)=bics(%s)"
+            % (ext.lv_obj_add_flag_va, af_ok, ext.lv_obj_clear_flag_va, cf_ok),
+        )
+
+    # 6) ui_redesign & touch_ui: 状态栏 KEY(金)/AR(青)/ATK(红)/STD(灰) + 触屏循环切换 + TX16 分组圆角胶囊与防切屏 UAF
     if ui or touch or ar:
+        is_it30pro = (not is_it32) and spec.device_id.startswith("it30pro")
+        tx16_info = (
+            {k[5:]: v for k, v in syms.items() if k.startswith("tx16_")}
+            if "tx16_ui_struct_va" in syms
+            else None
+        )
+        lv_is_valid_va = syms.get("lv_is_valid_va", 0) or _detect_lv_obj_is_valid_va(payload)
         uc, st, _ = _make_uc(payload)
         uc.mem_write(EXT_RAM_KEY_MODE, b"\x00")
         uc.mem_write(EXT_RAM_ATK_ALARM, b"\x00")
         uc.mem_write(ext.mode_ram, b"\x01")
         uc.mem_write(EXT_RAM_OD11, b"\x01")
+        uc.mem_write(TX16_RAM_BASE, bytes(0x60))
+        uc.mem_write(TX16_RAM_LBL, struct.pack("<I", 0xDEADBEEF))  # 预置脏值验证 cave_sbar_wrap 清零
 
         next_obj = [0x20007000]
+        valid_objs: set[int] = set()
         lbl_texts: dict[int, str] = {}
         lbl_colors: dict[int, int] = {}
         lbl_fonts: dict[int, int] = {}
+        lbl_flags: dict[int, list[int]] = {}
+        lbl_styles: dict[tuple[int, int], int] = {}
+        align_to_calls: list[tuple[int, int, int, int, int]] = []
         ev_cbs: dict[int, int] = {}
         last_color = [0]
+        lv_calls = [0]
+        tx_refreshes = [0]
+
+        style_stubs = {
+            ext.lv_set_bg_color_va: 0x20,
+            ext.lv_set_bg_color_va + 24: 0x21,
+            ext.lv_set_bg_color_va + 232: 0x11,
+            ext.lv_set_bg_color_va + 242: 0x12,
+            ext.lv_set_bg_color_va + 252: 0x13,
+            ext.lv_set_bg_color_va + 262: 0x10,
+            ext.lv_set_bg_color_va + 272: 0x0B,
+        } if is_it30pro else {}
+        align_to_va = (ext.lv_obj_align_va + 0x1C) if is_it30pro else 0
+        tx_ref_va = tx16_info["tx_refresh_va"] if tx16_info else 0
 
         def h_ui(_uc, addr, _sz, _user):
-            if addr == ext.sbar_va:
+            if addr == lv_is_valid_va:
+                obj = _uc.reg_read(UC_ARM_REG_R0)
+                _uc.reg_write(UC_ARM_REG_R0, 1 if obj in valid_objs else 0)
+            elif addr == ext.sbar_va:
                 pass
+            elif addr == tx_ref_va and tx_ref_va:
+                tx_refreshes[0] += 1
             elif addr == ext.lv_label_create_va:
                 obj = next_obj[0]
                 next_obj[0] += 0x100
+                valid_objs.add(obj)
                 _uc.reg_write(UC_ARM_REG_R0, obj)
+                lv_calls[0] += 1
             elif addr == ext.lv_set_text_font_va:
                 lbl_fonts[_uc.reg_read(UC_ARM_REG_R0)] = _uc.reg_read(UC_ARM_REG_R1)
+                lv_calls[0] += 1
             elif addr == ext.lv_color_hex_va:
                 last_color[0] = _uc.reg_read(UC_ARM_REG_R0)
                 _uc.reg_write(UC_ARM_REG_R0, last_color[0] & 0xFFFF)
             elif addr == ext.lv_set_text_color_va:
                 lbl_colors[_uc.reg_read(UC_ARM_REG_R0)] = last_color[0]
+                lv_calls[0] += 1
             elif addr == ext.lv_label_set_text_va:
                 lbl_texts[_uc.reg_read(UC_ARM_REG_R0)] = _read_cstr(_uc, _uc.reg_read(UC_ARM_REG_R1))
+                lv_calls[0] += 1
+            elif addr == ext.lv_obj_add_flag_va:
+                obj = _uc.reg_read(UC_ARM_REG_R0)
+                lbl_flags.setdefault(obj, []).append(_uc.reg_read(UC_ARM_REG_R1))
+                lv_calls[0] += 1
             elif addr == ext.lv_obj_add_event_cb_va:
                 ev_cbs[_uc.reg_read(UC_ARM_REG_R0)] = _uc.reg_read(UC_ARM_REG_R1) & ~1
+                lv_calls[0] += 1
             elif addr == ext.lv_event_get_code_va:
                 _uc.reg_write(UC_ARM_REG_R0, 4)
+            elif addr == align_to_va and align_to_va:
+                sp = _uc.reg_read(UC_ARM_REG_SP)
+                y_ofs = struct.unpack_from("<i", bytes(_uc.mem_read(sp, 4)), 0)[0]
+                align_to_calls.append((
+                    _uc.reg_read(UC_ARM_REG_R0),
+                    _uc.reg_read(UC_ARM_REG_R1),
+                    _uc.reg_read(UC_ARM_REG_R2),
+                    _uc.reg_read(UC_ARM_REG_R3),
+                    y_ofs,
+                ))
+                lv_calls[0] += 1
+            elif addr in style_stubs:
+                lbl_styles[(_uc.reg_read(UC_ARM_REG_R0), style_stubs[addr])] = _uc.reg_read(UC_ARM_REG_R1)
+                lv_calls[0] += 1
             _uc.reg_write(UC_ARM_REG_PC, _uc.reg_read(UC_ARM_REG_LR))
 
-        for stub in (ext.sbar_va, ext.lv_label_create_va, ext.lv_set_text_font_va, ext.lv_color_hex_va,
-                     ext.lv_set_text_color_va, ext.lv_label_set_text_va, ext.lv_obj_align_va,
-                     ext.lv_obj_add_flag_va, ext.lv_obj_add_event_cb_va, ext.lv_event_get_code_va):
+        stubs = [
+            ext.sbar_va, ext.lv_label_create_va, ext.lv_set_text_font_va, ext.lv_color_hex_va,
+            ext.lv_set_text_color_va, ext.lv_label_set_text_va, ext.lv_obj_align_va,
+            ext.lv_obj_add_flag_va, ext.lv_obj_add_event_cb_va, ext.lv_event_get_code_va,
+        ]
+        if lv_is_valid_va:
+            stubs.append(lv_is_valid_va)
+        if align_to_va:
+            stubs.append(align_to_va)
+        if tx_ref_va:
+            stubs.append(tx_ref_va)
+        stubs.extend(style_stubs.keys())
+        for stub in set(stubs):
             uc.hook_add(UC_HOOK_CODE, h_ui, begin=stub, end=stub)
 
+        # 6a) 本地闪光 / RX 屏 cave_sbar_wrap: 清零 TX16_RAM_LBL，绝不访问 TX 卡片
         uc.reg_write(UC_ARM_REG_R0, 0x20006000)
+        uc.reg_write(UC_ARM_REG_LR, st | 1)
         uc.emu_start(syms["cave_sbar_wrap"] | 1, st, count=2000)
         key_obj = struct.unpack_from("<I", bytes(uc.mem_read(EXT_RAM_TKEY_LBL, 4)), 0)[0]
+        tx_lbl_local = struct.unpack_from("<I", bytes(uc.mem_read(TX16_RAM_LBL, 4)), 0)[0]
         check(
-            key_obj == 0x20007000 and lbl_fonts.get(key_obj) == ext.font17_va,
-            "Unicorn 状态栏 KEY 徽标创建: obj=0x%08X font17=0x%08X 初始=%r（零豆腐块）"
-            % (key_obj, lbl_fonts.get(key_obj, 0), lbl_texts.get(key_obj)),
+            key_obj == 0x20007000 and lbl_fonts.get(key_obj) == ext.font17_va
+            and (tx_lbl_local == 0 if tx16_info else True)
+            and (2 in lbl_flags.get(key_obj, []) if touch else True),
+            "Unicorn 状态栏 KEY 徽标创建: obj=0x%08X font17=0x%08X 初始=%r CLICKABLE=%s 本地屏清TX胶囊=%s"
+            % (key_obj, lbl_fonts.get(key_obj, 0), lbl_texts.get(key_obj),
+               2 in lbl_flags.get(key_obj, []), tx_lbl_local == 0),
         )
 
         if touch:
@@ -8144,6 +8332,106 @@ def _verify_it_ext(
             check(
                 lbl_texts.get(key_obj) == "KEY" and lbl_colors.get(key_obj) == 0x00FFD700,
                 "Unicorn 状态栏 KEY ON 显示: text=%r color=0x%06X" % (lbl_texts.get(key_obj), lbl_colors.get(key_obj, 0)),
+            )
+
+        # 6b) 切屏销毁悬空指针防 UAF 验证：对象从 valid_objs 移除后，refresh_key/mode/tx16 必须 0 次 LVGL 写入
+        if lv_is_valid_va:
+            saved_valid = set(valid_objs)
+            valid_objs.clear()
+            before_uaf = lv_calls[0]
+            uc.reg_write(UC_ARM_REG_LR, st | 1)
+            uc.emu_start(syms["refresh_key_lbl"] | 1, st, count=500)
+            if touch:
+                uc.reg_write(UC_ARM_REG_LR, st | 1)
+                uc.emu_start(syms["refresh_mode_lbl"] | 1, st, count=500)
+            if tx16_info and "refresh_tx16_labels" in syms:
+                uc.mem_write(TX16_RAM_LBL, struct.pack("<I", 0x20007900))
+                uc.mem_write(tx16_info["ui_struct_va"] + 0x34, struct.pack("<4I", 0x20007A00, 0x20007B00, 0x20007C00, 0x20007D00))
+                uc.reg_write(UC_ARM_REG_LR, st | 1)
+                uc.emu_start(syms["refresh_tx16_labels"] | 1, st, count=1000)
+            uaf_calls = lv_calls[0] - before_uaf
+            valid_objs.update(saved_valid)
+            check(
+                uaf_calls == 0,
+                "Unicorn 跨屏销毁悬空指针防 UAF (lv_obj_is_valid=0): 零非法 LVGL 写操作 (calls=%d)" % uaf_calls,
+            )
+
+        # 6c) iT30Pro TX 主控屏 cave_sbar_wrap_tx + 圆角胶囊 + 24px 居中重对齐 + 16 组全翻页闭环与 RF 映射
+        if tx16_info and "cave_sbar_wrap_tx" in syms:
+            tx_is_c = (ext.rx_grp_base == 0)
+            tx_n_slots = 4 if tx_is_c else 3
+            tx_slot0 = 0 if tx_is_c else 1
+            tx_n_banks = 4 if tx_is_c else 6
+            ui_st = tx16_info["ui_struct_va"]
+            card_pills = [0x20008100 + i * 0x20 for i in range(4)]
+            card_lbls = [0x20008200 + i * 0x20 for i in range(4)]
+            valid_objs.update(card_pills)
+            valid_objs.update(card_lbls)
+            uc.mem_write(ui_st + 0x14, struct.pack("<4I", *card_pills))
+            uc.mem_write(ui_st + 0x34, struct.pack("<4I", *card_lbls))
+            uc.mem_write(TX16_RAM_BASE, bytes(0x60))
+            align_to_calls.clear()
+            uc.reg_write(UC_ARM_REG_R0, 0x20006100)
+            uc.reg_write(UC_ARM_REG_LR, st | 1)
+            uc.emu_start(syms["cave_sbar_wrap_tx"] | 1, st, count=4000)
+            tx_lbl = struct.unpack_from("<I", bytes(uc.mem_read(TX16_RAM_LBL, 4)), 0)[0]
+            want_font = ext.font_menu24_va or ext.font_grp20_va
+            init_cards = [lbl_texts.get(card_lbls[tx_slot0 + r]) for r in range(tx_n_slots)]
+            init_fonts_ok = all(lbl_fonts.get(card_lbls[tx_slot0 + r]) == want_font for r in range(tx_n_slots))
+            init_align_ok = (
+                len(align_to_calls) == tx_n_slots
+                and all(
+                    align_to_calls[r] == (card_lbls[tx_slot0 + r], card_pills[tx_slot0 + r], 9, 0, -3)
+                    for r in range(tx_n_slots)
+                )
+            )
+            pill_styled = (
+                tx_lbl != 0
+                and 2 in lbl_flags.get(tx_lbl, [])
+                and lbl_styles.get((tx_lbl, 0x21)) == 0xFF
+                and lbl_styles.get((tx_lbl, 0x0B)) == 6
+            )
+            # 模拟连续点击圆角分组胶囊走完所有分组页回到原点
+            bank_seq = [(lbl_texts.get(tx_lbl), tuple(init_cards))]
+            uc.mem_write(tx16_info["grp_mode_ram"] + tx_slot0, bytes([1] * tx_n_slots))
+            uc.mem_write(tx16_info["grp_mpwr_ram"] + tx_slot0, bytes([0x28] * tx_n_slots))
+            align_each_ok = True
+            for _ in range(tx_n_banks):
+                align_to_calls.clear()
+                uc.reg_write(UC_ARM_REG_LR, st | 1)
+                uc.reg_write(UC_ARM_REG_R0, 0x20009000)
+                uc.emu_start(ev_cbs[tx_lbl] | 1, st, count=3000)
+                if len(align_to_calls) != tx_n_slots:
+                    align_each_ok = False
+                bank_seq.append((
+                    lbl_texts.get(tx_lbl),
+                    tuple(lbl_texts.get(card_lbls[tx_slot0 + r]) for r in range(tx_n_slots)),
+                ))
+            # 验证切回 bank 0 后原厂 RAM 中的 M 模式与 0x28 功率完整还原
+            restored_mode = uc.mem_read(tx16_info["grp_mode_ram"] + tx_slot0, 1)[0]
+            restored_pwr = uc.mem_read(tx16_info["grp_mpwr_ram"] + tx_slot0, 1)[0]
+            # 验证 cave_tx16_send_prop 在各 bank 下动态映射到全部 16 线组号 (0x0A..0x0F, 0x00..0x09)
+            tx_buf = 0x20009200
+            uc.mem_write(tx_buf, b"\xA9\x00\x00\x00")
+            wires_seen: set[int] = set()
+            for bk in range(tx_n_banks):
+                uc.mem_write(TX16_RAM_BANK, bytes([bk]))
+                for r in range(tx_n_slots):
+                    uc.reg_write(UC_ARM_REG_R0, tx_slot0 + r)
+                    uc.reg_write(UC_ARM_REG_R3, tx_buf)
+                    uc.emu_start(syms["cave_tx16_send_prop"] | 1, tx16_info["send_prop_ret_va"], count=200)
+                    wires_seen.add(uc.mem_read(tx_buf + 1, 1)[0])
+            want_banks = (
+                ["A-D", "E-1", "2-5", "6-9", "A-D"]
+                if tx_is_c else ["A-C", "D-F", "0-2", "3-5", "6-8", "9-B", "A-C"]
+            )
+            check(
+                pill_styled and init_fonts_ok and init_align_ok and align_each_ok
+                and [b[0] for b in bank_seq] == want_banks
+                and restored_mode == 1 and restored_pwr == 0x28
+                and wires_seen == set(range(16)) and tx_refreshes[0] == tx_n_banks,
+                "Unicorn TX16 全 16 组圆角胶囊与对齐闭环: 翻页=%s, 24px+居中对齐=%s, 16组RF映射=%d/16"
+                % ("->".join(want_banks), init_fonts_ok and init_align_ok and align_each_ok, len(wires_seen)),
             )
 
     # 索尼 MI 热靴协议防越界钳位 + 回波保护 Unicorn 全路径验证（iT30Pro-S / iT32 / iT32_WZ）

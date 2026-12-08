@@ -1,10 +1,10 @@
 # Godox AD200 Pro II（`ad200proii_mask`）—— 私有同步字密钥（设置字节遮罩版）
 
-> **作者：夕梦**
+> **作者：Priestess (@PriestessVFTS)**
 
 | 项目 | 值 |
 |---|---|
-| 作者 | **夕梦** |
+| 作者 | **Priestess (@PriestessVFTS)** |
 | 设备类型 | 闪光灯（flash） |
 | 型号 | AD200 Pro II |
 | 支持固件 | `AD200ProII_V1.05.bin`（387,248 B） |

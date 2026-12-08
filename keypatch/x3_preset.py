@@ -28,7 +28,7 @@ PRESET_INJ_BASE = 0x080F4000
 PRESET_INJ_SIZE = 0x1000
 PRESET_SECTOR_A = 0x080F6000
 PRESET_SECTOR_B = 0x080F6800
-PRESET_STATE_RAM = 0x20001110  # 44 B (0x20001110..0x2000113B < 0x20001140 on all 6 models)
+PRESET_STATE_RAM = 0x20001108  # 56 B (0x20001108..0x2000113F < 0x20001140 on all 6 models)
 
 PRESET_HDR_MAGIC = b"PR\x01\x08"
 PRESET_SECTOR_MAGIC = 0x50525333  # "3SRP" LE
@@ -66,7 +66,7 @@ _PRESET_CN_GLYPHS_ZLIB_B64 = (
     "KPxpodgdMRGeWWYrQ0fliRzeCLEJgnYTxE1/ktbhAx0zfuW3p/GWTrGraF/8B/NsT4U="
 )
 
-# 全 6 款 X3 精确 ROM Flash 驱动、下拉面板与界面路由锚点（100% Capstone 实证）
+# 全 6 款 X3 精确 ROM Flash 驱动、下拉面板、编码器焦点组与界面路由锚点（100% Capstone 实证）
 _X3_PRESET_MODELS: dict[str, dict[str, int]] = {
     "x3c": {
         "flash_unlock": 0x080218E8, "flash_lock": 0x080217B0,
@@ -75,6 +75,8 @@ _X3_PRESET_MODELS: dict[str, dict[str, int]] = {
         "ret_main": 0x080345B4, "ret_multi": 0x0800FE78,
         "ui_screen_id": 0x200003E7, "ui_page_redraw_flag": 0x2000065C,
         "rf_diff_sync": 0x080089D0, "sync_2nd_bak": 0x200000AE, "glob_mod": 0x200003DF,
+        "enc_hook": 0x08037B06, "enc_grp_ptr": 0x20000470,
+        "lv_group_add_obj": 0x0802B584, "lv_group_focus_obj": 0x0802B670,
     },
     "x3s": {
         "flash_unlock": 0x080217D0, "flash_lock": 0x08021698,
@@ -83,6 +85,8 @@ _X3_PRESET_MODELS: dict[str, dict[str, int]] = {
         "ret_main": 0x08034494, "ret_multi": 0x0800FE14,
         "ui_screen_id": 0x200003E7, "ui_page_redraw_flag": 0x2000065C,
         "rf_diff_sync": 0x08008A00, "sync_2nd_bak": 0x200000AD, "glob_mod": 0x200003DF,
+        "enc_hook": 0x080379E6, "enc_grp_ptr": 0x20000470,
+        "lv_group_add_obj": 0x0802B46C, "lv_group_focus_obj": 0x0802B558,
     },
     "x3n": {
         "flash_unlock": 0x080217D0, "flash_lock": 0x08021698,
@@ -91,6 +95,8 @@ _X3_PRESET_MODELS: dict[str, dict[str, int]] = {
         "ret_main": 0x08034494, "ret_multi": 0x0800FE14,
         "ui_screen_id": 0x200003E7, "ui_page_redraw_flag": 0x2000065C,
         "rf_diff_sync": 0x08008A00, "sync_2nd_bak": 0x200000AD, "glob_mod": 0x200003DF,
+        "enc_hook": 0x080379E6, "enc_grp_ptr": 0x20000470,
+        "lv_group_add_obj": 0x0802B46C, "lv_group_focus_obj": 0x0802B558,
     },
     "x3f": {
         "flash_unlock": 0x080217D0, "flash_lock": 0x08021698,
@@ -99,6 +105,8 @@ _X3_PRESET_MODELS: dict[str, dict[str, int]] = {
         "ret_main": 0x08034494, "ret_multi": 0x0800FE14,
         "ui_screen_id": 0x200003E7, "ui_page_redraw_flag": 0x2000065C,
         "rf_diff_sync": 0x08008A00, "sync_2nd_bak": 0x200000AD, "glob_mod": 0x200003DF,
+        "enc_hook": 0x080379E6, "enc_grp_ptr": 0x20000470,
+        "lv_group_add_obj": 0x0802B46C, "lv_group_focus_obj": 0x0802B558,
     },
     "x3o": {
         "flash_unlock": 0x0802178C, "flash_lock": 0x08021654,
@@ -107,6 +115,8 @@ _X3_PRESET_MODELS: dict[str, dict[str, int]] = {
         "ret_main": 0x08034450, "ret_multi": 0x0800FDE4,
         "ui_screen_id": 0x200003E3, "ui_page_redraw_flag": 0x20000658,
         "rf_diff_sync": 0x080089D0, "sync_2nd_bak": 0x200000AC, "glob_mod": 0x200003DB,
+        "enc_hook": 0x080379A2, "enc_grp_ptr": 0x2000046C,
+        "lv_group_add_obj": 0x0802B428, "lv_group_focus_obj": 0x0802B514,
     },
     "x3l": {
         "flash_unlock": 0x08021824, "flash_lock": 0x080216EC,
@@ -115,6 +125,8 @@ _X3_PRESET_MODELS: dict[str, dict[str, int]] = {
         "ret_main": 0x080344F4, "ret_multi": 0x0800FE5C,
         "ui_screen_id": 0x200003E7, "ui_page_redraw_flag": 0x2000065C,
         "rf_diff_sync": 0x08008A48, "sync_2nd_bak": 0x200000AD, "glob_mod": 0x200003DF,
+        "enc_hook": 0x08037A46, "enc_grp_ptr": 0x20000470,
+        "lv_group_add_obj": 0x0802B4CC, "lv_group_focus_obj": 0x0802B5B8,
     },
 }
 
@@ -674,6 +686,7 @@ def build_preset_injection(spec, preset_page_id: int = 16) -> tuple[bytes, dict]
 
     a.label("pcb_redraw")
     _emit_addr(a, 1, spec.ui_busy_ram)
+    a.movs(0, 10); a.strb_imm(0, 1, 7)    # 触发重建编码器焦点组，确保 Save/Del 重绘后滚轮继续可用
     a.movs(0, preset_page_id)
     a.strb_imm(0, 1, 0); a.strb_imm(0, 1, 4)
     _emit_addr(a, 1, cfg["ui_page_redraw_flag"])
@@ -732,6 +745,45 @@ def build_preset_injection(spec, preset_page_id: int = 16) -> tuple[bytes, dict]
     a.pop(0x10, pc=True)
 
     # -------------------------------------------------------------------------
+    # 11b) hook_preset_enc（挂钩 set_enc_group_rebuild 的 cmp r4,#0xE; bhs exit）：
+    #      Page 0..13 原样交回 tbb；Page 16 将 P1..P8 + Load/Save/Del/Back 全部加入滚轮焦点组
+    #      并默认聚焦当前选中槽位，令 X3 全系滚轮旋转/点按 100% 可操控预设页
+    # -------------------------------------------------------------------------
+    a.label("hook_preset_enc")
+    a.cmp_imm(4, 0x0E)
+    a.bhs("pe_ext")
+    a.b_w(cfg["enc_hook"] + 4)            # Page 0..13 原样回跳 tbb [pc, r4]
+    a.label("pe_ext")
+    a.cmp_imm(4, preset_page_id)
+    a.bne("pe_exit")
+    a.ldr(6, 5, 0)                        # r6 = *enc_grp_ptr (lv_group_t*)
+    a.cmp_imm(6, 0); a.beq("pe_exit")
+    _emit_addr(a, 7, PRESET_STATE_RAM)
+    a.movs(4, 0)                          # r4 = 0..11
+    a.label("pe_lp")
+    a.addr_label(2, "pe_offs_tbl")
+    a.ldrb_reg(1, 2, 4)
+    a.ldr_reg(1, 7, 1)                    # r1 = *(PRESET_STATE_RAM + off)
+    a.cmp_imm(1, 0); a.beq("pe_nx")
+    a.mov(0, 6); a.bl(cfg["lv_group_add_obj"])
+    a.label("pe_nx")
+    a.adds_imm(4, 4, 1); a.cmp_imm(4, 12); a.blo("pe_lp")
+    # 默认聚焦当前选中槽位 slot_btns[selected_slot]
+    a.ldrb(0, 7, 0); a.cmp_imm(0, 8); a.blo("pe_fok")
+    a.movs(0, 0)
+    a.label("pe_fok")
+    a.lsls_imm(0, 0, 2); a.adds_imm(0, 0, 0x0C)
+    a.ldr_reg(0, 7, 0)
+    a.cmp_imm(0, 0); a.beq("pe_exit")
+    a.bl(cfg["lv_group_focus_obj"])
+    a.label("pe_exit")
+    a.emit(bytes.fromhex("bde8f081"))     # pop.w {r4, r5, r6, r7, r8, pc}（与原厂出口完全一致）
+
+    a.align(4)
+    a.label("pe_offs_tbl")
+    a.emit(bytes([0x0C, 0x10, 0x14, 0x18, 0x1C, 0x20, 0x24, 0x28, 0x04, 0x2C, 0x08, 0x30]))
+
+    # -------------------------------------------------------------------------
     # 12) 数据表（20 全局地址表 + 固定 UI 表 + 字符串 + 7 字 4bpp LVGL fallback 字库）
     # -------------------------------------------------------------------------
     a.align(4)
@@ -752,10 +804,10 @@ def build_preset_injection(spec, preset_page_id: int = 16) -> tuple[bytes, dict]
     # 固定 5 项表: (x, y, w, h, st_off, flags, uid, en_lbl, cn_lbl) -> 20 B/项
     # flags: bit2=dark(#1C1C1C), bit3=blue(#1E64D8), bit4=CN font_preset_cn
     fixed_items = [
-        (10,   8,  72, 52, 0xFF, 0x00, 8,    "s_pr_back",    "s_pr_back"),
+        (10,   8,  72, 52, 0x30, 0x00, 8,    "s_pr_back",    "s_pr_back"),
         (92,   8, 266, 52, 0xFF, 0x14, 0xFF, "s_pr_tile_en", "s_pr_tile_cn"),
         (12, 348, 112, 76, 0x04, 0x10, 9,    "s_pr_load_en", "s_pr_load_cn"),
-        (130, 348, 112, 76, 0xFF, 0x18, 10,  "s_pr_save_en", "s_pr_save_cn"),
+        (130, 348, 112, 76, 0x2C, 0x18, 10,  "s_pr_save_en", "s_pr_save_cn"),
         (248, 348, 108, 76, 0x08, 0x10, 11,  "s_pr_del_en",  "s_pr_del_cn"),
     ]
     a.align(4)
@@ -823,13 +875,14 @@ def build_preset_injection(spec, preset_page_id: int = 16) -> tuple[bytes, dict]
         "preset_page_cb": a.labels["preset_page_cb"],
         "qp_preset_pill_hook": a.labels["qp_preset_pill_hook"],
         "qp_preset_cb": a.labels["qp_preset_cb"],
+        "hook_preset_enc": a.labels["hook_preset_enc"],
         "font_preset_cn": a.labels["font_preset_cn"],
         "size": len(code),
     }
 
 
 def preset_patched_regions(spec, preset_page_id: int = 16) -> list[tuple[int, bytes, bytes, str]]:
-    """返回 X3 预设模块的全部补丁区间（下拉快捷钩子 + 0x080F4000 引擎/UI/字库）。"""
+    """返回 X3 预设模块的全部补丁区间（下拉快捷钩子 + 滚轮焦点组钩子 + 0x080F4000 引擎/UI/字库）。"""
     from families.x3_family import _Asm
 
     if not has_preset(spec):
@@ -840,11 +893,16 @@ def preset_patched_regions(spec, preset_page_id: int = 16) -> list[tuple[int, by
     qp_bl_orig.bl(spec.lv_obj_set_bg_color)
     qp_bl_new = _Asm(cfg["qp_tail_bl"])
     qp_bl_new.bl(layout["qp_preset_pill_hook"])
+    enc_bw = _Asm(cfg["enc_hook"])
+    enc_bw.b_w(layout["hook_preset_enc"])
     return [
         (cfg["qp_tail_bl"], qp_bl_orig.build(), qp_bl_new.build(),
          "qp_build(0x%08X): BL -> 下拉快捷栏一键「预设 / Preset」胶囊按钮" % cfg["qp_tail_bl"]),
+        (cfg["enc_hook"], bytes.fromhex("0e2c7bd2"), enc_bw.build(),
+         "set_enc_group_rebuild(0x%08X): B.W -> Page %d 预设页 12 按钮滚轮焦点组支持"
+         % (cfg["enc_hook"], preset_page_id)),
         (PRESET_INJ_BASE, b"\xff" * len(code), code,
-         "空闲闪存 0x%08X 8 槽位 A/B 原子预设引擎 + Page %d UI + 7 字 4bpp 中文字库（%d/%d B）"
+         "空闲闪存 0x%08X 8 槽位 A/B 原子预设引擎 + Page %d UI/滚轮 + 7 字 4bpp 中文字库（%d/%d B）"
          % (PRESET_INJ_BASE, preset_page_id, len(code), PRESET_INJ_SIZE)),
     ]
 
@@ -863,7 +921,7 @@ def verify_preset_suite(spec, patched: bytes, preset_page_id: int = 16) -> list[
     from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_MODE_MCLASS, UC_HOOK_CODE
     from unicorn.arm_const import (
         UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3,
-        UC_ARM_REG_R4, UC_ARM_REG_R9, UC_ARM_REG_SP, UC_ARM_REG_LR,
+        UC_ARM_REG_R4, UC_ARM_REG_R5, UC_ARM_REG_R9, UC_ARM_REG_SP, UC_ARM_REG_LR, UC_ARM_REG_PC,
     )
     from families import x3_family
 
@@ -897,6 +955,7 @@ def verify_preset_suite(spec, patched: bytes, preset_page_id: int = 16) -> list[
         "unlocked": False, "erased": [], "oob": False, "bank2_src": False,
         "save_wrap_cnt": 0, "qp_set_cnt": 0, "ret_main_cnt": 0, "ret_multi_cnt": 0,
         "next_obj": 0x20030000, "cards": [], "lbls": [], "cbs": [], "bg_calls": [],
+        "enc_added": [], "enc_focused": [],
     }
     stubs = {
         cfg["flash_unlock"]: "f_unlock",
@@ -907,6 +966,8 @@ def verify_preset_suite(spec, patched: bytes, preset_page_id: int = 16) -> list[
         cfg["qp_set_cb"]: "qp_set_cb",
         cfg["ret_main"]: "ret_main",
         cfg["ret_multi"]: "ret_multi",
+        cfg["lv_group_add_obj"]: "grp_add",
+        cfg["lv_group_focus_obj"]: "grp_focus",
         spec.obj_card_fn: "obj_card",
         spec.obj_rect_fn: "obj_rect",
         spec.lbl_create_fn: "lbl_create",
@@ -980,6 +1041,10 @@ def verify_preset_suite(spec, patched: bytes, preset_page_id: int = 16) -> list[
             u.reg_write(UC_ARM_REG_R0, 0xFFFFFF)
         elif tag == "add_cb":
             state["cbs"].append((u.reg_read(UC_ARM_REG_R0), u.reg_read(UC_ARM_REG_R1), u.reg_read(UC_ARM_REG_R3)))
+        elif tag == "grp_add":
+            state["enc_added"].append((u.reg_read(UC_ARM_REG_R0), u.reg_read(UC_ARM_REG_R1)))
+        elif tag == "grp_focus":
+            state["enc_focused"].append(u.reg_read(UC_ARM_REG_R0))
 
     uc.hook_add(UC_HOOK_CODE, on_stub)
 
@@ -1149,9 +1214,40 @@ def verify_preset_suite(spec, patched: bytes, preset_page_id: int = 16) -> list[
         ui_ok = False
         ui_det.append("cb load fail sel=%d rm=%d" % (uc.mem_read(PRESET_STATE_RAM, 1)[0], state["ret_main_cnt"]))
 
+    # 3e) hook_preset_enc：验证 Page 5 原样跳回 tbb、Page 16 将 12 按钮全部加入滚轮焦点组并聚焦选中槽
+    fake_grp = 0x20035555
+    uc.mem_write(cfg["enc_grp_ptr"], struct.pack("<I", fake_grp))
+    uc.mem_write(PRESET_STATE_RAM, bytes([3]))  # 选中 Slot 3 (P4)
+    # 模拟 set_enc_group_rebuild 栈帧 push {r4,r5,r6,r7,r8,lr} (24B)
+    sp_frame = x3_family.UC_STACK - 24
+    uc.mem_write(sp_frame, struct.pack("<6I", 0, 0, 0, 0, 0, x3_family.UC_SENTINEL | 1))
+    state["enc_added"].clear(); state["enc_focused"].clear()
+    uc.reg_write(UC_ARM_REG_SP, sp_frame)
+    uc.reg_write(UC_ARM_REG_R4, preset_page_id)
+    uc.reg_write(UC_ARM_REG_R5, cfg["enc_grp_ptr"])
+    uc.emu_start(cfg["enc_hook"] | 1, x3_family.UC_SENTINEL, count=20000)
+    slot3_obj = struct.unpack_from("<I", bytes(uc.mem_read(PRESET_STATE_RAM + 0x0C + 3 * 4, 4)), 0)[0]
+    enc_ok = (
+        uc.reg_read(UC_ARM_REG_SP) == x3_family.UC_STACK
+        and len(state["enc_added"]) == 12
+        and all(g == fake_grp and o != 0 for g, o in state["enc_added"])
+        and state["enc_focused"] == [slot3_obj]
+    )
+    # Page 5 (< 14) 必须无条件跳回 enc_hook + 4 (tbb)
+    uc.reg_write(UC_ARM_REG_SP, sp_frame)
+    uc.reg_write(UC_ARM_REG_R4, 5)
+    uc.reg_write(UC_ARM_REG_R5, cfg["enc_grp_ptr"])
+    uc.emu_start(cfg["enc_hook"] | 1, cfg["enc_hook"] + 4, count=20)
+    if (uc.reg_read(UC_ARM_REG_PC) & ~1) != (cfg["enc_hook"] + 4):
+        enc_ok = False
+    if not enc_ok:
+        ui_ok = False
+        ui_det.append("enc_wheel fail added=%d foc=%r want=0x%X"
+                      % (len(state["enc_added"]), [hex(x) for x in state["enc_focused"]], slot3_obj))
+
     results.append((
         ui_ok,
-        "Unicorn X3 Page %d 预设触屏界面 + 下拉快捷胶囊全链路实测（中文字库/P1 CH21/P2 空/点击选槽/加载直返主屏）%s"
+        "Unicorn X3 Page %d 预设触屏/滚轮 12 按钮焦点组 + 下拉快捷胶囊全链路实测（中文字库/P1..P8/滚轮聚焦/加载直返主屏）%s"
         % (preset_page_id, "" if ui_ok else " 失败: " + "; ".join(ui_det[:3])),
     ))
 

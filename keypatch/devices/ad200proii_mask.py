@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Godox AD200 Pro II —— 独立 KEY 菜单版（ad200proii_mask）
 
-作者：夕梦（原始同步字代码洞架构）；独立菜单 KEY / V9.1.2 / RF 0xFE 扩展
+作者：Priestess (@PriestessVFTS)（原始同步字代码洞架构）；独立菜单 KEY / V9.1.2 / RF 0xFE 扩展
 
 不再占用原厂 Mask（蒙版，+0x13/+0x14 完整保留原厂功能），而是将主菜单由 15 项扩展为 16 项，
 新增独立「KEY / KEY模式」开关，状态保存至设置结构体空闲持久化字节 0x200009B4 + 0x0E：
@@ -21,7 +21,7 @@
                     闪光结束后立即归 0%。
 
 固件运行基址为真实 STM32 Flash 基址 BASE = 0x0800C000（文件长度不变 387,248 B）：
-    0x08019226 (off 0x0D226) -> 0x08067F1A (off 0x5BF1A): 夕梦原版 34 B 同步字分支（读 +0x0E）
+    0x08019226 (off 0x0D226) -> 0x08067F1A (off 0x5BF1A): @PriestessVFTS 原版 34 B 同步字分支（读 +0x0E）
     0x08067F3C..0x080682C7   : 908 B 原厂 0xFF 填充代码洞
     0x080402DE..0x080405B5   : 728 B 释放 M91 洞（M91 与 TTL101[10..100] 364 项逐字节一致，恒常复用）
 """
@@ -422,7 +422,7 @@ DEVICE = {
     "notes": (
         "主菜单新增第 16 项独立 KEY / KEY模式三态开关（关 / 开 / 抗重放，+0x0E 持久化，原厂 Mask 蒙版完整保留）；"
         "支持普通私钥同步字 KEY^(ID&0x7F) 与 12B SPECK-64/128 滚动码+白化+密钥频偏+ATK 告警抗重放，版本号 V9.1.2，"
-        "本机 M / 接收引闪 RX / S1/S2 全程 1/1024(动态缩字防溢出)..1.1/1 与 RF 0xFE。（作者：夕梦）"
+        "本机 M / 接收引闪 RX / S1/S2 全程 1/1024(动态缩字防溢出)..1.1/1 与 RF 0xFE。（作者：@PriestessVFTS）"
     ),
     "options": [
         antireplay.ANTI_REPLAY_OPTION,
@@ -1015,7 +1015,7 @@ def _build_all_patches(key: int, opts: dict) -> tuple[list[tuple[int, bytes, str
     patches: list[tuple[int, bytes, str]] = []
     meta: dict = {"labels_upper": {}, "labels_m91": {}, "options": dict(opts)}
 
-    # 1. 始终写入夕梦原版 10 B + 34 B KEY ^ (ID & 0x7F)（读独立 +0x0E >= 1，对 KEY=1 与抗重放=2 均生效）
+    # 1. 始终写入 @PriestessVFTS 原版 10 B + 34 B KEY ^ (ID & 0x7F)（读独立 +0x0E >= 1，对 KEY=1 与抗重放=2 均生效）
     patches.append((
         HEAD_ADDR,
         build_head(),
