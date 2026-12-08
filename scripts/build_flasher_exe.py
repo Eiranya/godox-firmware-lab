@@ -228,8 +228,10 @@ def main() -> int:
         app_path = DIST_DIR / f"{EXE_NAME}.app"
         arch = platform.machine().lower()
         if app_path.is_dir():
+            if shutil.which("codesign"):
+                subprocess.call(["codesign", "--force", "--deep", "--sign", "-", str(app_path)])
             print(f"\n[OK] 已生成 macOS 应用包: {app_path}")
-            # 顺手封装可分发的 .dmg 与 .zip
+            # 顺手封装可分发的 .dmg 与 .zip（使用 ditto 保留符号链接与代码签名）
             dmg_path = DIST_DIR / f"{EXE_NAME}-macOS-{arch}.dmg"
             if dmg_path.exists():
                 dmg_path.unlink()
@@ -246,10 +248,22 @@ def main() -> int:
                 if drc == 0 and dmg_path.is_file():
                     mb = dmg_path.stat().st_size / (1024 * 1024)
                     print(f"[OK] 已生成 macOS 镜像: {dmg_path} ({mb:.2f} MB)")
-            zip_base = DIST_DIR / f"{EXE_NAME}-macOS-{arch}"
-            zip_out = shutil.make_archive(str(zip_base), "zip", root_dir=str(DIST_DIR), base_dir=app_path.name)
-            mb_z = Path(zip_out).stat().st_size / (1024 * 1024)
-            print(f"[OK] 已生成 macOS 压缩包: {zip_out} ({mb_z:.2f} MB)")
+            zip_path = DIST_DIR / f"{EXE_NAME}-macOS-{arch}.zip"
+            if zip_path.exists():
+                zip_path.unlink()
+            if shutil.which("ditto"):
+                zrc = subprocess.call([
+                    "ditto", "-c", "-k", "--sequesterRsrc", "--keepParent",
+                    str(app_path), str(zip_path),
+                ])
+                if zrc == 0 and zip_path.is_file():
+                    mb_z = zip_path.stat().st_size / (1024 * 1024)
+                    print(f"[OK] 已生成 macOS 压缩包: {zip_path} ({mb_z:.2f} MB)")
+            else:
+                zip_base = DIST_DIR / f"{EXE_NAME}-macOS-{arch}"
+                zip_out = shutil.make_archive(str(zip_base), "zip", root_dir=str(DIST_DIR), base_dir=app_path.name)
+                mb_z = Path(zip_out).stat().st_size / (1024 * 1024)
+                print(f"[OK] 已生成 macOS 压缩包: {zip_out} ({mb_z:.2f} MB)")
     else:
         exe_path = DIST_DIR / f"{EXE_NAME}.exe"
         if exe_path.is_file():
