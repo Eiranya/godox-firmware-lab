@@ -49,11 +49,15 @@ AR_EPOCH_RAM = 0x20000E16          # shadow + 0xDE (u16 LE): 抗重放 Epoch（1
 FORCE_SAVE_RAM = 0x2000067D        # 写 1 触发原厂 save_shadow_to_flash（写全 224 B）
 
 # 易失暂存 RAM（5 卡口实测 0 原厂引用，且与 x3pro/x3pros 的 rf_dual_ram=0x2000109B 零重叠）
-KEY_DIST_ENC_REQ_RAM = 0x200010A0  # 旋钮在 KEY Mode 子页确认请求（0=无, 1=KEY ON, 2=KEY OFF, 3=抗重放切换，由 GUI tick 消费）
-KEY_PAGE_FLAG_RAM = 0x2000109C     # 0 = 原厂引闪距离(Trigger Dist), 1 = 独立锁频模式(KEY Mode)
-KEY_TICK_CACHE_RAM = 0x2000109D    # Screen1_1View::handleTickEvent 缓存上次 KEY_ON 状态
-AR_SEQ_RAM = 0x2000109E            # 抗重放 6-bit 滚动序号（0..63）
-KEY_UI_READY_RAM = 0x2000109F      # SetView_DistanceView 独立 KEY 控件初始化完成标志
+KEY_DIST_ENC_REQ_RAM = 0x200010A0   # 旋钮在 KEY Mode 子页确认请求（0=无, 1=KEY ON, 2=KEY OFF, 3=抗重放切换，由 GUI tick 消费）
+KEY_PAGE_FLAG_RAM = 0x2000109C      # 0 = 原厂引闪距离(Trigger Dist), 1 = 独立锁频模式(KEY Mode)
+KEY_TICK_CACHE_RAM = 0x2000109D     # Screen1_1View::handleTickEvent 缓存上次 KEY_ON 状态
+AR_SEQ_RAM = 0x2000109E             # 抗重放 6-bit 滚动序号（0..63）
+KEY_UI_READY_RAM = 0x2000109F       # SetView_DistanceView 独立 KEY 控件初始化完成标志
+PRESET_FROM_DRAWER_RAM = 0x200010A1 # 1=从下滑菜单进入 SetView_PresetView（退出直返主屏），0=从设置页进入（退出回设置页）
+DRAWER_PRESET_REQ_RAM = 0x200010A2  # 1=旋钮在下滑菜单第 10 项「预设」按下确认，由 Screen1_1View::handleTickEvent 消费
+PRESET_ITEM_RAM = 0x20182000        # 下滑菜单第 4 行原生 SetView_Item 对象（~0x3E4 B，0x20180000..0x20180FFF 为 led_prog，此区全 5 版 100% 空闲）
+PAGE_ID_RAM = 0x20000087            # 全 5 版统一全局当前页 ID（0=主屏, 1=设置, 0x0D=预设）
 
 TX_RF_SW_GPIO = 0x42020800         # CC2500 射频开关 GPIO（pin1=TX, pin2=RX）
 FW_VER_BRAND = b"v9.1.2\x00\x00"   # 全家族统一固件版本号（8 B 原位槽）
@@ -163,6 +167,32 @@ class X3ProExtras:
     dist_hl_bl2: int = 0         # SetView_DistanceView::vt+0x38 清除 Row 1 高亮的 4B `bl di_setsel_fn` 地址
     di_setsel_fn: int = 0        # DistanceItem::setSelected 地址
     sv_setup_r4_delta: int = 0   # SetView::setupScreen 到达 sv_setup_tail 前 r4 相对 this 的偏移（S=0x3000, C/N/F/O=0）
+    # 下滑菜单快捷预设入口（全 5 版 C/S/N/F/O：紧缩原厂 3x3 卡片至 h=152，底行新增原生 SetView_Item「预设 / Preset」，支持触屏+旋钮+直返主屏）
+    pdm_ctor_tail: int = 0       # PullDownMenu::ctor 尾部 4B `mov r0, r4; pop {r4, pc}` (204610bd)
+    pdm_leg_fn: int = 0          # PullDownMenu::setLegacyMode 入口
+    pdm_leg_caller: int = 0      # Screen1_1View 调用 pdm_leg_fn 的 4B `bl`
+    pdm_sng_fn: int = 0          # PullDownMenu::setSingleMode 入口
+    pdm_sng_caller: int = 0      # Screen1_1View 调用 pdm_sng_fn 的 4B `bl`
+    pdm_setlang_tail: int = 0    # PullDownMenu::setLang 共享尾部 `pop.w {r4, lr}; b.w inv_fn`（补丁点为 +4 处 4B）
+    pdm_sethl_disp: int = 0      # PullDownMenu::setHighlight 分发 `ldr r3,[sp,#4]; subs r1,r3,#1` (019b591e)
+    pdm_sethl_ret: int = 0       # PullDownMenu::setHighlight 返回地址
+    pdm_click_hit: int = 0       # PullDownMenu::handleClickEvent 命中检查 `movw r3, #0x239` (40f23923)
+    pdm_click_remap: int = 0     # PullDownMenu::handleClickEvent `ldrb r3, [r6, #4]` 重映射入口
+    pdm_click_disp: int = 0      # PullDownMenu::handleClickEvent `sxtb r1, r1` 分发入口
+    pdm_click_ign: int = 0       # PullDownMenu::handleClickEvent 忽略点击退出地址
+    s1_pdm_cb: int = 0           # Screen1_1View::onPullDownItem(this, idx) 入口
+    s1_pdm_cb_cmp: int = 0       # s1_pdm_cb 处 `cmp r5, #8; bhi ret` (082d16d8)
+    s1_pdm_cb_ret: int = 0       # s1_pdm_cb 返回地址 (`pop {r4, r5, r6, pc}`)
+    s1_tick_slot: int = 0        # Screen1_1View vtable+0x24 (handleTickEvent) 槽位地址
+    s1_tick_orig: int = 0        # Screen1_1View vtable+0x24 原值（含 Thumb bit）
+    app_get_inst: int = 0        # touchgfx::Application::getInstance
+    goto_preset: int = 0         # FrontendApplicationBase::gotoSetView_PresetViewScreenCoverTransitionEast
+    goto_s1_west: int = 0        # FrontendApplicationBase::gotoScreen1_1ScreenSlideTransitionWest
+    goto_sv_west: int = 0        # FrontendApplicationBase::gotoSetViewScreenSlideTransitionWest
+    preset_exit_bw: int = 0      # SetView_PresetView::handleKeyEvent(0x30) 尾部 4B `b.w goto_sv_west`
+    enc12_inc_cmp: int = 0       # Encoder_Inc sub_page==0x12 `cmp r2, #8; bls.w ...; movs r2, #8` 地址
+    enc12_clk_cmp: int = 0       # Encoder_Click sub_page==0x12 `cmp r4, #8; bhi exit` 地址
+    enc12_clk_exit: int = 0      # Encoder_Click sub_page==0x12 公共退出地址
 
 
 # ===========================================================================
@@ -343,13 +373,14 @@ def make_device_dict(spec: X3ProSpec) -> dict:
             "页面内提供 KEY ON / KEY OFF 与独立「抗重放:关/开 (Anti-Replay: OFF/ON)」开关（独立 Flash 持久化，与长按 PA6 约 1.5s 实时同步）；"
             "开启抗重放后发射 12B SPECK-64/128 滚动码 + 32-bit MAC + CC2500 硬件白化 + 密钥频偏 + 严格纯单发（640us 击穿 esp-sdr）；"
             "主屏左上角实时高亮金黄色 KEY 锁定徽标（KEY 1..32 <-> CH 1..32，零豆腐块），机内版本号升级为 v9.1.2；"
+            "主屏下滑快捷菜单底部新增原生「预设 / Preset」直达入口（保留全部 9 格原厂快捷卡片，支持触屏点选与旋钮选中确认，从下滑菜单进入预设后返回直达主屏）；"
             "支持 M 档功率范围拓展 1/1024 ~ 1/1 ~ 1.1/1（保留标准 1/1 不跳档，1/1024 自动动态切换 Font[16] 彻底消除越界裁切）；"
             "默认启用「常亮灯管理 / LED Lamp Mgr」菜单重构 + Font[4/33/43] 零拷贝字形补全（含抗/放/开/:），"
             "并无冲突集成 x3pro_led_prog 四合一常亮灯引擎（HYBRID 闪光同步/1800-10000K/16步灯光编程/三品牌 BLE）"
         ),
         "usage": {
             "on": "触摸屏/旋钮：设置 -> 滑/旋至底部独立第 15 项「锁频模式 / KEY Mode」-> 点选或旋钮确认 KEY ON / KEY OFF 与「抗重放:关/开」；原厂「引闪距离 / Trigger Dist」与开关键长按关机 100% 保留可用",
-            "tip": "不占用 CH、ID 或引闪距离，支持 CH+ID 双区分（KEY ^ ID）；开启抗重放后自动切纯单发 12B 滚动码防录包重放；支持 1/1024 ~ 1/1 ~ 1.1/1（1/1024 自动缩小字号不截断）与 HYBRID 闪光同步常亮灯",
+            "tip": "不占用 CH、ID 或引闪距离，支持 CH+ID 双区分（KEY ^ ID）；开启抗重放后自动切纯单发 12B 滚动码防录包重放；主屏下滑快捷菜单底行可一键直达「预设 / Preset」（触屏/旋钮均支持，退出直返主屏）；支持 1/1024 ~ 1/1 ~ 1.1/1（1/1024 自动缩小字号不截断）与 HYBRID 闪光同步常亮灯",
             "toggle": "触摸屏或侧边旋钮进入独立「锁频模式 / KEY Mode」页切换 KEY ON / KEY OFF / 抗重放（若关闭 touch_ui 选项，则回退为长按 PA6 约 1.5s 切换）",
             "on_state": "主屏左上角实时切换为金黄色 KEY 1..32，发 1 帧无闪光提示短帧 [D5 00] 让密钥灯嘀响；抗重放关闭时双发（KEY^ID + 当前ID普通SYNC），抗重放开启时严格纯单发 12B SPECK-64/128 加密帧",
             "off_state": "静默关闭、主屏恢复白色 CH 1..32 并立即将 CC2500 切回当前 ID 普通同步字与出厂寄存器状态",
@@ -506,6 +537,10 @@ class _Asm:
     def ldrh_w_imm12(self, rt: int, rn: int, imm12: int) -> None:
         assert 0 <= rt <= 12 and 0 <= rn <= 12 and 0 <= imm12 <= 0xFFF
         self.emit(struct.pack("<HH", 0xF8B0 | rn, (rt << 12) | imm12))
+
+    def ldrsh_w_imm12(self, rt: int, rn: int, imm12: int) -> None:
+        assert 0 <= rt <= 12 and 0 <= rn <= 12 and 0 <= imm12 <= 0xFFF
+        self.emit(struct.pack("<HH", 0xF9B0 | rn, (rt << 12) | imm12))
 
     def ldrb_w_imm12(self, rt: int, rn: int, imm12: int) -> None:
         assert 0 <= rt <= 12 and 0 <= rn <= 12 and 0 <= imm12 <= 0xFFF
@@ -673,6 +708,16 @@ class _Asm:
         off = len(self.buf)
         self.emit(b"\x00\x00")
         self.fix.append(("ble", off, target))
+
+    def blt(self, target) -> None:
+        off = len(self.buf)
+        self.emit(b"\x00\x00")
+        self.fix.append(("blt", off, target))
+
+    def bge(self, target) -> None:
+        off = len(self.buf)
+        self.emit(b"\x00\x00")
+        self.fix.append(("bge", off, target))
 
     def movw(self, rd: int, imm16: int) -> None:
         imm4 = (imm16 >> 12) & 0xF
@@ -1580,6 +1625,7 @@ def build_injection(spec: X3ProSpec, key: int, touch_ui: bool = True,
     ex = spec.extras
     eff_ar = bool(anti_replay and ex is not None and ex.freq_f2_tbl)
     eff_ded_ui = bool(touch_ui and ex is not None and ex.sv_ctor_tail)
+    eff_pdm_preset = bool(ex is not None and ex.pdm_ctor_tail)
     flag_ram = (DEDICATED_KEY_ON_RAM if eff_ded_ui else spec.key_on_flag_ram) if touch_ui else spec.pa6_key_on_flag_ram
     a = _Asm(spec.inj_base)
 
@@ -1636,6 +1682,16 @@ def build_injection(spec: X3ProSpec, key: int, touch_ui: bool = True,
             _align4()
             str_ar_en_on = a.here()
             a.emit("Anti-Replay: ON\x00".encode("utf-16le"))
+        _align4()
+
+    str_pdm_preset_cn = str_pdm_preset_en = 0
+    if eff_pdm_preset:
+        _align4()
+        str_pdm_preset_cn = a.here()
+        a.emit("预设\x00".encode("utf-8"))
+        _align4()
+        str_pdm_preset_en = a.here()
+        a.emit(b"Preset\x00")
         _align4()
 
     # 1) 同步字函数分流（CH + ID 双区分：KEY_ON != 0 时 SYNC = KEY ^ (ID & 0x7F)）
@@ -2174,6 +2230,10 @@ def build_injection(spec: X3ProSpec, key: int, touch_ui: bool = True,
                 % (spec.model, ex.sv_setup_r4_delta, _expect_r4_delta)
             )
         a.label("inj_sv_setup_tail")
+        if eff_pdm_preset:
+            _emit_addr(0, PRESET_FROM_DRAWER_RAM)
+            a.movs(1, 0)
+            a.strb(1, 0, 0)          # 从设置页进入预设时退出回到设置页
         _emit_addr(6, 0x5800 - ex.sv_setup_r4_delta)
         a.add_reg(6, 4, 6)           # r6 = item (SetView + 0x5800；S 版 r4=SetView+0x3000 故加 0x2800)
         a.mov(0, 6)
@@ -2781,6 +2841,297 @@ def build_injection(spec: X3ProSpec, key: int, touch_ui: bool = True,
         a.strb(3, 2)
         a.pop(0x70, pc=True)
 
+    # 3f) 主屏下滑快捷菜单底部新增原生「预设 / Preset」直达入口（全 5 版 C/S/N/F/O，触屏 + 旋钮 + 退出直返主屏）
+    if eff_pdm_preset:
+        # 辅助：根据 g_sys_cfg[9] 更新 PRESET_ITEM_RAM 的中/英文文案并失效重绘
+        a.label("pdm_set_preset_lang")
+        a.push(0x10, lr=True)            # push {r4, lr} (8B 对齐)
+        a.mov(4, 0)                      # r4 = PRESET_ITEM_RAM
+        _emit_addr(0, ex.g_sys_cfg + 9)
+        a.ldrb(0, 0, 0)                  # 0 = 中文, != 0 = 英文
+        a.cmp_imm(0, 0)
+        a.bne("pdm_pl_en")
+        a.movs(1, 0)
+        a.strb_w_imm12(1, 4, 0x1B1)      # EN TextArea visible = 0
+        a.movs(1, 1)
+        a.strb_w_imm12(1, 4, 0x1FD)      # CN TextArea visible = 1
+        _emit_addr(0, str_pdm_preset_cn)
+        a.add_w_imm12(1, 4, 0x3AC)       # CN wildcard buf
+        a.movs(2, 16)
+        a.bl(ex.from_utf8_fn)
+        a.b_w("pdm_pl_inv")
+        a.label("pdm_pl_en")
+        a.movs(1, 0)
+        a.strb_w_imm12(1, 4, 0x1FD)      # CN TextArea visible = 0
+        a.movs(1, 1)
+        a.strb_w_imm12(1, 4, 0x1B1)      # EN TextArea visible = 1
+        a.add_w_imm12(0, 4, 0x384)       # EN wildcard buf
+        a.movs(1, 20)
+        _emit_addr(2, str_pdm_preset_en)
+        a.bl(ex.snprintf_fn)
+        a.label("pdm_pl_inv")
+        a.add_w_imm12(0, 4, 0x18C)
+        a.bl(ex.inv_fn)
+        a.add_w_imm12(0, 4, 0x1D8)
+        a.bl(ex.inv_fn)
+        a.pop(0x10, pc=True)
+
+        # 1) 紧缩 9 张原生卡片（h=183 -> 152, Row0=14 / Row1=178 / Row2=342），幂等兼容正常/Legacy/Single 三模式
+        a.label("inj_pdm_relayout")
+        a.push(0x70, lr=True)            # push {r4, r5, r6, lr}
+        a.add_w_imm12(4, 0, 0x58)        # r4 = card 0 (this + 0x58)
+        a.movs(5, 0)                     # r5 = i (0..8)
+        a.label("pdm_rl_loop")
+        a.ldrh(0, 4, 6)                  # r0 = old_y
+        a.cmp_imm(0, 120)
+        a.bcc("pdm_rl_y0")
+        a.movw(1, 320)
+        a.cmp_reg(0, 1)
+        a.bcc("pdm_rl_y1")
+        a.movw(6, 342)                   # Row 2: y=342 (342..494)
+        a.b_w("pdm_rl_apply")
+        a.label("pdm_rl_y0")
+        a.movs(6, 14)                    # Row 0: y=14  (14..166)
+        a.b_w("pdm_rl_apply")
+        a.label("pdm_rl_y1")
+        a.movs(6, 178)                   # Row 1: y=178 (178..330)
+        a.label("pdm_rl_apply")
+        a.strh(6, 4, 6)                  # card.y = ny
+        a.movs(1, 152)
+        a.strh(1, 4, 10)                 # card.h = 152
+        a.movs(1, 123)
+        a.strh_w_imm12(1, 4, 0x036)      # mid fill Box.h = 123
+        a.movs(1, 137)
+        a.strh_w_imm12(1, 4, 0x08A)      # bot fill Box.y = 137
+        a.strh_w_imm12(1, 4, 0x10E)      # norm BR corner.y = 137
+        a.strh_w_imm12(1, 4, 0x13A)      # norm BL corner.y = 137
+        a.movs(1, 131)
+        a.strh_w_imm12(1, 4, 0x1BE)      # focus BL corner.y = 131
+        a.strh_w_imm12(1, 4, 0x1EA)      # focus BR corner.y = 131
+        a.movs(1, 117)
+        a.strh_w_imm12(1, 4, 0x21A)      # focus border Left.h = 117
+        a.movs(1, 118)
+        a.strh_w_imm12(1, 4, 0x246)      # focus border Right.h = 118
+        a.movs(1, 148)
+        a.strh_w_imm12(1, 4, 0x29A)      # focus border Bottom.y = 148
+        # Icon (+0x2C0) / EN (+0x2EC) / CN (+0x334) 均直属于 PullDownMenu，使用抽屉绝对坐标
+        a.add_w_imm12(1, 6, 16)
+        a.strh_w_imm12(1, 4, 0x2C6)      # icon.y = ny + 16
+        a.add_w_imm12(1, 6, 104)
+        a.cmp_imm(5, 7)                  # card #7 = 双行英文 'Shutter\nControl'
+        a.bne("pdm_rl_en_st")
+        a.add_w_imm12(1, 6, 94)
+        a.label("pdm_rl_en_st")
+        a.strh_w_imm12(1, 4, 0x2F2)      # en_ta.y = ny + (94 if i==7 else 104)
+        a.add_w_imm12(1, 6, 103)
+        a.strh_w_imm12(1, 4, 0x33A)      # cn_ta.y = ny + 103
+        a.add_w_imm12(4, 4, 0x37C)       # stride = 0x37C
+        a.adds_imm3(5, 5, 1)
+        a.cmp_imm(5, 9)
+        a.bcc("pdm_rl_loop")
+        a.pop(0x70, pc=True)
+
+        # 2) PullDownMenu::ctor 尾部钩子：紧缩 9 卡 + 构造第 4 行原生 SetView_Item「预设 / Preset」加入抽屉
+        a.label("inj_pdm_ctor_tail")
+        a.mov(0, 4)
+        a.bl("inj_pdm_relayout")
+        _emit_addr(0, PRESET_ITEM_RAM)
+        a.bl(ex.sv_item_ctor)
+        _emit_addr(0, PRESET_ITEM_RAM)
+        _emit_addr(1, 0x01FE000A)        # x=10, y=510 (w=460, h=90 -> y=510..600，距底把手 y=627 留白 27px)
+        a.str_imm(1, 0, 4)
+        a.movs(1, 0)
+        a.str_imm(1, 0, 0x14)            # parent = NULL
+        a.str_imm(1, 0, 0x18)            # nextSibling = NULL
+        a.strb_w_imm12(1, 0, 0x24)       # touchable = 0（不拦截从预设条起手的上滑收起手势！）
+        a.movs(1, 1)
+        a.strb_w_imm12(1, 0, 0x25)       # visible = 1
+        a.movs(1, 10)                    # Preset 原生图标索引 = 10（全 5 版 100% 一致）
+        a.bl(ex.sv_item_set_icon)
+        _emit_addr(0, PRESET_ITEM_RAM)
+        a.bl("pdm_set_preset_lang")
+        a.mov(0, 4)
+        _emit_addr(1, PRESET_ITEM_RAM)
+        a.bl(ex.cont_add_fn)             # PullDownMenu 本身继承 Container，直接加入
+        _emit_addr(1, PRESET_FROM_DRAWER_RAM)
+        a.movs(2, 0)
+        a.strb(2, 1, 0)                  # 重建主屏时清零直返标志与旋钮待消费请求
+        _emit_addr(1, DRAWER_PRESET_REQ_RAM)
+        a.strb(2, 1, 0)
+        a.mov(0, 4)                      # PullDownMenu::ctor 返回 this (r4)
+        a.pop(0x10, pc=True)
+
+        # 3) Legacy / Single 模式切换后同步重排 9 卡，确保底行「预设 / Preset」始终清晰独立
+        a.label("inj_pdm_leg_wrap")
+        a.push(0x10, lr=True)
+        a.mov(4, 0)
+        a.bl(ex.pdm_leg_fn)
+        a.mov(0, 4)
+        a.bl("inj_pdm_relayout")
+        a.pop(0x10, pc=True)
+
+        a.label("inj_pdm_sng_wrap")
+        a.push(0x10, lr=True)
+        a.mov(4, 0)
+        a.bl(ex.pdm_sng_fn)
+        a.mov(0, 4)
+        a.bl("inj_pdm_relayout")
+        a.pop(0x10, pc=True)
+
+        # 4) PullDownMenu::setLang 尾部钩子：中英文切换时同步刷新「预设 / Preset」文案
+        a.label("inj_pdm_setlang")
+        a.push(0x10, lr=True)
+        a.bl(ex.inv_fn)                  # 完成原厂最后一枚 TextArea 失效重绘
+        _emit_addr(0, PRESET_ITEM_RAM)
+        a.bl("pdm_set_preset_lang")
+        a.pop(0x10, pc=True)
+
+        # 5) PullDownMenu::setHighlight 分发钩子：idx1based==10 高亮底行「预设 / Preset」，其余清预设高亮走原厂 tbb
+        a.label("inj_pdm_sethl")
+        a.ldr_sp(3, 4)                   # r3 = idx1based (0..10)
+        a.movs(1, 0)
+        a.cmp_imm(3, 10)
+        a.bne("pdm_shl_set")
+        a.movs(1, 1)
+        a.label("pdm_shl_set")
+        _emit_addr(0, PRESET_ITEM_RAM)
+        a.bl(ex.sv_item_setsel)          # 严守 AAPCS，不破坏 r4..r11 与 sp
+        a.ldr_sp(3, 4)
+        a.subs_imm3(1, 3, 1)             # r1 = idx1based - 1
+        a.cmp_imm(1, 8)
+        a.bhi("pdm_shl_ret")
+        a.b_w(ex.pdm_sethl_disp + 8)     # 直落原厂 tbb [pc, r1]
+        a.label("pdm_shl_ret")
+        a.b_w(ex.pdm_sethl_ret)
+
+        # 6) PullDownMenu::handleClickEvent 命中重算：Row 0..2 (<172/<336/<502) -> 原厂重映射，Row 3 (502..616) -> idx=9 预设
+        a.label("inj_pdm_click")
+        a.cmp_imm(5, 0)                  # r5 = release_y (signed)
+        a.blt("pdm_clk_ign")
+        a.movw(3, 616)
+        a.cmp_reg(5, 3)
+        a.bgt("pdm_clk_ign")
+        a.ldrsh_w_imm12(2, 6, 0)         # r2 = press_y ([r6, #0])
+        a.cmp_imm(2, 0)
+        a.blt("pdm_clk_ign")
+        a.cmp_reg(2, 3)                  # press_y > 616 -> 留给底把手拖拽
+        a.bgt("pdm_clk_ign")
+        a.movw(3, 502)
+        a.cmp_reg(2, 3)                  # press_y >= 502 -> Row 3 预设条！
+        a.blt("pdm_clk_grid")
+        a.movs(1, 9)                     # 直接分发 idx=9（绕过 Legacy/Single 重映射，三模式全可用）
+        a.b_w(ex.pdm_click_disp)
+        a.label("pdm_clk_grid")
+        a.movs(3, 172)
+        a.cmp_reg(2, 3)
+        a.blt("pdm_clk_r0")
+        a.movw(3, 336)
+        a.cmp_reg(2, 3)
+        a.blt("pdm_clk_r1")
+        a.movs(2, 6)                     # Row 2 -> row*3 = 6
+        a.b_w("pdm_clk_col")
+        a.label("pdm_clk_r0")
+        a.movs(2, 0)                     # Row 0 -> row*3 = 0
+        a.b_w("pdm_clk_col")
+        a.label("pdm_clk_r1")
+        a.movs(2, 3)                     # Row 1 -> row*3 = 3
+        a.label("pdm_clk_col")
+        a.ldrsh_w_imm12(3, 7, 0xFFE)     # r3 = press_x ([r7, #0xFFE])
+        a.cmp_imm(3, 0)
+        a.blt("pdm_clk_ign")
+        a.movs(1, 160)
+        a.cmp_reg(3, 1)
+        a.blt("pdm_clk_c0")
+        a.movw(1, 320)
+        a.cmp_reg(3, 1)
+        a.blt("pdm_clk_c1")
+        a.movs(1, 2)                     # Col 2
+        a.b_w(ex.pdm_click_remap)
+        a.label("pdm_clk_c0")
+        a.movs(1, 0)                     # Col 0
+        a.b_w(ex.pdm_click_remap)
+        a.label("pdm_clk_c1")
+        a.movs(1, 1)                     # Col 1
+        a.b_w(ex.pdm_click_remap)
+        a.label("pdm_clk_ign")
+        a.b_w(ex.pdm_click_ign)
+
+        # 7) Screen1_1View::s1_pdm_cb 分发钩子：idx=9 置直返标志并打开原生 SetView_PresetView，0..8 走原厂 tbb
+        a.label("inj_s1_pdm_cb")
+        a.cmp_imm(5, 8)
+        a.bls("s1_pdm_orig")
+        a.cmp_imm(5, 9)
+        a.bne("s1_pdm_ret")
+        _emit_addr(1, PRESET_FROM_DRAWER_RAM)
+        a.movs(2, 1)
+        a.strb(2, 1, 0)                  # 标记来自下滑菜单 -> 退出预设直返主屏
+        a.ldr_imm(0, 4, 0x3C)            # presenter->vt[+0x3C](0x15, 0x0D) -> page_id = PresetView
+        a.movs(1, 0x15)
+        a.movs(2, 0x0D)
+        a.ldr_imm(3, 0, 0)
+        a.ldr_imm(3, 3, 0x3C)
+        a.blx(3)
+        a.ldr_imm(0, 4, 0x3C)            # presenter->vt[+0x3C](0x1C, 5) -> 切屏过渡保护
+        a.movs(1, 0x1C)
+        a.movs(2, 5)
+        a.ldr_imm(3, 0, 0)
+        a.ldr_imm(3, 3, 0x3C)
+        a.blx(3)
+        a.bl(ex.app_get_inst)
+        a.bl(ex.goto_preset)
+        a.label("s1_pdm_ret")
+        a.b_w(ex.s1_pdm_cb_ret)
+        a.label("s1_pdm_orig")
+        a.b_w(ex.s1_pdm_cb_cmp + 4)      # 直落原厂 tbb [pc, r5]
+
+        # 8) Screen1_1View::handleTickEvent (vtable+0x24)：GUI 线程安全消费旋钮在下滑菜单第 10 项的确认请求
+        a.label("inj_s1_tick")
+        _emit_addr(2, DRAWER_PRESET_REQ_RAM)
+        a.ldrb(1, 2, 0)
+        a.cmp_imm(1, 0)
+        a.beq("s1t_orig")
+        a.movs(3, 0)
+        a.strb(3, 2, 0)
+        a.movs(1, 9)                     # r0 仍是 Screen1_1View *this -> 尾调 s1_pdm_cb(this, 9)
+        a.b_w(ex.s1_pdm_cb)
+        a.label("s1t_orig")
+        a.b_w(ex.s1_tick_orig & ~1)
+
+        # 9) SetView_PresetView 退出路由（右滑返回 / 实体 MENU 返回共用）：来自下滑菜单直返主屏，来自设置页仍回设置页
+        a.label("inj_preset_exit")
+        _emit_addr(1, PRESET_FROM_DRAWER_RAM)
+        a.ldrb(2, 1, 0)
+        a.cmp_imm(2, 0)
+        a.beq("pex_sv")
+        a.movs(2, 0)
+        a.strb(2, 1, 0)                  # 清直返标志
+        _emit_addr(1, PAGE_ID_RAM)
+        a.strb(2, 1, 0)                  # g_cur_page = 0 (主屏)
+        _emit_addr(1, ex.enc_sub_ram)
+        a.strb(2, 1, 0)                  # sub_page = 0 (抽屉关闭态)
+        _emit_addr(1, ex.enc_state_ram)
+        a.strh(2, 1, 0)                  # 清旋钮模式与索引
+        a.b_w(ex.goto_s1_west)           # r0 仍是 Application::getInstance()
+        a.label("pex_sv")
+        a.b_w(ex.goto_sv_west)
+
+        # 10) Encoder_Click sub_page==0x12：idx=9 置 GUI tick 请求并清旋钮状态；0..8 零破坏直落原厂 tbh
+        a.label("inj_enc_clk_p12")
+        a.cmp_imm(4, 8)
+        a.bls("ec12_orig")
+        a.cmp_imm(4, 9)
+        a.bne("ec12_exit")
+        _emit_addr(0, DRAWER_PRESET_REQ_RAM)
+        a.movs(3, 1)
+        a.strb(3, 0, 0)
+        _emit_addr(0, ex.enc_state_ram)
+        a.movs(3, 0)
+        a.strh(3, 0, 0)
+        a.label("ec12_exit")
+        a.b_w(ex.enc12_clk_exit)
+        a.label("ec12_orig")
+        a.b_w(ex.enc12_clk_cmp + 4)
+
     # 4) 写同步字辅助函数（burst reg 0x44 -> SYNC1/SYNC0）
     a.label("set_sync")
     a.push(0x10, lr=True)
@@ -2885,6 +3236,7 @@ def build_injection(spec: X3ProSpec, key: int, touch_ui: bool = True,
         "tramp_btn": a.labels["tramp_btn"],
         "eff_ar": eff_ar,
         "eff_ded_ui": eff_ded_ui,
+        "eff_pdm_preset": eff_pdm_preset,
         "tx_id": tx_id,
         "flag_ram": flag_ram,
         "size": len(code),
@@ -2908,6 +3260,14 @@ def build_injection(spec: X3ProSpec, key: int, touch_ui: bool = True,
                 layout["inj_dist_hl_tail"] = a.labels["inj_dist_hl_tail"]
     elif touch_ui:
         layout["inj_ui_dist"] = a.labels["inj_ui_dist"]
+    if eff_pdm_preset:
+        for k in (
+            "pdm_set_preset_lang", "inj_pdm_relayout", "inj_pdm_ctor_tail",
+            "inj_pdm_leg_wrap", "inj_pdm_sng_wrap", "inj_pdm_setlang",
+            "inj_pdm_sethl", "inj_pdm_click", "inj_s1_pdm_cb",
+            "inj_s1_tick", "inj_preset_exit", "inj_enc_clk_p12",
+        ):
+            layout[k] = a.labels[k]
     if touch_ui:
         layout["str_key_on"] = str_key_on
         layout["str_key_off"] = str_key_off
@@ -3060,6 +3420,44 @@ def _patched_regions(spec: X3ProSpec, key: int, touch_ui: bool = True,
             ex, orig_img, spec.base, spec.tgfx_get_text,
             layout["extras"], touch_ui=touch_ui, power_ext=True,
         )
+    if layout.get("eff_pdm_preset") and ex is not None:
+        def _bl_pdm(src: int, dst: int) -> bytes:
+            asm = _Asm(src)
+            asm.bl(dst)
+            return asm.build()
+
+        bhi_off = (ex.enc12_clk_exit - (ex.enc12_clk_cmp + 6)) // 2
+        enc12_clk_orig4 = struct.pack("<HH", 0x2C08, 0xD800 | (bhi_off & 0xFF))
+        regions += [
+            (ex.pdm_ctor_tail, bytes.fromhex("204610bd"), _bw(ex.pdm_ctor_tail, layout["inj_pdm_ctor_tail"]),
+             "PullDownMenu::ctor 尾部 -> 紧缩 9 卡 (h=152) 并挂载底行原生 SetView_Item「预设 / Preset」"),
+            (ex.pdm_leg_caller, _bl_pdm(ex.pdm_leg_caller, ex.pdm_leg_fn),
+             _bl_pdm(ex.pdm_leg_caller, layout["inj_pdm_leg_wrap"]),
+             "PullDownMenu::setLegacyMode 包装 -> Legacy 模式保持 9 卡紧缩布局"),
+            (ex.pdm_sng_caller, _bl_pdm(ex.pdm_sng_caller, ex.pdm_sng_fn),
+             _bl_pdm(ex.pdm_sng_caller, layout["inj_pdm_sng_wrap"]),
+             "PullDownMenu::setSingleMode 包装 -> Single 模式保持 9 卡紧缩布局"),
+            (ex.pdm_setlang_tail + 4, _bw(ex.pdm_setlang_tail + 4, ex.inv_fn),
+             _bw(ex.pdm_setlang_tail + 4, layout["inj_pdm_setlang"]),
+             "PullDownMenu::setLang 尾部 -> 中英文切换同步刷新「预设 / Preset」"),
+            (ex.pdm_sethl_disp, bytes.fromhex("019b591e"), _bw(ex.pdm_sethl_disp, layout["inj_pdm_sethl"]),
+             "PullDownMenu::setHighlight -> 旋钮聚焦第 10 项高亮「预设 / Preset」"),
+            (ex.pdm_click_hit, bytes.fromhex("40f23923"), _bw(ex.pdm_click_hit, layout["inj_pdm_click"]),
+             "PullDownMenu::handleClickEvent -> 适配紧缩 3x3 命中区与 Row 3 预设点击 (y=502..616)"),
+            (ex.s1_pdm_cb_cmp, bytes.fromhex("082d16d8"), _bw(ex.s1_pdm_cb_cmp, layout["inj_s1_pdm_cb"]),
+             "Screen1_1View::s1_pdm_cb -> idx=9 置直返标志并打开原生 SetView_PresetView"),
+            (ex.s1_tick_slot, struct.pack("<I", ex.s1_tick_orig), struct.pack("<I", layout["inj_s1_tick"] | 1),
+             "Screen1_1View::handleTickEvent -> GUI 线程安全消费下滑菜单旋钮确认「预设」请求"),
+            (ex.preset_exit_bw, _bw(ex.preset_exit_bw, ex.goto_sv_west),
+             _bw(ex.preset_exit_bw, layout["inj_preset_exit"]),
+             "SetView_PresetView 退出路由 -> 下滑菜单进入则直返主屏，设置页进入仍回设置页"),
+            (ex.enc12_inc_cmp, bytes.fromhex("082a"), bytes.fromhex("092a"),
+             "Encoder_Inc sub_page==0x12 上限比较 8 -> 9（旋钮可转到第 10 项「预设」）"),
+            (ex.enc12_inc_cmp + 6, bytes.fromhex("0822"), bytes.fromhex("0922"),
+             "Encoder_Inc sub_page==0x12 上限钳位 8 -> 9"),
+            (ex.enc12_clk_cmp, enc12_clk_orig4, _bw(ex.enc12_clk_cmp, layout["inj_enc_clk_p12"]),
+             "Encoder_Click sub_page==0x12 -> idx=9 按下确认请求打开「预设 / Preset」"),
+        ]
     regions.append(
         (spec.inj_base, b"\xff" * len(inj_code), inj_code,
          "空闲闪存 0x%08X 注入区（%d B，touch_ui=%s led_mgr=%s ar=%s tx_id=%d）"
@@ -5174,6 +5572,383 @@ def check_led_prog_joint_common(patched: bytes, orig: bytes, base: int, key: int
     return out
 
 
+def _check_pulldown_preset(spec: X3ProSpec, patched: bytes) -> list[tuple[bool, str]]:
+    """Unicorn 真实 Thumb-2 端到端实证：主屏下滑快捷菜单底部原生「预设 / Preset」全部 12 处钩子。"""
+    ex = spec.extras
+    if ex is None or not ex.pdm_ctor_tail:
+        return []
+    from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_MODE_MCLASS, UC_HOOK_CODE
+    from unicorn.arm_const import (
+        UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3,
+        UC_ARM_REG_R4, UC_ARM_REG_R5, UC_ARM_REG_R6, UC_ARM_REG_R7,
+        UC_ARM_REG_SP, UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_CPSR,
+    )
+
+    out: list[tuple[bool, str]] = []
+    uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
+    uc.mem_map(UC_FLASH, UC_FLASH_SIZE)
+    uc.mem_map(UC_RAM, UC_RAM_SIZE)
+    uc.mem_map(0x20180000, 0x00020000)       # 0x20180000..0x2019FFFF (PRESET_ITEM_RAM + 测试对象 + 栈)
+    uc.mem_write(spec.base, patched)
+
+    sentinel = 0x2019E000
+    stack_top = 0x2019F800
+    pdm_obj = 0x20190000
+    s1_view = 0x20194000
+    s1_pres = 0x20195000
+    s1_pres_vt = 0x20195100
+    pdm_vt = 0x20195200
+    app_inst = 0x20195300
+    stub_get16 = 0x2019D000
+    stub_setp = 0x2019D010
+    stub_pdm_disp = 0x2019D020
+    uc.mem_write(sentinel, bytes.fromhex("fee7"))
+    uc.mem_write(stub_get16, bytes.fromhex("7047"))
+    uc.mem_write(stub_setp, bytes.fromhex("7047"))
+    uc.mem_write(stub_pdm_disp, bytes.fromhex("7047"))
+
+    calls: list[tuple] = []
+    pres_calls: list[tuple[int, int]] = []
+    disp_ids: list[int] = []
+    sub_page_val = [0x12]
+
+    def _read_u16(va: int) -> str:
+        raw = bytes(uc.mem_read(va, 64))
+        chars = []
+        for k in range(0, len(raw), 2):
+            v = raw[k] | (raw[k + 1] << 8)
+            if v == 0:
+                break
+            chars.append(chr(v))
+        return "".join(chars)
+
+    def _hk(_u, addr, _sz, _ud):
+        if addr == sentinel:
+            _u.emu_stop()
+            return
+        if addr == ex.sv_item_ctor:
+            obj = _u.reg_read(UC_ARM_REG_R0)
+            calls.append(("sv_item_ctor", obj))
+            _u.mem_write(obj, b"\x00" * 0x3E4)
+            _u.mem_write(obj + 8, struct.pack("<hh", 460, 90))
+            _u.mem_write(obj + 0x25, b"\x01")
+            _u.reg_write(UC_ARM_REG_PC, _u.reg_read(UC_ARM_REG_LR))
+        elif addr == ex.sv_item_set_icon:
+            calls.append(("set_icon", _u.reg_read(UC_ARM_REG_R0), _u.reg_read(UC_ARM_REG_R1)))
+            _u.reg_write(UC_ARM_REG_PC, _u.reg_read(UC_ARM_REG_LR))
+        elif addr == ex.sv_item_setsel:
+            calls.append(("setsel", _u.reg_read(UC_ARM_REG_R0), _u.reg_read(UC_ARM_REG_R1)))
+            _u.reg_write(UC_ARM_REG_PC, _u.reg_read(UC_ARM_REG_LR))
+        elif addr == ex.cont_add_fn:
+            calls.append(("cont_add", _u.reg_read(UC_ARM_REG_R0), _u.reg_read(UC_ARM_REG_R1)))
+            _u.reg_write(UC_ARM_REG_PC, _u.reg_read(UC_ARM_REG_LR))
+        elif addr == ex.inv_fn:
+            calls.append(("inv", _u.reg_read(UC_ARM_REG_R0)))
+            _u.reg_write(UC_ARM_REG_PC, _u.reg_read(UC_ARM_REG_LR))
+        elif addr == ex.app_get_inst:
+            calls.append(("app_get_inst",))
+            _u.reg_write(UC_ARM_REG_R0, app_inst)
+            _u.reg_write(UC_ARM_REG_PC, _u.reg_read(UC_ARM_REG_LR))
+        elif addr == ex.goto_preset:
+            calls.append(("goto_preset", _u.reg_read(UC_ARM_REG_R0)))
+            _u.reg_write(UC_ARM_REG_PC, _u.reg_read(UC_ARM_REG_LR))
+        elif addr == ex.goto_s1_west:
+            calls.append(("goto_s1_west", _u.reg_read(UC_ARM_REG_R0)))
+            _u.reg_write(UC_ARM_REG_PC, _u.reg_read(UC_ARM_REG_LR))
+        elif addr == ex.goto_sv_west:
+            calls.append(("goto_sv_west", _u.reg_read(UC_ARM_REG_R0)))
+            _u.reg_write(UC_ARM_REG_PC, _u.reg_read(UC_ARM_REG_LR))
+        elif addr == (ex.s1_tick_orig & ~1):
+            calls.append(("s1_tick_orig", _u.reg_read(UC_ARM_REG_R0)))
+            _u.reg_write(UC_ARM_REG_PC, _u.reg_read(UC_ARM_REG_LR))
+        elif addr == stub_get16:
+            _u.reg_write(UC_ARM_REG_R0, sub_page_val[0])
+            _u.reg_write(UC_ARM_REG_PC, _u.reg_read(UC_ARM_REG_LR))
+        elif addr == stub_setp:
+            pres_calls.append((_u.reg_read(UC_ARM_REG_R1), _u.reg_read(UC_ARM_REG_R2)))
+            _u.reg_write(UC_ARM_REG_PC, _u.reg_read(UC_ARM_REG_LR))
+        elif addr == stub_pdm_disp:
+            disp_ids.append(_u.reg_read(UC_ARM_REG_R1) & 0xFF)
+            _u.reg_write(UC_ARM_REG_PC, _u.reg_read(UC_ARM_REG_LR))
+
+    h = uc.hook_add(UC_HOOK_CODE, _hk)
+    try:
+        # 1) PullDownMenu::ctor 真实全流程（含尾部 inj_pdm_ctor_tail -> inj_pdm_relayout + 原生 SetView_Item「预设 / Preset」）
+        pdm_ctor = ex.pdm_ctor_tail - 0x20
+        for lang_v, exp_txt, exp_vis_cn, exp_vis_en in ((0, "预设", 1, 0), (1, "Preset", 0, 1)):
+            calls.clear()
+            uc.mem_write(pdm_obj, b"\x00" * 0x2400)
+            uc.mem_write(PRESET_ITEM_RAM, b"\x00" * 0x400)
+            uc.mem_write(ex.g_sys_cfg + 9, bytes([lang_v]))
+            uc.mem_write(PRESET_FROM_DRAWER_RAM, b"\x01")
+            uc.mem_write(DRAWER_PRESET_REQ_RAM, b"\x01")
+            uc.reg_write(UC_ARM_REG_SP, stack_top)
+            uc.reg_write(UC_ARM_REG_LR, sentinel | 1)
+            uc.reg_write(UC_ARM_REG_R0, pdm_obj)
+            uc.reg_write(UC_ARM_REG_CPSR, 0x01000000)
+            uc.emu_start(pdm_ctor | 1, sentinel, count=600000)
+            ret_r0 = uc.reg_read(UC_ARM_REG_R0)
+            px, py, pw, ph = struct.unpack("<hhhh", uc.mem_read(PRESET_ITEM_RAM + 4, 8))
+            ptouch = uc.mem_read(PRESET_ITEM_RAM + 0x24, 1)[0]
+            pvis = uc.mem_read(PRESET_ITEM_RAM + 0x25, 1)[0]
+            v_en = uc.mem_read(PRESET_ITEM_RAM + 0x1B1, 1)[0]
+            v_cn = uc.mem_read(PRESET_ITEM_RAM + 0x1FD, 1)[0]
+            txt = _read_u16(PRESET_ITEM_RAM + (0x3AC if lang_v == 0 else 0x384))
+            # 验证全部 9 张原生卡片高度紧缩为 152、y 落在 {14, 178, 342} 且 icon/en/cn 均在卡片内部
+            cards_ok = True
+            for ci in range(9):
+                c = pdm_obj + 0x58 + ci * 0x37C
+                _cx, cy, _cw, ch = struct.unpack("<hhhh", uc.mem_read(c + 4, 8))
+                mh = struct.unpack("<h", uc.mem_read(c + 0x036, 2))[0]
+                by = struct.unpack("<h", uc.mem_read(c + 0x08A, 2))[0]
+                fb = struct.unpack("<h", uc.mem_read(c + 0x29A, 2))[0]
+                iy = struct.unpack("<h", uc.mem_read(c + 0x2C6, 2))[0]
+                ey = struct.unpack("<h", uc.mem_read(c + 0x2F2, 2))[0]
+                cny = struct.unpack("<h", uc.mem_read(c + 0x33A, 2))[0]
+                if not (cy in (14, 178, 342) and ch == 152 and mh == 123 and by == 137 and fb == 148
+                        and iy == cy + 16 and ey == cy + (94 if ci == 7 else 104) and cny == cy + 103):
+                    cards_ok = False
+            ok_ctor = (
+                ret_r0 == pdm_obj and cards_ok
+                and (px, py, pw, ph) == (10, 510, 460, 90)
+                and ptouch == 0 and pvis == 1
+                and v_cn == exp_vis_cn and v_en == exp_vis_en and txt == exp_txt
+                and ("set_icon", PRESET_ITEM_RAM, 10) in calls
+                and ("cont_add", pdm_obj, PRESET_ITEM_RAM) in calls
+                and uc.mem_read(PRESET_FROM_DRAWER_RAM, 1)[0] == 0
+                and uc.mem_read(DRAWER_PRESET_REQ_RAM, 1)[0] == 0
+            )
+            out.append((ok_ctor, "下滑菜单构造(%s): 9卡紧缩h=152=%s 预设条=(%d,%d,%dx%d,touch=%d,icon=10,txt=%r)"
+                        % ("中文" if lang_v == 0 else "English", cards_ok, px, py, pw, ph, ptouch, txt)))
+
+        # 2) Legacy / Single 包装重排验证：调用 pdm_leg_caller / pdm_sng_caller 对应包装后可见卡片仅占 Row 0/1 (14/178)
+        def _decode_bl(va: int) -> int:
+            o = _off(spec, va)
+            hw1, hw2 = struct.unpack_from("<HH", patched, o)
+            S = (hw1 >> 10) & 1
+            J1 = (hw2 >> 13) & 1
+            J2 = (hw2 >> 11) & 1
+            I1 = ~(J1 ^ S) & 1
+            I2 = ~(J2 ^ S) & 1
+            imm = (S << 24) | (I1 << 23) | (I2 << 22) | ((hw1 & 0x3FF) << 12) | ((hw2 & 0x7FF) << 1)
+            if S:
+                imm -= (1 << 25)
+            return va + 4 + imm
+
+        for mode_lbl, caller_va in (("Legacy", ex.pdm_leg_caller), ("Single", ex.pdm_sng_caller)):
+            wrap_fn = _decode_bl(caller_va)
+            uc.mem_write(pdm_obj, b"\x00" * 0x2400)
+            uc.reg_write(UC_ARM_REG_SP, stack_top)
+            uc.reg_write(UC_ARM_REG_LR, sentinel | 1)
+            uc.reg_write(UC_ARM_REG_R0, pdm_obj)
+            uc.reg_write(UC_ARM_REG_CPSR, 0x01000000)
+            uc.emu_start(pdm_ctor | 1, sentinel, count=600000)
+            uc.reg_write(UC_ARM_REG_SP, stack_top)
+            uc.reg_write(UC_ARM_REG_LR, sentinel | 1)
+            uc.reg_write(UC_ARM_REG_R0, pdm_obj)
+            uc.reg_write(UC_ARM_REG_CPSR, 0x01000000)
+            uc.emu_start(wrap_fn | 1, sentinel, count=200000)
+            vis_ys = []
+            all_h152 = True
+            for ci in range(9):
+                c = pdm_obj + 0x58 + ci * 0x37C
+                _cx, cy, _cw, ch = struct.unpack("<hhhh", uc.mem_read(c + 4, 8))
+                if ch != 152:
+                    all_h152 = False
+                if uc.mem_read(c + 0x25, 1)[0]:
+                    vis_ys.append(cy)
+            ok_mode = all_h152 and len(vis_ys) >= 5 and all(y in (14, 178) for y in vis_ys)
+            out.append((ok_mode, "下滑菜单 %s 模式重排: 全部h=152=%s 可见卡(%d张)全在Row0/1(y=%s)不遮挡底行预设"
+                        % (mode_lbl, all_h152, len(vis_ys), sorted(set(vis_ys)))))
+
+        # 3) PullDownMenu::setLang 中英动态切换验证（直接从 pdm_setlang_tail 执行至返回）
+        for lang_v, exp_txt in ((0, "预设"), (1, "Preset")):
+            calls.clear()
+            uc.mem_write(ex.g_sys_cfg + 9, bytes([lang_v]))
+            uc.mem_write(PRESET_ITEM_RAM + 0x384, b"\x00" * 0x50)
+            sp_sl = stack_top - 8
+            uc.mem_write(sp_sl, struct.pack("<II", pdm_obj, sentinel | 1))
+            uc.reg_write(UC_ARM_REG_SP, sp_sl)
+            uc.reg_write(UC_ARM_REG_R0, pdm_obj + 0x1BA8)
+            uc.reg_write(UC_ARM_REG_CPSR, 0x01000000)
+            uc.emu_start(ex.pdm_setlang_tail | 1, sentinel, count=20000)
+            got_txt = _read_u16(PRESET_ITEM_RAM + (0x3AC if lang_v == 0 else 0x384))
+            ok_sl = (
+                got_txt == exp_txt
+                and ("inv", pdm_obj + 0x1BA8) in calls
+                and ("inv", PRESET_ITEM_RAM + 0x18C) in calls
+                and ("inv", PRESET_ITEM_RAM + 0x1D8) in calls
+            )
+            out.append((ok_sl, "下滑菜单语言切换(%s): 同步更新预设文案=%r 且失效重绘"
+                        % ("中文" if lang_v == 0 else "English", got_txt)))
+
+        # 4) PullDownMenu::setHighlight 验证：idx=10 高亮预设条，idx=1/0 清除预设高亮并分发原厂卡片
+        hl_ok = True
+        for idx1, exp_sel, exp_stop in ((10, 1, ex.pdm_sethl_ret), (1, 0, ex.pdm_sethl_disp + 8), (0, 0, ex.pdm_sethl_ret)):
+            calls.clear()
+            sp_h = stack_top - 16
+            uc.mem_write(sp_h + 4, struct.pack("<I", idx1))
+            uc.reg_write(UC_ARM_REG_SP, sp_h)
+            uc.reg_write(UC_ARM_REG_R4, pdm_obj)
+            uc.reg_write(UC_ARM_REG_CPSR, 0x01000000)
+            uc.emu_start(ex.pdm_sethl_disp | 1, exp_stop, count=2000)
+            pc_end = uc.reg_read(UC_ARM_REG_PC) & ~1
+            if pc_end != exp_stop or ("setsel", PRESET_ITEM_RAM, exp_sel) not in calls:
+                hl_ok = False
+        out.append((hl_ok, "下滑菜单旋钮高亮 setHighlight: idx=10 高亮预设条(sel=1)，idx=0/1..9 清除预设高亮并走原厂tbb"))
+
+        # 5) PullDownMenu::handleClickEvent 触摸命中区实证：Row0..2 9宫格 + Row3 预设条（三模式）+ 底把手忽略
+        uc.mem_write(pdm_vt + 0x8C, struct.pack("<I", stub_pdm_disp | 1))
+        uc.mem_write(pdm_obj, struct.pack("<I", pdm_vt))
+        clk_ok = True
+        is_fuji = (ex.ver_id == "x3pro_f")
+        for px, py, ry, leg_f, sng_f, exp_idx in (
+            (80,  90,  90,  0, 0, 0),                             # Row 0 Col 0 -> 0
+            (240, 250, 250, 0, 0, 4),                             # Row 1 Col 1 -> 4
+            (240, 410, 410, 0, 0, 8 if is_fuji else 7),           # Row 2 Col 1 -> F 版跳号至 8，其余为 7
+            (400, 410, 410, 0, 0, None if is_fuji else 8),        # Row 2 Col 2 -> F 版空位忽略，其余为 8
+            (240, 555, 555, 0, 0, 9),                             # Row 3 Preset (Normal) -> 9
+            (100, 520, 520, 1, 0, 9),                             # Row 3 Preset (Legacy) -> 9
+            (380, 595, 595, 0, 1, 9),                             # Row 3 Preset (Single) -> 9
+            (240, 627, 627, 0, 0, None),                          # 底部拖拽把手 -> 忽略
+        ):
+            disp_ids.clear()
+            uc.mem_write(pdm_obj + 0x1FFE, struct.pack("<h", px))
+            uc.mem_write(pdm_obj + 0x2000, struct.pack("<h", py))
+            uc.mem_write(pdm_obj + 0x2003, bytes([1, leg_f, sng_f]))
+            sp_c = stack_top - 24
+            uc.mem_write(sp_c + 20, struct.pack("<I", sentinel | 1))
+            uc.reg_write(UC_ARM_REG_SP, sp_c)
+            uc.reg_write(UC_ARM_REG_R4, pdm_obj)
+            uc.reg_write(UC_ARM_REG_R5, ry)
+            uc.reg_write(UC_ARM_REG_R6, pdm_obj + 0x2000)
+            uc.reg_write(UC_ARM_REG_R7, pdm_obj + 0x1000)
+            uc.reg_write(UC_ARM_REG_CPSR, 0x01000000)
+            uc.emu_start(ex.pdm_click_hit | 1, sentinel, count=5000)
+            got_idx = disp_ids[0] if disp_ids else None
+            if got_idx != exp_idx:
+                clk_ok = False
+        out.append((clk_ok, "下滑菜单触屏命中: 紧缩3x3格(0/4/8) + Row3预设条(Normal/Legacy/Single->9) + 底把手(y=627)忽略"))
+
+        # 6) Screen1_1View::s1_pdm_cb(9) + 旋钮 Encoder_Inc(8->9->9) + Encoder_Click(9) + handleTickEvent 消费
+        uc.mem_write(s1_pres_vt + 0x38, struct.pack("<I", stub_get16 | 1))
+        uc.mem_write(s1_pres_vt + 0x3C, struct.pack("<I", stub_setp | 1))
+        uc.mem_write(s1_pres, struct.pack("<I", s1_pres_vt))
+        uc.mem_write(s1_view + 0x3C, struct.pack("<I", s1_pres))
+
+        # 6a) 触屏直调 s1_pdm_cb(view, 9)
+        calls.clear()
+        pres_calls.clear()
+        sub_page_val[0] = 0x12
+        uc.mem_write(PRESET_FROM_DRAWER_RAM, b"\x00")
+        uc.reg_write(UC_ARM_REG_SP, stack_top)
+        uc.reg_write(UC_ARM_REG_LR, sentinel | 1)
+        uc.reg_write(UC_ARM_REG_R0, s1_view)
+        uc.reg_write(UC_ARM_REG_R1, 9)
+        uc.reg_write(UC_ARM_REG_CPSR, 0x01000000)
+        uc.emu_start(ex.s1_pdm_cb | 1, sentinel, count=5000)
+        ok_cb = (
+            uc.mem_read(PRESET_FROM_DRAWER_RAM, 1)[0] == 1
+            and (0x15, 0x0D) in pres_calls
+            and (0x1C, 5) in pres_calls
+            and ("goto_preset", app_inst) in calls
+        )
+        out.append((ok_cb, "下滑菜单点击预设 s1_pdm_cb(9): 置直返标志=1 + page_id=0x0D + goto_preset"))
+
+        # 6b) Encoder_Inc sub_page==0x12: 8 -> 9 (通过 bls.w), 9 -> 9 (钳位至 9)
+        uc.mem_write(ex.enc_state_ram, bytes([0, 9]))
+        sp_i = stack_top - 16
+        uc.mem_write(sp_i + 12, struct.pack("<I", sentinel | 1))
+        uc.mem_write(sp_i + 4, struct.pack("<I", sentinel | 1))
+        uc.reg_write(UC_ARM_REG_SP, sp_i)
+        uc.reg_write(UC_ARM_REG_R2, 9)
+        uc.reg_write(UC_ARM_REG_R3, ex.enc_state_ram)
+        uc.reg_write(UC_ARM_REG_CPSR, 0x01000000)
+        uc.emu_start(ex.enc12_inc_cmp | 1, ex.enc_inc_ret, count=100)
+        inc9_ok = (uc.reg_read(UC_ARM_REG_PC) & ~1) == ex.enc_inc_ret
+        uc.mem_write(ex.enc_state_ram, bytes([0, 10]))
+        uc.reg_write(UC_ARM_REG_SP, sp_i)
+        uc.reg_write(UC_ARM_REG_R2, 10)
+        uc.reg_write(UC_ARM_REG_R3, ex.enc_state_ram)
+        uc.reg_write(UC_ARM_REG_CPSR, 0x01000000)
+        uc.emu_start(ex.enc12_inc_cmp | 1, sentinel, count=100)
+        clamp9_val = uc.mem_read(ex.enc_state_ram + 1, 1)[0]
+
+        # 6c) Encoder_Click sub_page==0x12: r4=9 -> DRAWER_PRESET_REQ=1 & 清 enc_state; r4=8 -> 直落原厂 tbh
+        uc.mem_write(DRAWER_PRESET_REQ_RAM, b"\x00")
+        uc.mem_write(ex.enc_state_ram, bytes([1, 9]))
+        uc.reg_write(UC_ARM_REG_SP, stack_top)
+        uc.reg_write(UC_ARM_REG_R4, 9)
+        uc.reg_write(UC_ARM_REG_CPSR, 0x01000000)
+        uc.emu_start(ex.enc12_clk_cmp | 1, ex.enc12_clk_exit, count=200)
+        req_set = uc.mem_read(DRAWER_PRESET_REQ_RAM, 1)[0]
+        enc_clr = struct.unpack("<H", uc.mem_read(ex.enc_state_ram, 2))[0]
+        uc.reg_write(UC_ARM_REG_SP, stack_top)
+        uc.reg_write(UC_ARM_REG_R4, 8)
+        uc.reg_write(UC_ARM_REG_CPSR, 0x01000000)
+        uc.emu_start(ex.enc12_clk_cmp | 1, ex.enc12_clk_cmp + 4, count=200)
+        clk8_ok = (uc.reg_read(UC_ARM_REG_PC) & ~1) == (ex.enc12_clk_cmp + 4)
+
+        # 6d) Screen1_1View::handleTickEvent (s1_tick_slot) 消费 DRAWER_PRESET_REQ_RAM=1 -> goto_preset; =0 -> 原厂 tick
+        s1_tick_fn = struct.unpack_from("<I", patched, _off(spec, ex.s1_tick_slot))[0] & ~1
+        calls.clear()
+        pres_calls.clear()
+        uc.mem_write(PRESET_FROM_DRAWER_RAM, b"\x00")
+        uc.mem_write(DRAWER_PRESET_REQ_RAM, b"\x01")
+        uc.reg_write(UC_ARM_REG_SP, stack_top)
+        uc.reg_write(UC_ARM_REG_LR, sentinel | 1)
+        uc.reg_write(UC_ARM_REG_R0, s1_view)
+        uc.reg_write(UC_ARM_REG_CPSR, 0x01000000)
+        uc.emu_start(s1_tick_fn | 1, sentinel, count=5000)
+        tick_go_ok = (
+            uc.mem_read(DRAWER_PRESET_REQ_RAM, 1)[0] == 0
+            and uc.mem_read(PRESET_FROM_DRAWER_RAM, 1)[0] == 1
+            and ("goto_preset", app_inst) in calls
+        )
+        calls.clear()
+        uc.reg_write(UC_ARM_REG_SP, stack_top)
+        uc.reg_write(UC_ARM_REG_LR, sentinel | 1)
+        uc.reg_write(UC_ARM_REG_R0, s1_view)
+        uc.reg_write(UC_ARM_REG_CPSR, 0x01000000)
+        uc.emu_start(s1_tick_fn | 1, sentinel, count=5000)
+        tick_orig_ok = ("s1_tick_orig", s1_view) in calls
+        ok_enc = inc9_ok and clamp9_val == 9 and req_set == 1 and enc_clr == 0 and clk8_ok and tick_go_ok and tick_orig_ok
+        out.append((ok_enc, "下滑菜单旋钮全链路: Inc(9通过/10->9) + Click(9置req=%d清态=%d, 8落原tbh) + GUI tick消费=%s/原厂=%s"
+                    % (req_set, enc_clr, tick_go_ok, tick_orig_ok)))
+
+        # 7) SetView_PresetView 退出双路由验证：来自下滑菜单直返主屏(goto_s1_west + 清状态)，来自设置页回设置页(goto_sv_west)
+        calls.clear()
+        uc.mem_write(PRESET_FROM_DRAWER_RAM, b"\x01")
+        uc.mem_write(PAGE_ID_RAM, b"\x0d")
+        uc.mem_write(ex.enc_sub_ram, b"\x12")
+        uc.mem_write(ex.enc_state_ram, bytes([1, 9]))
+        uc.reg_write(UC_ARM_REG_SP, stack_top)
+        uc.reg_write(UC_ARM_REG_LR, sentinel | 1)
+        uc.reg_write(UC_ARM_REG_R0, app_inst)
+        uc.reg_write(UC_ARM_REG_CPSR, 0x01000000)
+        uc.emu_start(ex.preset_exit_bw | 1, sentinel, count=500)
+        ok_ret_s1 = (
+            ("goto_s1_west", app_inst) in calls
+            and uc.mem_read(PRESET_FROM_DRAWER_RAM, 1)[0] == 0
+            and uc.mem_read(PAGE_ID_RAM, 1)[0] == 0
+            and uc.mem_read(ex.enc_sub_ram, 1)[0] == 0
+            and struct.unpack("<H", uc.mem_read(ex.enc_state_ram, 2))[0] == 0
+        )
+        calls.clear()
+        uc.mem_write(PRESET_FROM_DRAWER_RAM, b"\x00")
+        uc.reg_write(UC_ARM_REG_SP, stack_top)
+        uc.reg_write(UC_ARM_REG_LR, sentinel | 1)
+        uc.reg_write(UC_ARM_REG_R0, app_inst)
+        uc.reg_write(UC_ARM_REG_CPSR, 0x01000000)
+        uc.emu_start(ex.preset_exit_bw | 1, sentinel, count=500)
+        ok_ret_sv = ("goto_sv_west", app_inst) in calls
+        out.append((ok_ret_s1 and ok_ret_sv, "预设页退出双路由: 来自下滑菜单->直返主屏(goto_s1_west且清状态)=%s | 来自设置页->回设置页(goto_sv_west)=%s"
+                    % (ok_ret_s1, ok_ret_sv)))
+    finally:
+        uc.hook_del(h)
+    return out
+
+
 def verify(spec: X3ProSpec, patched: bytes, key: int,
            options: dict | None = None) -> list[tuple[bool, str]]:
     """离线验证：静态字节/边界/精确差异/TouchGFX字形/独立KEY页/抗重放/常亮灯/主屏KEY/1/1024缩放/v9.1.2/led_prog + Unicorn 实证。"""
@@ -5264,6 +6039,8 @@ def verify(spec: X3ProSpec, patched: bytes, key: int,
                 spec.tgfx_get_text, spec.tgfx_texts_base, spec.tgfx_indices_base, flag_ram,
             )
         results += check_power_ext_common(patched, spec.base, ex, tgfx_get_text=spec.tgfx_get_text)
+        if ex.pdm_ctor_tail:
+            results += _check_pulldown_preset(spec, patched)
     if eff_led_prog and ex is not None:
         results += check_led_prog_joint_common(
             patched, orig, spec.base, key, ex.ver_id,
