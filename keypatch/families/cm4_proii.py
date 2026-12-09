@@ -1856,8 +1856,75 @@ def _detect_lv_obj_is_valid_va(pay: bytes | None) -> int:
     return BASE + pos
 
 
+def _detect_it30_drawer_hook(pay: bytes | None, ext: ITExtSpec) -> dict[str, int] | None:
+    """自动定位 iT30Pro 下拉抽屉创建尾部与 LVGL lv_obj_move_to_index，用于将顶栏胶囊置顶于抽屉之上。"""
+    if pay is None:
+        return None
+    sig_drw = bytes.fromhex("606802b00023bde8f0471a46")
+    idx_drw = pay.find(sig_drw)
+    if idx_drw < 0 or idx_drw + 18 > len(pay):
+        return None
+    drw_bw_va = BASE + idx_drw + 14
+    h1, h2 = struct.unpack_from("<HH", pay, idx_drw + 14)
+    if not ((h1 & 0xF800) == 0xF000 and (h2 & 0xD000) == 0x9000):
+        return None
+    s = (h1 >> 10) & 1
+    j1 = (h2 >> 13) & 1
+    j2 = (h2 >> 11) & 1
+    imm = (s << 24) | ((~(j1 ^ s) & 1) << 23) | ((~(j2 ^ s) & 1) << 22) | ((h1 & 0x3FF) << 12) | ((h2 & 0x7FF) << 1)
+    if s:
+        imm -= (1 << 25)
+    if drw_bw_va + 4 + imm != ext.lv_obj_add_event_cb_va:
+        return None
+
+    sig_mv = bytes.fromhex("70b506460c00")
+    mv_va = 0
+    pos = 0
+    while True:
+        k = pay.find(sig_mv, pos)
+        if k < 0:
+            break
+        if k + 8 <= len(pay) and pay[k + 7] == 0xD5:
+            if mv_va != 0:
+                return None
+            mv_va = BASE + k
+        pos = k + 2
+    if not mv_va:
+        return None
+    return {
+        "drw_bw_va": drw_bw_va,
+        "lv_obj_move_to_index_va": mv_va,
+    }
+
+
+def _find_it_unhooked_rsb50_sites(pay: bytes | None, ext: ITExtSpec) -> list[tuple[int, int]]:
+    """自动扫描 iT30Pro / iT32 全部未挂钩 mp_sites 的 `rsb.w r0/r1, r0/r1, #0x50` 查表点。
+
+    修复：当 mpwr > 0x50 (1/256..1/1024) 时，未钳位的 `rsb.w r0, r0, #0x50` 会产生负数 (-20 = 0xFFFFFFEC / uxtb 0xEC = 236)，
+    致使机顶 IGBT 脉宽比较器 (IGBT_tbl[-20]=20583 vs 满功率 750!)、Multi/HSS/从灯查表越界读取，触发 1/1024 偶发爆大功率。
+    """
+    if pay is None:
+        return []
+    mp_vas = [va for va, *_ in ext.mp_sites]
+    sites: list[tuple[int, int]] = []
+    for off in range(0, len(pay) - 4, 2):
+        h1, h2 = struct.unpack_from("<HH", pay, off)
+        if h1 == 0xF1C0 and h2 == 0x0050:
+            reg = 0
+        elif h1 == 0xF1C1 and h2 == 0x0150:
+            reg = 1
+        else:
+            continue
+        va = BASE + off
+        # 排除已被 mp_sites 挂钩的 M 主查表点（其依赖 uxtb(0x50-mpwr) 索引 low20_tbl）
+        if any(0 <= (m - va) <= 0x280 for m in mp_vas):
+            continue
+        sites.append((va, reg))
+    return sites
+
+
 def _detect_it30_tx16_info(pay: bytes, ext: ITExtSpec) -> dict[str, int] | None:
-    """自动检测 iT30 Pro 主控全 16 组 (A..F, 0..9) 所需的全部原厂地址（含快门/试闪前 0xB2 广播引闪点）。"""
+    """自动检测 iT30 Pro 主控全 16 组 (A..F, 0..9) 所需的全部原厂地址（含快门/试闪前 0xB2 与 0x50/0xB1/2 同步点）。"""
     idx_sp = pay.find(bytes.fromhex("4ff0a90c"))
     idx_m = pay.find(b"Multi\x00\x00\x00Gr\x00")
     if idx_sp == -1 or idx_m == -1:
@@ -1867,6 +1934,18 @@ def _detect_it30_tx16_info(pay: bytes, ext: ITExtSpec) -> dict[str, int] | None:
     if idx_ref == -1:
         return None
     sp_fn_va = BASE + idx_sp - 12
+    # 解析 send_prop 尾部 `b.w rf_tx_4bytes` 目标地址（位于 idx_sp + 22）
+    tx4_bw_off = idx_sp + 22
+    h1, h2 = struct.unpack_from("<HH", pay, tx4_bw_off)
+    if not ((h1 & 0xF800) == 0xF000 and (h2 & 0xD000) == 0x9000):
+        return None
+    s = (h1 >> 10) & 1
+    j1 = (h2 >> 13) & 1
+    j2 = (h2 >> 11) & 1
+    imm = (s << 24) | ((~(j1 ^ s) & 1) << 23) | ((~(j2 ^ s) & 1) << 22) | ((h1 & 0x3FF) << 12) | ((h2 & 0x7FF) << 1)
+    if s:
+        imm -= (1 << 25)
+    sp_tx4_va = BASE + tx4_bw_off + 4 + imm
     # 定位快门/试闪发送 0xB2 全体广播引闪帧的 bl send_prop 点位（movs r1,#0xB2 ... movs r0,#0x50; bl send_prop）
     fire_b2_bl_va = 0
     pos = 0
@@ -1898,6 +1977,7 @@ def _detect_it30_tx16_info(pay: bytes, ext: ITExtSpec) -> dict[str, int] | None:
         "send_prop_a9_va": BASE + idx_sp,
         "send_prop_hook_va": BASE + idx_sp + 12,
         "send_prop_ret_va": BASE + idx_sp + 18,
+        "send_prop_tx4_va": sp_tx4_va,
         "fire_b2_bl_va": fire_b2_bl_va,
         "ui_struct_va": ui_struct,
         "tx_refresh_va": BASE + idx_ref,
@@ -4236,6 +4316,12 @@ def _plan_it_ext(
         else None
     )
     lv_is_valid_va = _detect_lv_obj_is_valid_va(orig_payload)
+    drw_info = (
+        _detect_it30_drawer_hook(orig_payload, ext)
+        if (is_it30pro and (ui or touch or ar))
+        else None
+    )
+    rsb50_clamp_sites = _find_it_unhooked_rsb50_sites(orig_payload, ext) if u1024 else []
 
     def orig_at(va: int, n: int) -> bytes:
         if orig_payload is None:
@@ -5575,7 +5661,7 @@ def _plan_it_ext(
             a.label("touch_key_cb")
             a.push([4, 5], lr=True)
             a.bl(ext.lv_event_get_code_va)
-            a.cmp_i(0, 4)
+            a.cmp_i(0, 7)                    # LV_EVENT_CLICKED == 7（抗轻抖，单次稳定触发）
             a.bcc16("ne", "tkc_ret")
             a.ldr_lit(4, EXT_RAM_KEY_MODE)
             a.ldrb_i(0, 4, 0)
@@ -5599,7 +5685,7 @@ def _plan_it_ext(
             a.label("touch_mode_cb")
             a.push([4, 5], lr=True)
             a.bl(ext.lv_event_get_code_va)
-            a.cmp_i(0, 4)
+            a.cmp_i(0, 7)                    # LV_EVENT_CLICKED == 7
             a.bcc16("ne", "tmc_ret")
             a.ldr_lit(4, ext.mode_ram)
             a.ldrb_i(0, 4, 0)
@@ -5640,13 +5726,13 @@ def _plan_it_ext(
         a.ldr_lit(1, ext.font17_va)
         a.bl(ext.lv_set_text_font_va)
         if touch and is_it30pro:
-            # 扩大点击热区 (pad_ver=2, pad_hor=4)，对齐 y=2 令文字基线仍严格对齐 y=4
-            for pad_off, pad_v in ((232, 2), (242, 4), (252, 4), (262, 2)):
+            # 扩大点击热区 (pad_ver=4, pad_hor=6)，对齐 y=0 满占 24px 顶栏高度
+            for pad_off, pad_v in ((232, 4), (242, 6), (252, 6), (262, 4)):
                 a.movs(2, 0)
                 a.movs(1, pad_v)
                 a.mov_r(0, 5)
                 a.bl(ext.lv_set_bg_color_va + pad_off)
-            a.movs(3, 2)
+            a.movs(3, 0)
         else:
             a.movs(3, 4)
         a.movs(2, 24)
@@ -5680,12 +5766,12 @@ def _plan_it_ext(
             a.mov_r(0, 5)
             a.bl(ext.lv_set_text_color_va)
             if is_it30pro:
-                for pad_off, pad_v in ((232, 2), (242, 4), (252, 4), (262, 2)):
+                for pad_off, pad_v in ((232, 4), (242, 6), (252, 6), (262, 4)):
                     a.movs(2, 0)
                     a.movs(1, pad_v)
                     a.mov_r(0, 5)
                     a.bl(ext.lv_set_bg_color_va + pad_off)
-                a.movs(3, 2)
+                a.movs(3, 0)
             else:
                 a.movs(3, 4)
             a.movs(2, 26)
@@ -5731,12 +5817,12 @@ def _plan_it_ext(
             a.movs(2, 0)
             a.mov_r(0, 5)
             a.bl(ext.lv_set_bg_color_va)
-            for st_off, st_v in ((24, 0xFF), (272, 6), (232, 2), (242, 6), (252, 6), (262, 2)):
+            for st_off, st_v in ((24, 0xFF), (272, 6), (232, 4), (242, 8), (252, 8), (262, 4)):
                 a.movs(2, 0)
                 a.movs(1, st_v)
                 a.mov_r(0, 5)
                 a.bl(ext.lv_set_bg_color_va + st_off)
-            a.movs(3, 2)
+            a.movs(3, 0)
             a.movs(2, 72)
             a.movs(1, 2)
             a.mov_r(0, 5)
@@ -5752,103 +5838,12 @@ def _plan_it_ext(
             a.bl("refresh_tx16_labels")
             a.pop([4, 5], pc=True)
 
-    # 7b) iT30 Pro 主控全 16 分组 (A..F, 0..9) 翻页引擎 + 2.4G RF send_prop 动态组号映射
+    # 7b) iT30 Pro 主控全 16 分组 (A..F, 0..9) 翻页引擎（RF send_prop 与同步放在尾部次块以避开主池 4KB 限制）
     if tx16_info is not None:
         tx_is_c = (ext.rx_grp_base == 0)
         tx_n_slots = 4 if tx_is_c else 3
         tx_slot0 = 0 if tx_is_c else 1
         tx_n_banks = 4 if tx_is_c else 6
-
-        # (a) cave_tx16_send_prop: 替换 send_prop+12 (6B: it ne; addne r0, #9/#10; strb r0,[r3,#1])
-        #     输入: r0=slot(0..3) 或 0x50(ALL) 或 0x80|wire(直通原生组号0..15), r1=prop, r2=val, r3=tx_buf ([r3]已写 0xA9)
-        a.label("cave_tx16_send_prop")
-        a.cmp_i(0, 0x50)
-        a.bcc16("eq", "txsp_store")
-        a.cmp_i(0, 0x80)
-        a.bcc16("lo", "txsp_slot")
-        a.and_i(0, 0, 0x0F)                  # 0x80|wire -> 直通原生线组号 (0..9, A..F)
-        a.b16("txsp_store")
-        a.label("txsp_slot")
-        if not tx_is_c:
-            # S/N/F/O/L: slot 0 = 机顶 M (wire 0x09)
-            a.cmp_i(0, 0)
-            a.bcc16("ne", "txsp_map")
-            a.movs(0, 9)
-            a.b16("txsp_store")
-            a.label("txsp_map")
-            a.subs_i(0, 1)                   # r0 = 0..2
-        a.push([4, 5], lr=False)
-        a.ldr_lit(4, TX16_RAM_BANK)
-        a.ldrb_i(4, 4, 0)                    # r4 = tx_bank
-        if tx_is_c:
-            a.lsls_i(4, 4, 2)                # bank * 4
-        else:
-            a.lsls_i(5, 4, 1)
-            a.adds_r(4, 4, 5)                # bank * 3
-        a.adds_r(0, 0, 4)                    # idx = bank*N + rel
-        a.adds_i(0, 10)                      # A..F -> 10..15 (0x0A..0x0F), 0..9 -> 16..25 -> 0..9
-        a.and_i(0, 0, 0x0F)
-        a.pop([4, 5], pc=False)
-        a.label("txsp_store")
-        a.strb_i(0, 3, 1)
-        a.b(tx16_info["send_prop_ret_va"])
-
-        # (a2) cave_tx16_fire_sync: 快门/试闪发送 0x50/0xB2 广播引闪帧前，自动补发全部非当前页已开启组(最多16组)的模式与功率
-        if tx16_info.get("fire_b2_bl_va"):
-            a.label("cave_tx16_fire_sync")
-            a.push([0, 1, 2, 4, 5, 6, 7], lr=True)
-            a.ldr_lit(4, TX16_RAM_BASE)
-            a.ldrb_i(0, 4, 1)                # tx_inited
-            a.cmp_i(0, 0)
-            a.bcc16("eq", "txfs_done")
-            a.ldrb_i(5, 4, 0)                # r5 = cur_bank
-            if tx_is_c:
-                a.lsls_i(5, 5, 2)            # r5 = cur_start = bank * 4
-            else:
-                a.lsls_i(0, 5, 1)
-                a.adds_r(5, 5, 0)            # r5 = cur_start = bank * 3
-            a.movs(6, 0)                     # r6 = idx (0..15)
-            a.label("txfs_lp")
-            # 跳过当前页已同步的 tx_n_slots 组: ((idx - cur_start) & 0x0F) < tx_n_slots
-            a.subs_r(0, 6, 5)
-            a.and_i(0, 0, 0x0F)
-            a.cmp_i(0, tx_n_slots)
-            a.bcc16("lo", "txfs_next")
-            a.mov_r(0, 4)
-            a.adds_i(0, 0x10)
-            a.ldrb_idx(7, 0, 6)              # r7 = TX16_RAM_MODE[idx] (0=TTL, 1=M, 2=OFF)
-            a.cmp_i(7, 2)
-            a.bcc16("hs", "txfs_next")
-            # wire_arg = 0x80 | ((idx + 10) & 0x0F)
-            a.mov_r(0, 6)
-            a.adds_i(0, 10)
-            a.and_i(0, 0, 0x0F)
-            a.orr_i(0, 0, 0x80)
-            a.movs(1, 0xB1)                  # prop 0xB1 = group mode
-            a.mov_r(2, 7)
-            a.bl(tx16_info["send_prop_fn_va"])
-            a.movs(0, 0xC8)                  # delay_us(200)
-            a.bl(spec.delay_us)
-            a.cmp_i(7, 1)                    # 仅 M 模式补发 0xBC 功率
-            a.bcc16("ne", "txfs_next")
-            a.mov_r(0, 6)
-            a.adds_i(0, 10)
-            a.and_i(0, 0, 0x0F)
-            a.orr_i(0, 0, 0x80)
-            a.movs(1, 0xBC)                  # prop 0xBC = M power
-            a.mov_r(2, 4)
-            a.adds_i(2, 0x20)
-            a.ldrb_idx(2, 2, 6)              # r2 = TX16_RAM_MPWR[idx]
-            a.bl(tx16_info["send_prop_fn_va"])
-            a.movs(0, 0xC8)
-            a.bl(spec.delay_us)
-            a.label("txfs_next")
-            a.adds_i(6, 1)
-            a.cmp_i(6, 16)
-            a.bcc16("lo", "txfs_lp")
-            a.label("txfs_done")
-            a.pop([0, 1, 2, 4, 5, 6, 7], lr=True)
-            a.b(tx16_info["send_prop_fn_va"])
 
         # (b) refresh_tx16_labels: 刷新顶栏分组页胶囊 + 刷新无线卡片左侧组标文字 (24px 全十六进制字库 + 重新居中对齐防偏歪)
         a.label("refresh_tx16_labels")
@@ -5931,11 +5926,11 @@ def _plan_it_ext(
         a.add_sp(12)
         a.pop([4, 5, 6, 7], pc=True)
 
-        # (c) touch_txbank_cb: 点击顶栏分组页胶囊 -> 保存当前页 -> 切换下一页 -> 载入新页 16 组状态 -> 刷新卡片
+        # (c) touch_txbank_cb: 点击顶栏分组页胶囊 -> 保存当前页 -> 切换下一页 -> 载入新页 16 组状态 -> 先刷新卡片再写组标
         a.label("touch_txbank_cb")
         a.push([4, 5, 6, 7], lr=True)
         a.bl(ext.lv_event_get_code_va)
-        a.cmp_i(0, 4)                        # LV_EVENT_CLICKED == 4
+        a.cmp_i(0, 7)                        # LV_EVENT_CLICKED == 7（抗手指轻抖，稳定触发）
         a.bcc16("ne", "ttb_ret")
         a.ldr_lit(4, TX16_RAM_BASE)
         a.ldrb_i(0, 4, 1)                    # tx_inited
@@ -6014,9 +6009,9 @@ def _plan_it_ext(
         a.cmp_i(7, tx_n_slots)
         a.bcc16("lo", "ttb_ld_lp")
 
-        # 4) 刷新顶栏与卡片组标 + 刷新主屏卡片显示
-        a.bl("refresh_tx16_labels")
+        # 4) 先刷新原厂主屏卡片内容，再覆写 24px 十六进制组标与居中对齐（防止原厂刷新还原 A/B/C 文字）
         a.bl(tx16_info["tx_refresh_va"])
+        a.bl("refresh_tx16_labels")
         a.label("ttb_ret")
         a.pop([4, 5, 6, 7], pc=True)
 
@@ -6112,6 +6107,177 @@ def _plan_it_ext(
         for tk, tv in tx16_info.items():
             syms["tx16_" + tk] = tv
 
+    # 尾部次级汇编块（独立字面量池，彻底规避主洞穴 LDR.W 4KB 偏移限制）：
+    #   1) 全路径 rsb #0x50 查表防下溢安全钳位（彻底消除 1/1024 机顶 IGBT 爆大功率与 Multi/HSS 越界）
+    #   2) iT30Pro 下拉抽屉尾置顶顶栏胶囊（解除点击遮挡）
+    #   3) iT30Pro TX16 RF send_prop 0x50/0xB1/2 全体同步保活 16 组与试闪补发
+    if rsb50_clamp_sites or drw_info is not None or tx16_info is not None:
+        t2_pad = ((len(ext_blob) + 3) & ~3) - len(ext_blob)
+        t2_va = ext.ext_cave_va + len(ext_blob) + t2_pad
+        a2 = _ThumbAsm(t2_va, ext.ext_cave_va + ext.ext_cave_size)
+        for ridx, (rva, rreg) in enumerate(rsb50_clamp_sites):
+            a2.label("rsb50_clamp_%d" % ridx)
+            a2.cmp_i(rreg, 0x50)
+            a2.bcc16("ls", "rsb50_ok_%d" % ridx)
+            a2.movs(rreg, 0x50)
+            a2.label("rsb50_ok_%d" % ridx)
+            a2.raw(bytes.fromhex("c0f15000" if rreg == 0 else "c1f15001"))
+            a2.b(rva + 4)
+
+        if drw_info is not None:
+            a2.label("cave_drw_tail")
+            a2.push([4], lr=True)
+            a2.bl(ext.lv_obj_add_event_cb_va)
+            for ptr_idx, ptr_va in enumerate((EXT_RAM_TKEY_LBL, EXT_RAM_TMODE_LBL, TX16_RAM_LBL)):
+                a2.ldr_lit(4, ptr_va)
+                a2.ldr_i(4, 4, 0)
+                a2.cmp_i(4, 0)
+                a2.bcc16("eq", "drw_nx_%d" % ptr_idx)
+                if lv_is_valid_va:
+                    a2.mov_r(0, 4)
+                    a2.bl(lv_is_valid_va)
+                    a2.cmp_i(0, 0)
+                    a2.bcc16("eq", "drw_nx_%d" % ptr_idx)
+                a2.mov_r(0, 4)
+                a2.ldr_lit(1, 0xFFFFFFFF)
+                a2.bl(drw_info["lv_obj_move_to_index_va"])
+                a2.label("drw_nx_%d" % ptr_idx)
+            a2.pop([4], pc=True)
+
+        if tx16_info is not None:
+            tx_is_c = (ext.rx_grp_base == 0)
+            tx_n_slots = 4 if tx_is_c else 3
+
+            a2.label("tx16_sync_offpage")
+            a2.push([0, 1, 2, 4, 5, 6, 7], lr=True)
+            a2.ldr_lit(4, TX16_RAM_BASE)
+            a2.ldrb_i(0, 4, 1)
+            a2.cmp_i(0, 0)
+            a2.bcc16("eq", "txso_done")
+            a2.ldrb_i(0, 4, 2)
+            a2.cmp_i(0, 0)
+            a2.bcc16("ne", "txso_done")
+            a2.movs(0, 1)
+            a2.strb_i(0, 4, 2)
+            a2.ldrb_i(5, 4, 0)
+            if tx_is_c:
+                a2.lsls_i(5, 5, 2)
+            else:
+                a2.lsls_i(0, 5, 1)
+                a2.adds_r(5, 5, 0)
+            a2.movs(6, 0)
+            a2.label("txso_lp")
+            a2.subs_r(0, 6, 5)
+            a2.and_i(0, 0, 0x0F)
+            a2.cmp_i(0, tx_n_slots)
+            a2.bcc16("lo", "txso_next")
+            a2.mov_r(0, 4)
+            a2.adds_i(0, 0x10)
+            a2.ldrb_idx(7, 0, 6)
+            a2.cmp_i(7, 2)
+            a2.bcc16("hs", "txso_next")
+            a2.mov_r(0, 6); a2.adds_i(0, 10); a2.and_i(0, 0, 0x0F); a2.orr_i(0, 0, 0x80)
+            a2.movs(1, 0xB1)
+            a2.mov_r(2, 7)
+            a2.bl(tx16_info["send_prop_fn_va"])
+            a2.movs(0, 0xC8); a2.bl(spec.delay_us)
+            a2.cmp_i(7, 0)
+            a2.bcc16("eq", "txso_ttl")
+            a2.mov_r(0, 6); a2.adds_i(0, 10); a2.and_i(0, 0, 0x0F); a2.orr_i(0, 0, 0x80)
+            a2.movs(1, 0xBC)
+            a2.mov_r(2, 4); a2.adds_i(2, 0x20); a2.ldrb_idx(2, 2, 6)
+            a2.bl(tx16_info["send_prop_fn_va"])
+            a2.movs(0, 0xC8); a2.bl(spec.delay_us)
+            a2.ldr_lit(0, ext.mode_ram)
+            a2.ldrb_i(0, 0, 0)
+            a2.and_i(0, 0, 3)
+            a2.cmp_i(0, 2)
+            a2.bcc16("ne", "txso_next")
+            a2.mov_r(0, 6); a2.adds_i(0, 10); a2.and_i(0, 0, 0x0F); a2.orr_i(0, 0, 0x80)
+            a2.movs(1, 0xBD)
+            a2.mov_r(2, 4); a2.adds_i(2, 0x30); a2.ldrb_idx(2, 2, 6)
+            a2.bl(tx16_info["send_prop_fn_va"])
+            a2.movs(0, 0xC8); a2.bl(spec.delay_us)
+            a2.b16("txso_next")
+            a2.label("txso_ttl")
+            a2.mov_r(0, 6); a2.adds_i(0, 10); a2.and_i(0, 0, 0x0F); a2.orr_i(0, 0, 0x80)
+            a2.movs(1, 0xB9)
+            a2.mov_r(2, 4); a2.adds_i(2, 0x40); a2.ldrb_idx(2, 2, 6)
+            a2.bl(tx16_info["send_prop_fn_va"])
+            a2.movs(0, 0xC8); a2.bl(spec.delay_us)
+            a2.label("txso_next")
+            a2.adds_i(6, 1)
+            a2.cmp_i(6, 16)
+            a2.bcc16("lo", "txso_lp")
+            a2.movs(0, 0)
+            a2.strb_i(0, 4, 2)
+            a2.label("txso_done")
+            a2.pop([0, 1, 2, 4, 5, 6, 7], pc=True)
+
+            a2.label("cave_tx16_send_prop")
+            a2.cmp_i(0, 0x50)
+            a2.bcc16("ne", "txsp_not50")
+            a2.cmp_i(1, 0xB1)
+            a2.bcc16("ne", "txsp_store")
+            a2.cmp_i(2, 2)
+            a2.bcc16("ne", "txsp_store")
+            a2.push([4], lr=True)
+            a2.ldr_lit(4, TX16_RAM_BASE)
+            a2.ldrb_i(4, 4, 1)
+            a2.cmp_i(4, 0)
+            a2.bcc16("ne", "txsp_alloff_go")
+            a2.pop([4], lr=True)
+            a2.b16("txsp_store")
+            a2.label("txsp_alloff_go")
+            a2.strb_i(0, 3, 1)
+            a2.strb_i(1, 3, 2)
+            a2.strb_i(2, 3, 3)
+            a2.bl(tx16_info["send_prop_tx4_va"])
+            a2.movs(0, 0xC8)
+            a2.bl(spec.delay_us)
+            a2.bl("tx16_sync_offpage")
+            a2.pop([4], pc=True)
+
+            a2.label("txsp_not50")
+            a2.cmp_i(0, 0x80)
+            a2.bcc16("lo", "txsp_slot")
+            a2.and_i(0, 0, 0x0F)
+            a2.b16("txsp_store")
+            a2.label("txsp_slot")
+            if not tx_is_c:
+                a2.cmp_i(0, 0)
+                a2.bcc16("ne", "txsp_map")
+                a2.movs(0, 9)
+                a2.b16("txsp_store")
+                a2.label("txsp_map")
+                a2.subs_i(0, 1)
+            a2.push([4, 5], lr=False)
+            a2.ldr_lit(4, TX16_RAM_BANK)
+            a2.ldrb_i(4, 4, 0)
+            if tx_is_c:
+                a2.lsls_i(4, 4, 2)
+            else:
+                a2.lsls_i(5, 4, 1)
+                a2.adds_r(4, 4, 5)
+            a2.adds_r(0, 0, 4)
+            a2.adds_i(0, 10)
+            a2.and_i(0, 0, 0x0F)
+            a2.pop([4, 5], pc=False)
+            a2.label("txsp_store")
+            a2.strb_i(0, 3, 1)
+            a2.b(tx16_info["send_prop_ret_va"])
+
+            if tx16_info.get("fire_b2_bl_va"):
+                a2.label("cave_tx16_fire_sync")
+                a2.push([0, 1, 2], lr=True)
+                a2.bl("tx16_sync_offpage")
+                a2.pop([0, 1, 2], lr=True)
+                a2.b(tx16_info["send_prop_fn_va"])
+
+        t2_blob, t2_syms = a2.build()
+        ext_blob = ext_blob + (b"\xff" * t2_pad) + t2_blob
+        syms.update(t2_syms)
+
     # 28 B LVGL 回退字库放置：若有 aux_cave_va 则放 aux_cave，否则紧跟 ext_blob 尾部（4B 对齐）
     fb_va = 0
     if ext.car_before_spacer_va and ext.font_menu24_va:
@@ -6193,6 +6359,12 @@ def _plan_it_ext(
             patches.append((
                 _off(lva), lorig4, t32_bw(lva, syms["mp_wrap_%d" % idx]),
                 "M 档脉冲查表 #%d (0x%08X, 叶安全 B.W) 挂钩安全低脉宽表与 1.1/1 (1.6x)" % (idx + 1, lva),
+            ))
+        for ridx, (rva, rreg) in enumerate(rsb50_clamp_sites):
+            orig4 = bytes.fromhex("c0f15000" if rreg == 0 else "c1f15001")
+            patches.append((
+                _off(rva), orig4, t32_bw(rva, syms["rsb50_clamp_%d" % ridx]),
+                "全路径 rsb #0x50 查表防下溢安全钳位 #%d (0x%08X, r%d>0x50->0)" % (ridx + 1, rva, rreg),
             ))
         if od11:
             patches.append((
@@ -6528,6 +6700,14 @@ def _plan_it_ext(
                 t32_bl(scva, syms[tgt_sym]),
                 "主屏 Status_bar 调用点 0x%08X 挂钩独立 KEY/AR/ATK 徽标%s"
                 % (scva, "与 TX16 分组圆角胶囊" if is_tx_caller else ("与触屏快捷切换" if touch else "")),
+            ))
+        if drw_info is not None and "cave_drw_tail" in syms:
+            dva = drw_info["drw_bw_va"]
+            patches.append((
+                _off(dva),
+                t32_bw(dva, ext.lv_obj_add_event_cb_va),
+                t32_bw(dva, syms["cave_drw_tail"]),
+                "下拉抽屉创建尾部 0x%08X 将顶栏 KEY/MODE/TX16 胶囊置顶 (lv_obj_move_to_index -1)，解除点击遮挡" % dva,
             ))
 
     if tx16_info is not None and "cave_tx16_send_prop" in syms:
@@ -8520,7 +8700,7 @@ def _verify_it_ext(
                 ev_cbs[_uc.reg_read(UC_ARM_REG_R0)] = _uc.reg_read(UC_ARM_REG_R1) & ~1
                 lv_calls[0] += 1
             elif addr == ext.lv_event_get_code_va:
-                _uc.reg_write(UC_ARM_REG_R0, 4)
+                _uc.reg_write(UC_ARM_REG_R0, 7)
             elif addr == align_to_va and align_to_va:
                 sp = _uc.reg_read(UC_ARM_REG_SP)
                 y_ofs = struct.unpack_from("<i", bytes(_uc.mem_read(sp, 4)), 0)[0]
@@ -8704,6 +8884,118 @@ def _verify_it_ext(
                 and wires_seen == set(range(16)) and tx_refreshes[0] == tx_n_banks,
                 "Unicorn TX16 全 16 组圆角胶囊与对齐闭环: 翻页=%s, 24px+居中对齐=%s, 16组RF映射=%d/16"
                 % ("->".join(want_banks), init_fonts_ok and init_align_ok and align_each_ok, len(wires_seen)),
+            )
+
+            # 6d) 验证 cave_drw_tail 置顶全部顶栏胶囊（解除下拉抽屉点击遮挡）
+            if "cave_drw_tail" in syms:
+                drw_info_v = _detect_it30_drawer_hook(payload, ext)
+                if drw_info_v is None:
+                    # payload 已打补丁，直接从 sig_mv 找 lv_obj_move_to_index
+                    sig_mv = bytes.fromhex("70b506460c00")
+                    mv_va_v = 0
+                    p_mv = 0
+                    while True:
+                        k_mv = payload.find(sig_mv, p_mv)
+                        if k_mv < 0:
+                            break
+                        if payload[k_mv + 7] == 0xD5:
+                            mv_va_v = BASE + k_mv
+                            break
+                        p_mv = k_mv + 2
+                else:
+                    mv_va_v = drw_info_v["lv_obj_move_to_index_va"]
+                mv_calls: list[tuple[int, int]] = []
+                if mv_va_v:
+                    def h_mv(_uc, _addr, _sz, _u):
+                        mv_calls.append((_uc.reg_read(UC_ARM_REG_R0), _uc.reg_read(UC_ARM_REG_R1)))
+                        _uc.reg_write(UC_ARM_REG_PC, _uc.reg_read(UC_ARM_REG_LR))
+                    uc.hook_add(UC_HOOK_CODE, h_mv, begin=mv_va_v, end=mv_va_v)
+                    uc.reg_write(UC_ARM_REG_R0, 0x20006200)
+                    uc.reg_write(UC_ARM_REG_R1, 0x0800ED91)
+                    uc.reg_write(UC_ARM_REG_R2, 0)
+                    uc.reg_write(UC_ARM_REG_R3, 0)
+                    uc.reg_write(UC_ARM_REG_LR, st | 1)
+                    uc.emu_start(syms["cave_drw_tail"] | 1, st, count=2000)
+                tx_key_obj = struct.unpack_from("<I", bytes(uc.mem_read(EXT_RAM_TKEY_LBL, 4)), 0)[0]
+                tx_mode_obj = struct.unpack_from("<I", bytes(uc.mem_read(EXT_RAM_TMODE_LBL, 4)), 0)[0]
+                want_fg = [(tx_key_obj, 0xFFFFFFFF), (tx_mode_obj, 0xFFFFFFFF), (tx_lbl, 0xFFFFFFFF)] if touch else [(tx_key_obj, 0xFFFFFFFF), (tx_lbl, 0xFFFFFFFF)]
+                check(
+                    mv_calls == want_fg,
+                    "Unicorn 抽屉尾置顶顶栏胶囊 (防点击遮挡): move_to_index(-1) 调用 %d/%d 个胶囊"
+                    % (len(mv_calls), len(want_fg)),
+                )
+
+            # 6e) 验证 send_prop(0x50, 0xB1, 2) 全体关闭后立即自动补发非当前页活跃组 (M/TTL 全 16 组引闪闭环)
+            uc_rf, st_rf, _ = _make_uc(payload)
+            rf_pkts: list[tuple[int, int, int]] = []
+            tx_buf_va = struct.unpack_from("<I", payload, _off(tx16_info["send_prop_a9_va"] + 6 + 24))[0] if False else 0
+            # 直接读 send_prop 里的 tx_buf 字面量
+            sp_off = _off(tx16_info["send_prop_fn_va"])
+            ldr_hw = struct.unpack_from("<H", payload, sp_off + 18)[0]  # ldr r3, [pc, #imm]
+            lit_ea = (((tx16_info["send_prop_fn_va"] + 18 + 4) & ~3) + ((ldr_hw & 0xFF) << 2))
+            tx_buf_va = struct.unpack_from("<I", payload, _off(lit_ea))[0]
+            tx4_va = tx16_info["send_prop_tx4_va"]
+
+            def h_rf(_uc, addr, _sz, _u):
+                if addr == tx4_va:
+                    b = bytes(_uc.mem_read(tx_buf_va, 4))
+                    rf_pkts.append((b[1], b[2], b[3]))
+                _uc.reg_write(UC_ARM_REG_PC, _uc.reg_read(UC_ARM_REG_LR))
+
+            for stub in (tx4_va, spec.delay_us):
+                uc_rf.hook_add(UC_HOOK_CODE, h_rf, begin=stub, end=stub)
+            # 预设：当前在 Bank 0，但 Bank 1 (D=idx3 M 0x32, E=idx4 TTL 0x1B) 和 Bank 2 (0=idx6 M 0x64) 均已开启
+            uc_rf.mem_write(TX16_RAM_BASE, bytes(0x60))
+            uc_rf.mem_write(TX16_RAM_BANK, b"\x00")
+            uc_rf.mem_write(TX16_RAM_INIT, b"\x01")
+            uc_rf.mem_write(TX16_RAM_MODE, bytes([2] * 16))
+            uc_rf.mem_write(TX16_RAM_MODE + 3, b"\x01")   # D (wire 0x0D) = M
+            uc_rf.mem_write(TX16_RAM_MPWR + 3, b"\x32")
+            uc_rf.mem_write(TX16_RAM_MODE + 4, b"\x00")   # E (wire 0x0E) = TTL
+            uc_rf.mem_write(TX16_RAM_TTL + 4, b"\x1B")
+            uc_rf.mem_write(TX16_RAM_MODE + 6, b"\x01")   # 0 (wire 0x00) = M 1/1024
+            uc_rf.mem_write(TX16_RAM_MPWR + 6, b"\x64")
+            uc_rf.reg_write(UC_ARM_REG_R0, 0x50)
+            uc_rf.reg_write(UC_ARM_REG_R1, 0xB1)
+            uc_rf.reg_write(UC_ARM_REG_R2, 2)
+            uc_rf.reg_write(UC_ARM_REG_LR, st_rf | 1)
+            uc_rf.emu_start(tx16_info["send_prop_fn_va"] | 1, st_rf, count=8000)
+            # 期望：首帧 (0x50,0xB1,2)，紧接着补发 D(0x0D) M+0x32、E(0x0E) TTL+0x1B、0(0x00) M+0x64（C 版 slot0..3=A..D，D在当前页跳过）
+            want_pkts = [(0x50, 0xB1, 2)]
+            if not tx_is_c:
+                want_pkts.extend([(0x0D, 0xB1, 1), (0x0D, 0xBC, 0x32)])
+            want_pkts.extend([(0x0E, 0xB1, 0), (0x0E, 0xB9, 0x1B), (0x00, 0xB1, 1), (0x00, 0xBC, 0x64)])
+            check(
+                rf_pkts == want_pkts and uc_rf.mem_read(TX16_RAM_BASE + 2, 1)[0] == 0,
+                "Unicorn TX16 全体同步 0x50/0xB1/2 自动保留全 16 组活跃灯: 发射 %d 帧 (防重入锁已释放)" % len(rf_pkts),
+            )
+
+    # 6f) 验证所有 rsb #0x50 查表防下溢安全钳位（彻底杜绝 1/1024 偶发爆大功率）
+    if u1024:
+        rsb_syms = sorted((k, v) for k, v in syms.items() if k.startswith("rsb50_clamp_"))
+        if rsb_syms:
+            uc_rsb, _st_r, _ = _make_uc(payload)
+            rsb_ok = True
+            for rname, rva_c in rsb_syms:
+                # 读 trampoline 内第 1 条 cmp r0/r1, #0x50 判断寄存器号及尾部 b.w 返回目标
+                h0 = struct.unpack_from("<H", payload, _off(rva_c))[0]
+                rreg = (h0 >> 8) & 7
+                # rsb50_clamp 共 14 B: [0..9] 指令 + [10..13] b.w target
+                hb1, hb2 = struct.unpack_from("<HH", payload, _off(rva_c) + 10)
+                s_b = (hb1 >> 10) & 1; j1_b = (hb2 >> 13) & 1; j2_b = (hb2 >> 11) & 1
+                imm_b = (s_b << 24) | ((~(j1_b ^ s_b) & 1) << 23) | ((~(j2_b ^ s_b) & 1) << 22) | ((hb1 & 0x3FF) << 12) | ((hb2 & 0x7FF) << 1)
+                if s_b:
+                    imm_b -= (1 << 25)
+                ret_va = (rva_c + 10) + 4 + imm_b
+                reg_id = UC_ARM_REG_R0 if rreg == 0 else UC_ARM_REG_R1
+                for mp_in, want_out in ((0x00, 0x50), (0x50, 0x00), (0x5A, 0x00), (0x64, 0x00)):
+                    uc_rsb.reg_write(reg_id, mp_in)
+                    uc_rsb.emu_start(rva_c | 1, ret_va, count=30)
+                    if (uc_rsb.reg_read(reg_id) & 0xFFFFFFFF) != want_out:
+                        rsb_ok = False
+            check(
+                rsb_ok,
+                "Unicorn 全路径 rsb #0x50 查表防下溢钳位 (%d 处含机顶 IGBT 比较器): 1/1024(0x64)->索引0 (零爆大功率)" % len(rsb_syms),
             )
 
     # 索尼 MI 热靴协议防越界钳位 + 回波保护 Unicorn 全路径验证（iT30Pro-S / iT32 / iT32_WZ）

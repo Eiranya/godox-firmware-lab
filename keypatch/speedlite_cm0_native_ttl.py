@@ -1087,7 +1087,8 @@ def verify_native_ttl(
         uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
         uc.mem_map(0x08000000, 0x20000)
         uc.mem_map(0x20000000, 0x10000)
-        uc.mem_map(0x40000000, 0x10000000)
+        uc.mem_map(0x40000000, 0x30000)
+        uc.mem_map(0x48000000, 0x4000)
         uc.mem_write(BASE, img)
         uc.mem_write(UC_SENT, b"\xfe\xe7")
         return uc

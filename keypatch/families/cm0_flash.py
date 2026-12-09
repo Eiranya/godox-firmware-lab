@@ -439,6 +439,10 @@ class AntiReplaySpec:
     tx_send2_delay_addr: int = 0
     tx_cave_addr: int = 0
     tx_cave_size: int = 0
+    tx_buf_addr: int = 0x200001F3
+    tx_send4_entry: int = 0
+    tx_send2_entry: int = 0
+    tx_extra_stubs: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -607,10 +611,17 @@ def _build_mx_gpio_compact_code(g: MxGpioCompactSpec) -> bytes:
     a.emit(t_adds_reg(0, 1, 6))                        # r0 = GPIOx
     a.emit(t_lsrs_imm(2, 7, 3))
     a.emit(t_movs_imm(3, 3))
-    a.emit(t_ands(2, 3))                               # mode_idx (0, 1, 2)
+    a.emit(t_ands(2, 3))                               # mode_idx (0, 1, 2=IT_FALLING, 3=AF_PP)
+    has_af_pp = any(m == 3 for _, _, m, _, _ in g.gpio_inits)
     a.emit(t_cmp_imm(2, 2))
-    a.branch("bne", "m_ok")
+    a.branch("bne", "m_chk3" if has_af_pp else "m_ok")
     a.ldr_pc(2, "lit_it_fall")                         # 0x10210000
+    if has_af_pp:
+        a.branch("b", "m_ok")
+        a.label("m_chk3")
+        a.emit(t_cmp_imm(2, 3))
+        a.branch("bne", "m_ok")
+        a.emit(t_movs_imm(2, 2))                       # GPIO_MODE_AF_PP (0x2)
     a.label("m_ok")
     a.emit(t_str_sp(2, 4))                             # Mode
     a.emit(t_lsrs_imm(2, 7, 5))                        # pull (0..2)
@@ -633,9 +644,8 @@ def _build_mx_gpio_compact_code(g: MxGpioCompactSpec) -> bytes:
         a.bl(g.nvic_set_prio_fn)
         a.emit(t_movs_imm(0, irq))
         a.bl(g.nvic_enable_fn)
-    else:
-        # 连续区间或短列表循环
-        assert list(g.nvic_irqs) == list(range(g.nvic_irqs[0], g.nvic_irqs[-1] + 1))
+    elif list(g.nvic_irqs) == list(range(g.nvic_irqs[0], g.nvic_irqs[-1] + 1)):
+        # 连续区间循环
         a.emit(t_movs_imm(4, g.nvic_irqs[0]))
         a.label("nv_lp")
         a.emit(t_movs_imm(2, 0))
@@ -647,6 +657,15 @@ def _build_mx_gpio_compact_code(g: MxGpioCompactSpec) -> bytes:
         a.emit(t_adds_imm8(4, 1))
         a.emit(t_cmp_imm(4, g.nvic_irqs[-1] + 1))
         a.branch("bne", "nv_lp")
+    else:
+        # 非连续短列表（如 IRQ 5, 7）直接展开
+        for irq in g.nvic_irqs:
+            a.emit(t_movs_imm(2, 0))
+            a.emit(t_movs_imm(1, 0))
+            a.emit(t_movs_imm(0, irq))
+            a.bl(g.nvic_set_prio_fn)
+            a.emit(t_movs_imm(0, irq))
+            a.bl(g.nvic_enable_fn)
     a.emit(t_add_sp(20))
     a.emit(t_pop(0xF0, pc=True))
 
@@ -660,7 +679,7 @@ def _build_mx_gpio_compact_code(g: MxGpioCompactSpec) -> bytes:
         assert 0 <= port <= 7 and 0 <= pin <= 0xFFFF and val in (0, 1)
         a.emit(struct.pack("<HBB", pin, port, val))
     for port, pin, mode_idx, pull, speed in g.gpio_inits:
-        assert 0 <= port <= 7 and 0 <= mode_idx <= 2 and 0 <= pull <= 2 and 0 <= speed <= 3
+        assert 0 <= port <= 7 and 0 <= mode_idx <= 3 and 0 <= pull <= 2 and 0 <= speed <= 3
         packed = port | (mode_idx << 3) | (pull << 5)
         a.emit(struct.pack("<HBB", pin, packed, speed))
     a.align4()
@@ -1468,7 +1487,8 @@ def create_uc(image: bytes, base: int = BASE, stubs: dict[int, Callable] | None 
     mu = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
     mu.mem_map(UC_ROM, UC_ROM_SIZE)
     mu.mem_map(UC_RAM, UC_RAM_SIZE)
-    mu.mem_map(UC_PERIPH_BASE, UC_PERIPH_SIZE)
+    mu.mem_map(0x40000000, 0x30000)
+    mu.mem_map(0x48000000, 0x4000)
     mu.mem_write(base, image)
     # 放无限循环哨兵 `b .` (0xE7FE)
     mu.mem_write(UC_SENTINEL, b"\xfe\xe7")
@@ -2162,10 +2182,12 @@ def verify_antireplay(
         if ok_cfn3 else f"C.Fn 3 态切换异常: 1->2=({after_12[sw]}, {rm_12}), 2->1=({sw_after_21}, {rm_21})",
     ))
 
-    # 7) 可选 Master TX 12B SPECK 封包 + TX->RX 真机闭环互通验证（TT350P）
+    # 7) 可选 Master TX 12B SPECK 封包 + TX->RX 真机闭环互通验证（TT350P / V860II-N G3）
     if ar.write_fifo_fn and ar.tx_send4_bl_addr:
         tx_id = int(opts.get("tx_id", 0)) & 0x03
-        tx_buf = 0x200001F3  # TT350P 奇地址发送缓冲
+        tx_buf = ar.tx_buf_addr
+        tx4_entry = ar.tx_send4_entry or (ar.tx_send4_bl_addr - 6)
+        tx2_entry = ar.tx_send2_entry or (ar.tx_send2_bl_addr - 6)
         tx_frames: list[bytes] = []
         tx_dly: list[int] = []
 
@@ -2174,25 +2196,33 @@ def verify_antireplay(
             n = uc.reg_read(UC_ARM_REG_R1)
             tx_frames.append(bytes(uc.mem_read(src, n)))
 
+        tx_stubs = {
+            ar.write_fifo_fn: _wfifo,
+            spec.write_cmd: lambda uc: None,
+            spec.delay_us: lambda uc: tx_dly.append(uc.reg_read(UC_ARM_REG_R0)),
+        }
+        for est in ar.tx_extra_stubs:
+            tx_stubs[est] = lambda uc: None
+
         # Send4B (0xA9) & Send2B (0xD5)
         st_tx = bytearray(40)
         mu_tx4 = run_uc_call(
-            patched, ar.tx_send4_bl_addr - 6,  # 0x0800C7A4
+            patched, tx4_entry,
             ram_init={
                 spec.key_flag_addr: b"\x02", ar.ch_addr: bytes([ch_test]), ar.id_addr: bytes([id_test]),
                 ar.state_addr: bytes(st_tx), tx_buf: p_pwr,
             },
-            stubs={ar.write_fifo_fn: _wfifo, spec.write_cmd: lambda uc: None, spec.delay_us: lambda uc: tx_dly.append(uc.reg_read(UC_ARM_REG_R0))},
+            stubs=tx_stubs,
             base=spec.base,
         )
         st_tx = bytearray(mu_tx4.mem_read(ar.state_addr, 40))
         mu_tx2 = run_uc_call(
-            patched, ar.tx_send2_bl_addr - 6,  # 0x0800C7C8
+            patched, tx2_entry,
             ram_init={
                 spec.key_flag_addr: b"\x02", ar.ch_addr: bytes([ch_test]), ar.id_addr: bytes([id_test]),
                 ar.state_addr: bytes(st_tx), tx_buf: b"\xD5\x09\xAA\xBB",
             },
-            stubs={ar.write_fifo_fn: _wfifo, spec.write_cmd: lambda uc: None, spec.delay_us: lambda uc: tx_dly.append(uc.reg_read(UC_ARM_REG_R0))},
+            stubs=tx_stubs,
             base=spec.base,
         )
         u4 = antireplay.unpack_secure_frame(key, tx_frames[0], channel=ch_test + 1, rf_id=id_test) if len(tx_frames) >= 1 else {"ok": False}

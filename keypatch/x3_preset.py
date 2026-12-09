@@ -705,7 +705,7 @@ def build_preset_injection(spec, preset_page_id: int = 16) -> tuple[bytes, dict]
     # -------------------------------------------------------------------------
     a.label("preset_page_cb")
     a.push(0xF8, lr=True)                 # push {r3..r7, lr} (24B)
-    a.ldrb(1, 0, 8); a.cmp_imm(1, 4); a.bne_far("pcb_ret")  # LV_EVENT_SHORT_CLICKED == 4
+    a.ldrb(1, 0, 8); a.cmp_imm(1, 7); a.bne_far("pcb_ret")  # LV_EVENT_CLICKED == 7（触屏与滚轮按压均稳定单次触发）
     _emit_addr(a, 1, spec.ui_busy_ram)
     a.ldrb(1, 1, 0xB); a.cmp_imm(1, 0); a.bne_far("pcb_ret")
     a.ldr(4, 0, 0x0C)                     # r4 = e->user_data
@@ -1361,11 +1361,17 @@ def verify_preset_suite(spec, patched: bytes, preset_page_id: int = 16) -> list[
         ui_ok = False
         ui_det.append("page txts=%r" % (txts,))
 
-    # 3d) preset_page_cb：选中 Slot 0 -> 点 Load -> 恢复并调用 ret_main(0)
+    # 3d) preset_page_cb(LV_EVENT_CLICKED=7)：选中 Slot 0 -> 点 Load -> 恢复并调用 ret_main(0)，且确认 SHORT_CLICKED(4) 不重复触发
     uc.mem_write(spec.ui_busy_ram + 0xB, b"\x00")
-    uc.mem_write(ev_a, struct.pack("<IIII", 0, 0, 4, 0))  # uid=0 (Slot 0)
+    uc.mem_write(PRESET_STATE_RAM, bytes([5]))
+    uc.mem_write(ev_a, struct.pack("<IIII", 0, 0, 4, 0))  # code=4 不应重复触发
     call(lo["preset_page_cb"], ev_a)
-    uc.mem_write(ev_a, struct.pack("<IIII", 0, 0, 4, 9))  # uid=9 (Load)
+    if uc.mem_read(PRESET_STATE_RAM, 1)[0] != 5:
+        ui_ok = False
+        ui_det.append("cb double-fire on code=4")
+    uc.mem_write(ev_a, struct.pack("<IIII", 0, 0, 7, 0))  # uid=0 (Slot 0, LV_EVENT_CLICKED=7)
+    call(lo["preset_page_cb"], ev_a)
+    uc.mem_write(ev_a, struct.pack("<IIII", 0, 0, 7, 9))  # uid=9 (Load)
     state["ret_main_cnt"] = 0
     call(lo["preset_page_cb"], ev_a)
     if uc.mem_read(PRESET_STATE_RAM, 1)[0] != 0 or state["ret_main_cnt"] != 1:

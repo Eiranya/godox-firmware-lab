@@ -616,12 +616,18 @@ def make_device_info(spec: dict) -> dict:
     }
     if dev_id == "ad600m":
         warn = (
-            "高危变砖警告：2021 年后改版主板的 AD600BM / AD600M 已改用 Godox G3 刷写且官方从未公开该版原厂固件。"
-            "若 Godox G1 无法识别你的设备（仅 G3 显示「设备已连接」），千万不要刷任何固件，否则无备份可救砖将永久报废！"
-            "本补丁仅限 Godox G1 可正常识别的老主板。"
+            "高危变砖警告：2021 年后改版主板的 AD600BM / AD600M 已改用 Godox G3（STM32F0，.bin 固件）刷写。"
+            "若 Godox G1 无法识别你的设备（仅 G3 显示「设备已连接」），切勿刷入本 G1 (.fri) 固件！"
+            "请改选本工坊的「Godox AD600BM (G3)」(ad600bm_g3 / AD600BM_V1.3.bin) 专用补丁，并通过内置 G3 刷机台刷入。"
+            "本 .fri 补丁仅限 Godox G1 可正常识别的老主板。"
         )
         info["danger_warning"] = warn
-        info["notes"] = "【高危警告：G1 识别不到千万别刷，21年后 G3 主板误刷必变砖】" + notes
+        info["notes"] = "【高危警告：仅限 G1 老主板，G3 新主板请改选 AD600BM (G3)】" + notes
+    elif dev_id == "v860iin":
+        info["danger_warning"] = (
+            "主板版本提示：本 .fri 补丁仅适用于 Godox G1 老主板（ATxmega）。"
+            "若你的 V860II-N 为 G3 新主板（STM32F0 / V2.0 .bin 固件），请改选「Godox V860II-N (G3)」(v860iin_g3)，切勿跨代混刷。"
+        )
     elif dev_id == "ad600":
         info["danger_warning"] = (
             "刷写前请务必确认 Godox G1 能正常识别设备；若 G1 无法识别（仅 G3 连接），请勿强行刷写。"

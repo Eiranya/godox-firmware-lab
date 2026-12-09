@@ -971,7 +971,7 @@ class SimApiFullTest(unittest.TestCase):
         # 4) /api/firmware/status + /api/ble/* + /api/usbc/* 联调
         st, fws, _, _ = http_req(self.port, "/api/firmware/status")
         self.assertEqual(st, 200)
-        self.assertEqual(fws["total"], 122)
+        self.assertEqual(fws["total"], 124)
         self.assertEqual(fws["fetchable"], 121)
         st, bl, _, _ = http_req(
             self.port, "/api/ble/lights", "POST",

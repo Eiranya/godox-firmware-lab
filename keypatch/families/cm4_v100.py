@@ -5323,6 +5323,125 @@ def _build_luxmaster_ext(
 # 完整补丁表汇编与公共 apply()
 # ===========================================================================
 
+def _find_speedlight_03ev_slider_patches(
+    pay: bytes,
+    ext_sl: SpeedlightExtSpec,
+) -> list[tuple[int, bytes, bytes, str]]:
+    """自动定位全部 11 款触屏灯（V100×5 / V480×5 / V1mid N）0.3 EV 触屏功率滑块 32 处补丁点。
+
+    修复：原 unlock_1024 仅放宽了 0.1 EV 步进支路（0x50 -> 0x64），遗漏了出厂默认的 0.3 EV
+    触屏滑块支路（仍按 0x18 = 24 步钳位与反转，并按 0x51 刷新黄色进度条），导致拖动功率滑块时
+    在 >= 1/4 档位（步骤 >= 24）立即被钳位回 1/1 (0x00) 且进度条停留在 81/101。
+    本函数兼容原厂与已打补丁镜像（幂等），供 apply 与 verify/_unpatch_payload 共用。
+    """
+    seen = {va for va, _, _, _ in ext_sl.imm_patches}
+    r18_vas: list[int] = []
+    lo_scan = 0x08014000 - BASE
+    hi_scan = min(len(pay) - 4, 0x08020000 - BASE)
+    for off in range(lo_scan, hi_scan, 2):
+        h1, h2 = struct.unpack_from("<HH", pay, off)
+        if (h1 & 0xFFF0) == 0xF1C0 and (h2 & 0xF0FF) in (0x0018, 0x001E):
+            imm = h2 & 0xFF
+            if off >= 6 and pay[off - 6:off] == bytes([imm, 0x29, 0x88, 0xBF, imm, 0x21]):
+                r18_vas.append(BASE + off)
+    if len(r18_vas) != 3:
+        raise ValueError("0.3 EV 触屏滑块锚点数量异常: %d (%r)" % (len(r18_vas), [hex(x) for x in r18_vas]))
+
+    patches: list[tuple[int, bytes, bytes, str]] = []
+    for idx, rva in enumerate(r18_vas):
+        win_lo = rva - (0x168 if idx == 0 else 0x80)
+        win_hi = rva + 0x50
+        off = win_lo - BASE
+        end = win_hi - BASE
+        while off < end:
+            va = BASE + off
+            h1 = struct.unpack_from("<H", pay, off)[0]
+            if (h1 & 0xF800) in (0xE800, 0xF000, 0xF800) and off + 4 <= end:
+                h2 = struct.unpack_from("<H", pay, off + 2)[0]
+                if va not in seen:
+                    if (h1 & 0xFFF0) == 0xF1C0 and (h2 & 0xF0FF) in (0x0018, 0x001E):
+                        patches.append((
+                            va,
+                            struct.pack("<HH", h1, (h2 & 0xFF00) | 0x18),
+                            struct.pack("<HH", h1, (h2 & 0xFF00) | 0x1E),
+                            "unlock_1024 0.3EV 触屏滑块反转上限 0x18 -> 0x1E (slider03_rsb18->1e)",
+                        ))
+                        seen.add(va)
+                    elif (h1 & 0xFFF0) == 0xF1B0 and h2 in (0x0F18, 0x0F1E):
+                        patches.append((
+                            va,
+                            struct.pack("<HH", h1, 0x0F18),
+                            struct.pack("<HH", h1, 0x0F1E),
+                            "unlock_1024 0.3EV 触屏滑块边界比较 0x18 -> 0x1E (slider03_cmpw18->1e)",
+                        ))
+                        seen.add(va)
+                    elif (h1 & 0xFFF0) == 0xF1C0 and (h2 & 0xF0FF) in (0x0051, 0x0065):
+                        patches.append((
+                            va,
+                            struct.pack("<HH", h1, (h2 & 0xFF00) | 0x51),
+                            struct.pack("<HH", h1, (h2 & 0xFF00) | 0x65),
+                            "unlock_1024 0.3EV 触屏进度条映射 0x51 -> 0x65 (slider03_bar_rsb51->65)",
+                        ))
+                        seen.add(va)
+                off += 4
+            else:
+                if va not in seen:
+                    op = h1 >> 11
+                    imm = h1 & 0xFF
+                    if op in (0b00100, 0b00101) and imm in (0x18, 0x1E):
+                        patches.append((
+                            va,
+                            struct.pack("<H", (h1 & 0xFF00) | 0x18),
+                            struct.pack("<H", (h1 & 0xFF00) | 0x1E),
+                            "unlock_1024 0.3EV 触屏滑块上限 0x18 -> 0x1E (slider03_u16_18->1e)",
+                        ))
+                        seen.add(va)
+                    elif idx == 0 and h1 in (0x2150, 0x2164) and off >= 4 and pay[off - 4:off] == bytes.fromhex("ff2904bf"):
+                        patches.append((
+                            va,
+                            b"\x50\x21",
+                            b"\x64\x21",
+                            "unlock_1024 触屏滑块 0xFF 默认下限 0x50 -> 0x64 (slider03_ff_def50->64)",
+                        ))
+                        seen.add(va)
+                off += 2
+
+    bar_r8_vas = [va for va, orig, _, _ in ext_sl.imm_patches if orig == bytes.fromhex("4ff05008")]
+    if len(bar_r8_vas) != 1:
+        raise ValueError("0.3 EV 进度条初始化锚点异常: %r" % bar_r8_vas)
+    s_lo = bar_r8_vas[0]
+    s_hi = s_lo + 0x390
+    off = s_lo - BASE
+    end = s_hi - BASE
+    while off < end:
+        va = BASE + off
+        h1 = struct.unpack_from("<H", pay, off)[0]
+        if (h1 & 0xF800) in (0xE800, 0xF000, 0xF800) and off + 4 <= end:
+            h2 = struct.unpack_from("<H", pay, off + 2)[0]
+            if va not in seen and h1 == 0xF04F and (h2 & 0xF0FF) in (0x0018, 0x001E):
+                patches.append((
+                    va,
+                    struct.pack("<HH", h1, (h2 & 0xFF00) | 0x18),
+                    struct.pack("<HH", h1, (h2 & 0xFF00) | 0x1E),
+                    "unlock_1024 0.3EV 进度条最大步数 0x18 -> 0x1E (bar_sb_18->1e)",
+                ))
+                seen.add(va)
+            off += 4
+        else:
+            if va not in seen and h1 in (0x2218, 0x221E, 0x2818, 0x281E):
+                patches.append((
+                    va,
+                    struct.pack("<H", (h1 & 0xFF00) | 0x18),
+                    struct.pack("<H", (h1 & 0xFF00) | 0x1E),
+                    "unlock_1024 0.3EV 滑块范围设定 0x18 -> 0x1E (bar03_18->1e)",
+                ))
+                seen.add(va)
+            off += 2
+    if len(patches) != 32:
+        raise ValueError("0.3 EV 触屏滑块补丁数应为 32，实际 %d" % len(patches))
+    return patches
+
+
 def _patch_entries(
     spec: FamilySpec,
     key: int,
@@ -5398,6 +5517,7 @@ def _patch_entries(
     if spec.ext_sl is not None:
         ext_blob, ext_labels, ext_patches = _build_speedlight_ext(spec, key, eff_opts)
         if eff_opts.get("unlock_1024", False) and payload_in is not None:
+            ext_patches.extend(_find_speedlight_03ev_slider_patches(payload_in, spec.ext_sl))
             for orig_s, new_s, desc_s in (
                 (b"1/256\x00\x00\x00", b"1/1024\x00\x00", "主菜单功率步进摘要 1/256 -> 1/1024"),
                 (b"1/256\n2.0\x00\x00\x00", b"1/1024\n0.0\x00\x00", "主菜单类型/步进滚轮 1/256\\n2.0 -> 1/1024\\n0.0"),
@@ -6236,6 +6356,44 @@ def _verify_speedlight_ext(
             mu_den = struct.unpack_from("<H", u_mr.mem_read(ext.multi_render_disp_ram + ext.multi_render_denom_off, 2), 0)[0]
             check(mu_den == 1024 and mr_f[0] == ext.denom_big1024_font,
                   "Multi_render(0x64) 分母=%d 且切换紧凑字库 (w=%dpx)" % (mu_den, w_big1024))
+
+            # 0.3 EV 触屏滑块实跑回归验证（防拖动回弹至 1/1，且进度条范围对齐 1..101）
+            s03_patches = _find_speedlight_03ev_slider_patches(payload, ext)
+            cb1_rsb18 = [va for va, _o, _n, d in s03_patches if "slider03_rsb18" in d][0]
+            cb1_bar51 = [va for va, _o, _n, d in s03_patches if "slider03_bar_rsb51" in d][0]
+            cb1_entry = cb1_rsb18 - 0x158
+            cb1_end = cb1_bar51 + 6
+            # 解析 cb1 入口 PC-relative 字面量得到 m_arr 与 step_mode 地址
+            h_m = struct.unpack_from("<H", payload, _off(cb1_entry))[0]
+            h_s = struct.unpack_from("<H", payload, _off(cb1_entry + 0x0C))[0]
+            m_arr_va = struct.unpack_from("<I", payload, _off(((cb1_entry + 4) & ~3) + ((h_m & 0xFF) << 2)))[0]
+            step_m_va = struct.unpack_from("<I", payload, _off(((cb1_entry + 0x0C + 4) & ~3) + ((h_s & 0xFF) << 2)))[0]
+
+            def run_slider03_drag(start_pwr: int, prev_sl: int, new_sl: int) -> tuple[int, int]:
+                us = _uc_create(spec, payload)
+                us.mem_write(m_arr_va, bytes([start_pwr]))
+                us.mem_write(step_m_va, b"\x01")          # 0.3 EV 默认步进
+                us.mem_write(0x20032000, bytes([prev_sl]))
+                us.mem_write(0x20032100 + 0x17, bytes([prev_sl]))
+                us.reg_write(UC_ARM_REG_R0, 0)
+                us.reg_write(UC_ARM_REG_R2, new_sl)
+                us.reg_write(UC_ARM_REG_R5, 0x20032000)
+                us.reg_write(UC_ARM_REG_R7, 0x20032100)
+                us.emu_start(cb1_entry | 1, cb1_end, 0, 500)
+                return us.mem_read(m_arr_va, 1)[0], us.reg_read(UC_ARM_REG_R4)
+
+            p_dn, b_dn = run_slider03_drag(0x00, 0x1E, 0x1D)   # 1/1 下拉 1 档 -> 1/2+0.7 (0x03), bar=98
+            p_mid, b_mid = run_slider03_drag(0x1E, 0x15, 0x16) # 1/8 上拉 1 档 -> 1/8+0.3 (0x1B), bar=74
+            p_hi, b_hi = run_slider03_drag(0x14, 0x18, 0x19)   # 1/4 上拉 1 档 -> 1/4+0.3 (0x11), bar=84 (原 bug 会回弹至 0x00!)
+            p_lo, b_lo = run_slider03_drag(0x64, 0x00, 0x01)   # 1/1024 上拉 1 档 -> 1/1024+0.3 (0x61), bar=4
+            check(
+                (p_dn, b_dn) == (0x03, 0x62)
+                and (p_mid, b_mid) == (0x1B, 0x4A)
+                and (p_hi, b_hi) == (0x11, 0x54)
+                and (p_lo, b_lo) == (0x61, 0x04),
+                "0.3EV 触屏滑块回归(防回弹1/1): 1/1-0.3=(%#x,%d) 1/8+0.3=(%#x,%d) 1/4+0.3=(%#x,%d) 1/1024+0.3=(%#x,%d)"
+                % (p_dn, b_dn, p_mid, b_mid, p_hi, b_hi, p_lo, b_lo),
+            )
 
         if od11:
             from unicorn.arm_const import UC_ARM_REG_R10

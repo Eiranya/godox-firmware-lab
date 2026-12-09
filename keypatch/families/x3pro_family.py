@@ -1075,6 +1075,19 @@ _X3PRO_MIN_POWER_MAP: dict[str, tuple[int, int]] = {
 _X3PRO_NSTOPS_TO_MINP: dict[int, str] = {v[0]: k for k, v in _X3PRO_MIN_POWER_MAP.items()}
 
 
+# 全 5 款 X3 Pro 的 SetView_Step::setupScreen Min.Power 滚轮初始化锚点（100% Capstone 实证）
+# (cmp46_va, orig12_hex, add3_va):
+#   原厂写死 cmp r0,#0x46 -> 0; cmp r0,#0x50 -> 1; else -> 2 (1/512) 且小数偏移 addeq r5, #3，
+#   导致设置 1/1024..1/8192 后再次进入或重启打开 Step 页时滚轮错位回弹至 1/512 / 1/128！
+_STEP_SETUP_SPECS: dict[str, tuple[int, str, int]] = {
+    "x3pro_c": (0x0808FDC8, "462858d0502814bf02250125", 0x0808FDE4),
+    "x3pro_s": (0x0808D644, "46285ed0502814bf02250125", 0x0808D660),
+    "x3pro_n": (0x0808D9C8, "46285bd0502814bf02250125", 0x0808D9E4),
+    "x3pro_f": (0x0808D4F8, "46285ed0502814bf02250125", 0x0808D51A),
+    "x3pro_o": (0x0808D5AE, "46285bd0502814bf02250125", 0x0808D5CA),
+}
+
+
 def _resolve_x3pro_power_opts(min_power: str = "1024",
                               overdrive_level: str = "1.1") -> tuple[str, int, int, str, bool]:
     mp = str(min_power or "1024").strip()
@@ -1393,6 +1406,25 @@ def build_extras_blob(ex: X3ProExtras, orig_image: bytes, base: int,
             a.movs(2, 0x14)
             a.bl(ex.step_anim_fn)
             a.b_w(ex.step_sync_fn + 0x3C)
+
+        # B3e2) SetView_Step::setupScreen Min.Power -> r5 档位索引（叶安全 B.W，零破坏 r4/r8/sb/sl/fp/LR）
+        ss_spec = _STEP_SETUP_SPECS.get(ex.ver_id)
+        if ss_spec is not None:
+            ss_cmp_va, _ss_o12, _ss_add3 = ss_spec
+            a.label("inj_step_setup_idx")
+            a.cmp_imm(0, 0x46)
+            a.bcc("ssi_zero")
+            a.subs_imm8(0, 0x46)
+            a.movs(1, 10)
+            a.udiv(5, 0, 1)
+            a.cmp_imm(5, n_stops - 1)
+            a.bls("ssi_ret")
+            a.movs(5, n_stops - 1)
+            a.b_w("ssi_ret")
+            a.label("ssi_zero")
+            a.movs(5, 0)
+            a.label("ssi_ret")
+            a.b_w(ss_cmp_va + 12)
 
         # B3f) 开机与预设解包功率校验桩（叶函数零 LR 破坏！允许 0x00..max_pwr + 0xFE，保护掉电/预设记忆）
         def _emit_leaf_pwr_chk(lbl: str, ret_va: int, allow_od: bool) -> None:
@@ -1842,7 +1874,7 @@ def build_extras_blob(ex: X3ProExtras, orig_image: bytes, base: int,
     for k in (
         "inj_tg_get", "inj_topbar_key", "inj_tick_key_badge",
         "inj_sgp", "inj_minp", "inj_codec_get", "inj_codec_set",
-        "inj_step_item_upd", "inj_step_sel", "inj_step_sync",
+        "inj_step_item_upd", "inj_step_sel", "inj_step_sync", "inj_step_setup_idx",
         "inj_ug_chk", "inj_pg_chk", "inj_pm_chk",
         "inj_pwr_adj", "inj_all_top", "inj_pm", "inj_gc_render", "inj_fmt_pwr", "inj_gl_pwr",
     ):
@@ -1955,6 +1987,19 @@ def build_extras_regions(ex: X3ProExtras, orig_image: bytes, base: int,
             regions.append((
                 ex.step_sync_fn, bytes.fromhex("38b50446"), _bw(ex.step_sync_fn, extra_info["inj_step_sync"]),
                 "SetView_Step::vt[0x3C] -> 进入设置页滚轮精准定位 0..%d" % (n_stops * 2 - 1),
+            ))
+        ss_spec = _STEP_SETUP_SPECS.get(ex.ver_id)
+        if ss_spec is not None and "inj_step_setup_idx" in extra_info:
+            ss_cmp_va, ss_o12, ss_add3 = ss_spec
+            regions.append((
+                ss_cmp_va, bytes.fromhex(ss_o12),
+                _bw(ss_cmp_va, extra_info["inj_step_setup_idx"], 4),
+                "SetView_Step::setupScreen Min.Power 档位映射 0x46..0x%02X -> 0..%d（修复重进/重启滚轮回弹 1/512）"
+                % (max_pwr, n_stops - 1),
+            ))
+            regions.append((
+                ss_add3, bytes.fromhex("0335"), bytes([n_stops, 0x35]),
+                "SetView_Step::setupScreen 小数模式偏移 addeq r5, #3 -> #%d" % n_stops,
             ))
         if ex.enc_step_cw_cmp:
             hi_idx = n_stops * 2 - 1
@@ -6116,6 +6161,33 @@ def check_power_ext_common(patched: bytes, base: int, ex: X3ProExtras,
                     pers_ok = False
         out.append((pers_ok, "开机 unpack_group & 预设加载 preset_unpack_group 功率防回退 (max=0x%02X, 0xFE->0x%02X, 0xFF->0x46)"
                     % (max_pwr, top_code)))
+
+    # 3c) 开机 unpack_syscfg + SetView_Step::setupScreen 重启/重进 Min.Power 精准还原实证
+    if ex.unpack_syscfg_cmp and ex.preset_syscfg_cmp:
+        sys_pers_ok = True
+        for sc_va in (ex.unpack_syscfg_cmp, ex.preset_syscfg_cmp):
+            # sc_va - 4 = `sub.w r2, r3, #0x46; cmp r2, #span; it hi; movhi r3, #0x46` (10 B)
+            for mp_in, want_mp in ((0x46, 0x46), (0x64, 0x64), (max_pwr, max_pwr), (max_pwr + 10, 0x46)):
+                uc.reg_write(UC_ARM_REG_SP, stack_top)
+                uc.reg_write(UC_ARM_REG_CPSR, 0x01000000)
+                uc.reg_write(UC_ARM_REG_R3, mp_in)
+                uc.emu_start((sc_va - 4) | 1, sc_va + 6, count=50)
+                if (uc.reg_read(UC_ARM_REG_R3) & 0xFF) != want_mp:
+                    sys_pers_ok = False
+        ss_spec = _STEP_SETUP_SPECS.get(ex.ver_id)
+        if ss_spec is not None:
+            ss_cmp_va, _ss_o12, ss_add3 = ss_spec
+            for st_i in range(n_stops):
+                mp_in = 0x46 + st_i * 10
+                uc.reg_write(UC_ARM_REG_SP, stack_top)
+                uc.reg_write(UC_ARM_REG_CPSR, 0x01000000)
+                uc.reg_write(UC_ARM_REG_R0, mp_in)
+                uc.emu_start(ss_cmp_va | 1, ss_cmp_va + 12, count=50)
+                if (uc.reg_read(UC_ARM_REG_R5) & 0xFF) != st_i:
+                    sys_pers_ok = False
+            if patched[ss_add3 - base : ss_add3 - base + 2] != bytes([n_stops, 0x35]):
+                sys_pers_ok = False
+        out.append((sys_pers_ok, "开机/预设 unpack_syscfg & SetView_Step::setupScreen Min.Power 重启防回退实证 (1/128..1/%s)" % mp_str))
 
     # 4) 触摸屏 +/- 按钮 pm_fn (Screen1_1View::vt[+0x60])
     fake_view = 0x20020000

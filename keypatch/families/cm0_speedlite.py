@@ -4188,7 +4188,8 @@ def verify_dotmatrix_and_extended(
         uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
         uc.mem_map(UC_ROM, UC_ROM_SIZE)
         uc.mem_map(UC_RAM, 0x10000)
-        uc.mem_map(0x40000000, 0x10000000)
+        uc.mem_map(0x40000000, 0x30000)
+        uc.mem_map(0x48000000, 0x4000)
         uc.mem_write(BASE, img)
         uc.mem_write(_OD11_FLAG_ADDR, b"\x00\x00")
         return uc

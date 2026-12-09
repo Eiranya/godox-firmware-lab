@@ -1,0 +1,515 @@
+# -*- coding: utf-8 -*-
+"""Godox V860II-N (G3 主板，Nikon) V2.0 —— 独立 C.Fn「KEY」项（OFF / ON / AR 双端抗重放）与 V9.1.2 补丁模块。
+
+硬件与固件信息
+--------------
+* 原厂文件：``devices/v860iin_g3/firmware/V860N2_V2.0.bin``（80,736 B，STM32F0 Cortex-M0，
+  基址 ``0x08003000``，sha256 ``a77016486670a3c4...``）。
+* 输出保持原位同长度（80,736 B），可直接通过 Godox G3（或 OpenFlash Studio 内置 G3 刷机台）刷入。
+
+核心功能（零占用原厂 C.Fn 项）
+------------------------------
+1. **独立 C.Fn 第 10 项 `KEY`（索引 `9`，RAM `0x20001039 = settings[9]`）**：
+   * 原厂 C.Fn 菜单共 9 项（`0..8`，Page 2 仅含 Row 0 项 8，Row 1 留空）；
+   * 完整保留原厂全部 9 项 C.Fn 功能（含 `m/ft`、`APO`、`AF`、`STBY`、`LIGHT`、`LCD`、`ID` 等）；
+   * 在 Page 2 Row 1 新增独立 **KEY** 项，支持 `OFF (0)` / `ON (1)` / `AR (2, 抗重放)` 三态循环
+     （关闭 `anti_replay` 时为 `OFF / ON` 二态），切值即时刷新 CC2500 同步字与抗重放物理层；
+   * 原厂 `Flash_Pack @ 0x08004EC4` 与 `Flash_Unpack @ 0x080146FC` 已原生读写 `settings[9]`，
+     扩展开机合法性校验至 10 项并在两处恢复出厂路径（`0x08005824` / `0x0800CBCA`）同步清零 `KEY = OFF`；
+   * 滚动条查表索引钳位至 `min(idx, 8)` 防止第 10 项越界读取。
+2. **Master TX + Slave RX 双端三层纵深抗重放（默认开启，C.Fn `KEY = AR` 激活）**：
+   * 基于 `families.cm0_flash` 通用抗重放引擎：12B SPECK-64/128 滚动码 + 32-bit MAC +
+     W=4096 滑动窗 + 4 机位独立计数槽 (`tx_id` 0..3) + KeeLoq 双帧重同步 + CC2500 硬件白化 +
+     8B 前导 + 密钥频偏 + 封堵 `0x1A` / `PKTLEN=1` 盲闪通道；
+   * Master TX 端自动拦截 1 字节 `0xD5` 预装帧（`KEY=AR` 时交由 12B SPECK 认证发射路径）并
+     将 STX 等待延时由 500/600us 扩至 1000us 以完整承载 12B 帧空口时长。
+3. **固件版本号标识 `V9.1.2`**：
+   * C.Fn 顶栏原厂 `Ver 2.0` 原位更新为 `V9.1.2`。
+"""
+from __future__ import annotations
+
+import os
+import struct
+import sys
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_KEYPATCH_DIR = os.path.dirname(_HERE)
+if _KEYPATCH_DIR not in sys.path:
+    sys.path.insert(0, _KEYPATCH_DIR)
+
+import antireplay  # noqa: E402
+from families import cm0_flash  # noqa: E402
+
+DEVICE = {
+    "id": "v860iin_g3",
+    "name": "Godox V860II-N (G3)",
+    "kind": "flash",
+    "model": "V860II-N (G3)",
+    "firmware_version": "V9.1.2",
+    "image": "devices/v860iin_g3/firmware/V860N2_V2.0.bin",
+    "base": 0x08003000,
+    "sha256": "a77016486670a3c49361c131dae2826c17406404445de2f3e0d009da9ea6ede7",
+    "out_name": "V860N2_V2.0_key{key:04X}.bin",
+    "container_name": "V860N2_V2.0_key{key:04X}_container.bin",
+    "notes": (
+        "V860II-N G3 主板（STM32F0 Cortex-M0，V2.0 -> V9.1.2）："
+        "C.Fn 菜单扩容 9->10 项，Page 3 第 2 行新增独立 KEY 三态开关（RAM 0x20001039，原生 Flash 持久化："
+        "OFF=原厂 50024/(ID+1) / ON=私有 KEY^(ID&0x7F) / AR=12B SPECK-64/128 双端抗重放），"
+        "100% 保留原厂 LIGHT 背光、无线 ID (01..99) 及全部 9 项原厂 C.Fn；"
+        "默认开启 Master TX + Slave RX 双端三层抗重放（滚动码 + 32-bit MAC + 硬件白化 + 8B 前导 + 密钥频偏 + 封堵 0x1A/PKTLEN=1 盲闪）；"
+        "C.Fn 顶栏版本更新为 V9.1.2，恢复出厂自动清零 KEY。"
+    ),
+    "usage": {
+        "on": "进入 C.Fn 菜单翻至第 3 页第 2 行独立 KEY 项：设为 ON（私有密钥）或 AR（双端三层抗重放）",
+        "tip": "设为 OFF 即无缝切回原厂 50024/(ID+1) 通信；Master TX 与 Slave RX 均支持 AR 抗重放（支持 TX_ID 0..3 多机位）；原厂 LIGHT 背光与全部 9 项 C.Fn 100% 完好",
+        "toggle": "按 C.Fn 进入菜单翻至第 3 页 KEY，旋钮切换 OFF / ON / AR（即时刷新同步字与抗重放物理层）",
+        "on_state": "ON：CC2500 同步字切换为 KEY ^ (ID & 0x7F)；AR：主控发射与从机接收同步启用 12B SPECK-64/128 滚动码 + 32-bit MAC + 白化 + 8B 前导 + 密钥频偏并封堵盲闪",
+        "off_state": "恢复原厂公式 50024/(ID+1) 及 4B 原厂空口帧，完全兼容原厂引闪器与闪光灯",
+        "indicator": "C.Fn 第 3 页独立 KEY 项显示 OFF / ON / AR，顶栏版本显示 V9.1.2",
+        "side_effect": "无（原厂 9 项 C.Fn 功能 100% 保留）",
+        "persistence": "是（原生随 Flash 参数记录掉电保存，开机自动校验，双键 CLEAR 与 C.Fn 复位自动清零）",
+    },
+    "options": [
+        antireplay.ANTI_REPLAY_OPTION,
+        {
+            "id": "tx_id",
+            "type": "enum",
+            "default": "0",
+            "choices": [
+                {"value": "0", "label": "TX_ID 0（默认主控机位 0）"},
+                {"value": "1", "label": "TX_ID 1（多机位槽 1）"},
+                {"value": "2", "label": "TX_ID 2（多机位槽 2）"},
+                {"value": "3", "label": "TX_ID 3（多机位槽 3）"},
+            ],
+            "label": "Master TX 多机位编号 TX_ID（0..3，抗重放独立计数槽）",
+            "description": "多台主控/引闪器共用同一套闪光灯开启「抗重放」时，分配不同 TX_ID（0..3）即可共用 4 独立滚动码窗口互不干扰",
+            "filename_tag": {"1": "tx1", "2": "tx2", "3": "tx3"},
+        },
+    ],
+}
+
+_ORIG_SYNC_FN = bytes.fromhex(
+    "0c4a10b5411c1046f1f790ff0446010a042003f028f9e1b2052003f024f9"
+    "142002f0e8ff332003f085f97d20c00002f0e1ff10bd68c30000"
+)
+assert len(_ORIG_SYNC_FN) == 56
+
+_SETTINGS_BASE = 0x20001030
+_KEY_FLAG_ADDR = _SETTINGS_BASE + 9   # 0x20001039 (settings[9]，原生已纳入 Flash Pack/Unpack)
+_CFN_IDX_ADDR = 0x20000430
+_AR_STATE_ADDR = 0x200000C0           # 向量表尾部 64B 未引用保留 SRAM (0x200000C0..0x200000FF)
+
+_DRAW_CHAR_FN = 0x080064C4            # (page, x, glyph) 160x96 点阵字符绘制
+_DELAY_KEEP = 0x08013DA0              # 保留的 delay_us 主体
+_PREARM_1B_FN = 0x08012204            # 原厂 1B 0xD5 预装帧函数
+
+# 两个相邻冗余 delay_us 副本（合并后提供 96 B 连续代码洞：0x08013DD0..0x08013E2F）
+_DELAY_CAVE_A = 0x08013DD0
+_DELAY_CAVE_B = 0x08013E00
+_DELAY_CAVE_A_CALLERS: tuple[int, ...] = (0x0800F6C8, 0x0800F6EA, 0x0800F6FA, 0x0800F70A)
+_DELAY_CAVE_B_CALLERS: tuple[int, ...] = (0x0800ECC8, 0x080100D8, 0x08010FAA)
+
+# 保留向量槽与未启用 Default_Handler 槽
+_VEC_HELPERS = 0x08003010     # vec[4..10]  (28 B 全零): freset1(8B) + freset2(8B) + sb_clamp(12B)
+_VEC_PREARM = 0x08003090      # vec[36..41] (24 B Default_Handler): ar_prearm_guard (仅 AR 开启)
+
+_ORIG_VER_60 = bytes.fromhex(
+    "28211f220b2002f063fa282221210b2002f05efa35221a210b2002f059fa"
+    "022211210b2002f054fa40220a210b2002f04ffa002207210b2002f04afa"
+)
+_ORIG_FRESET1_4 = bytes.fromhex("c8710872")
+_ORIG_FRESET2_4 = bytes.fromhex("e5712572")
+_ORIG_SB_4 = bytes.fromhex("12780221")
+_ORIG_P2_HOOK_4 = bytes.fromhex("02f08bf8")
+_ORIG_PREARM_BL_4 = bytes.fromhex("01f0b0fa")
+_DELAY48_ORIG = bytes.fromhex(
+    "401e80b2002100bf00bf00bf00bf00bf00bf00bf00bf00bf00bf00bf00bf00bf"
+    "00bf491c89b20229edd30028e8d17047"
+)
+
+
+def _build_ver_patch() -> bytes:
+    """原位替换 0x08003FF4..0x0800402F (60 B)：Ver 2.0 -> V9.1.2。"""
+    a = cm0_flash.Asm(0x08003FF4)
+    for x, glyph in (
+        (0x26, 0x1F),  # 'V'
+        (0x1E, 0x09),  # '9'
+        (0x17, 0x40),  # '.'
+        (0x14, 0x01),  # '1'
+        (0x0D, 0x40),  # '.'
+        (0x0A, 0x02),  # '2'
+    ):
+        a.emit(cm0_flash.t_movs_imm(1, x))
+        a.emit(cm0_flash.t_movs_imm(2, glyph))
+        a.emit(cm0_flash.t_movs_imm(0, 0x0B))
+        a.bl(_DRAW_CHAR_FN)
+    blob = a.finish()
+    assert len(blob) == len(_ORIG_VER_60) == 60, len(blob)
+    return blob
+
+
+def _build_vec_helpers() -> tuple[bytes, int, int, int]:
+    """在 0x08003010 (28 B) 放置 2 处 Factory Reset 清零与 1 处滚动条索引钳位。"""
+    a = cm0_flash.Asm(_VEC_HELPERS)
+    # 1) freset1: 替换 0x08005874 (strb r0,[r1,#7]; strb r0,[r1,#8]) -> 顺带清 [r1,#9]
+    a.label("fr1")
+    a.emit(cm0_flash.t_strb_imm(0, 1, 7))
+    a.emit(cm0_flash.t_strb_imm(0, 1, 8))
+    a.emit(cm0_flash.t_strb_imm(0, 1, 9))
+    a.emit(cm0_flash.t_bx_lr())
+    # 2) freset2: 替换 0x0800CBDA (strb r5,[r4,#7]; strb r5,[r4,#8]) -> 顺带清 [r4,#9]
+    a.label("fr2")
+    a.emit(cm0_flash.t_strb_imm(5, 4, 7))
+    a.emit(cm0_flash.t_strb_imm(5, 4, 8))
+    a.emit(cm0_flash.t_strb_imm(5, 4, 9))
+    a.emit(cm0_flash.t_bx_lr())
+    # 3) sb_clamp: 替换 0x08004504 (ldrb r2,[r2]; movs r1,#2) -> 钳位 r2 <= 8
+    a.label("sb")
+    a.emit(cm0_flash.t_ldrb_imm(2, 2, 0))
+    a.emit(cm0_flash.t_cmp_imm(2, 8))
+    a.branch("bls", "sb_ok")
+    a.emit(cm0_flash.t_movs_imm(2, 8))
+    a.label("sb_ok")
+    a.emit(cm0_flash.t_movs_imm(1, 2))
+    a.emit(cm0_flash.t_bx_lr())
+    blob = a.finish()
+    assert len(blob) == 28, len(blob)
+    return blob, a.labels["fr1"], a.labels["fr2"], a.labels["sb"]
+
+
+def _build_p2_key_hook() -> bytes:
+    """在 0x08013DD0..0x08013E2F (96 B) 绘制 Page 2 Row 1 独立 KEY 项 (OFF / ON / AR)。"""
+    a = cm0_flash.Asm(_DELAY_CAVE_A)
+    a.emit(cm0_flash.t_push((1 << 4) | (1 << 5), lr=True))
+    a.bl(_DRAW_CHAR_FN)                                  # 完成原厂 Page 2 Row 0 末字形
+    # 1) 绘制左侧标签 'KEY' (page=7, x=0x8A/0x83/0x7C)
+    a.adr_pc(4, "tbl_key")
+    a.bl("draw_seq")
+    # 2) 按 settings[9] 选择右侧值表: 0=OFF, 1=ON, 2=AR
+    a.ldr_pc(0, "lit_kflag")
+    a.emit(cm0_flash.t_ldrb_imm(0, 0, 0))
+    a.emit(cm0_flash.t_cmp_imm(0, 1))
+    a.branch("blo", "v0")
+    a.branch("bhi", "v2")
+    a.adr_pc(4, "tbl_on")
+    a.branch("b", "do_val")
+    a.label("v0")
+    a.adr_pc(4, "tbl_off")
+    a.branch("b", "do_val")
+    a.label("v2")
+    a.adr_pc(4, "tbl_ar")
+    a.label("do_val")
+    a.bl("draw_seq")
+    a.emit(cm0_flash.t_pop((1 << 4) | (1 << 5), pc=True))
+
+    # 局部子程序 draw_seq(r4 = (x, glyph)*, 0xFF 终止)，固定绘制于 page=7
+    a.label("draw_seq")
+    a.emit(cm0_flash.t_push(0, lr=True))
+    a.label("ds_lp")
+    a.emit(cm0_flash.t_ldrb_imm(1, 4, 0))
+    a.emit(cm0_flash.t_cmp_imm(1, 0xFF))
+    a.branch("beq", "ds_ret")
+    a.emit(cm0_flash.t_ldrb_imm(2, 4, 1))
+    a.emit(cm0_flash.t_adds_ri(4, 4, 2))
+    a.emit(cm0_flash.t_movs_imm(0, 7))
+    a.bl(_DRAW_CHAR_FN)
+    a.branch("b", "ds_lp")
+    a.label("ds_ret")
+    a.emit(cm0_flash.t_pop(0, pc=True))
+
+    a.align4()
+    a.label("lit_kflag"); a.word(_KEY_FLAG_ADDR)
+    a.label("tbl_key");   a.emit(bytes([0x8A, 0x14, 0x83, 0x0E, 0x7C, 0x22, 0xFF, 0x00]))
+    a.label("tbl_off");   a.emit(bytes([0x3D, 0x18, 0x36, 0x0F, 0x2F, 0x0F, 0xFF, 0x00]))
+    a.label("tbl_on");    a.emit(bytes([0x39, 0x18, 0x32, 0x17, 0xFF, 0x00, 0x00, 0x00]))
+    a.label("tbl_ar");    a.emit(bytes([0x39, 0x0A, 0x32, 0x1B, 0xFF, 0x00, 0x00, 0x00]))
+    blob = a.finish()
+    assert len(blob) <= 96, len(blob)
+    return blob + b"\x00" * (96 - len(blob))
+
+
+def _build_ar_prearm_guard() -> bytes:
+    """在 0x08003090 (24 B) 拦截 KEY==2 时的 1 字节 0xD5 预装帧，使快门触发走 12B SPECK 路径。"""
+    a = cm0_flash.Asm(_VEC_PREARM)
+    a.emit(cm0_flash.t_push(0, lr=True))
+    a.ldr_pc(0, "lit_kf")
+    a.emit(cm0_flash.t_ldrb_imm(0, 0, 0))
+    a.emit(cm0_flash.t_cmp_imm(0, 2))
+    a.branch("beq", "skip")
+    a.bl(_PREARM_1B_FN)
+    a.label("skip")
+    a.emit(cm0_flash.t_pop(0, pc=True))
+    a.align4()
+    a.label("lit_kf")
+    a.word(_KEY_FLAG_ADDR)
+    blob = a.finish()
+    assert len(blob) <= 24, len(blob)
+    return blob + b"\x00" * (24 - len(blob))
+
+
+_VEC_HELPERS_BLOB, _FR1_VA, _FR2_VA, _SB_VA = _build_vec_helpers()
+_P2_KEY_HOOK_BLOB = _build_p2_key_hook()
+
+
+def _build_options_patches(orig_data: bytes, opts: dict) -> list[tuple[int, bytes, bytes, str]]:
+    ar_on = bool(opts.get("anti_replay", True))
+    patches: list[tuple[int, bytes, bytes, str]] = []
+    if ar_on:
+        patches.extend([
+            (
+                0x08016667,
+                b"\x01",
+                b"\x02",
+                "CFN_MAX_TABLE[9] (KEY): 0x01 -> 0x02（开启三态 OFF / ON / AR 抗重放）",
+            ),
+            (
+                _VEC_PREARM,
+                struct.pack("<I", 0x080030E7) * 6,
+                _build_ar_prearm_guard(),
+                "抗重放 Master TX 守卫：KEY=2 跳过 1B 0xD5 预装帧，强制快门走 12B SPECK 认证发射",
+            ),
+            (
+                0x08010CA0,
+                _ORIG_PREARM_BL_4,
+                cm0_flash.t_bl(0x08010CA0, _VEC_PREARM),
+                "Master TX 0x08010CA0 挂接 1B 0xD5 预装守卫",
+            ),
+        ])
+    return patches
+
+
+def _verify_options(patched: bytes, orig_data: bytes | None, opts: dict) -> list[tuple[bool, str]]:
+    """Unicorn 实测 Flash 持久化、Factory Reset 清零、C.Fn 环绕、Page 2 渲染与 Master TX 守卫。"""
+    from unicorn.arm_const import UC_ARM_REG_R0  # type: ignore
+
+    ar_on = bool(opts.get("anti_replay", True))
+    max_key = 2 if ar_on else 1
+    res: list[tuple[bool, str]] = []
+
+    # 1) Flash Pack (0x08004D90) + Flash Unpack (0x080146D0 前入口 0x080145D4? 直接由 0x080146EA 验证解包槽)
+    #    原厂 0x08004EC4 与 0x080146FC 已读写 settings[9]，此处用 Unicorn 实测 Pack 输出字节 +0x37
+    ok_pack = True
+    for kv in range(max_key + 1):
+        buf_pack = 0x20000FAC
+        mu_p = cm0_flash.run_uc_call(
+            patched,
+            0x08004D90,
+            regs={UC_ARM_REG_R0: buf_pack},
+            ram_init={_SETTINGS_BASE + 8: b"\x01", _KEY_FLAG_ADDR: bytes([kv])},
+        )
+        packed = bytes(mu_p.mem_read(buf_pack, 0x40))
+        if packed[0x36] != 1 or packed[0x37] != kv:
+            ok_pack = False
+            break
+    res.append((
+        ok_pack,
+        f"Unicorn Flash Pack (0x08004D90)：settings[9] (KEY=0..{max_key}) 原生持久化于记录字节 +0x37",
+    ))
+
+    # 2) Factory Reset (0x08005824) 自动清零 settings[9]
+    mu_fr = cm0_flash.run_uc_call(
+        patched,
+        0x08005824,
+        ram_init={_KEY_FLAG_ADDR: bytes([max_key]), _SETTINGS_BASE + 7: b"\x25"},
+    )
+    fr_key = mu_fr.mem_read(_KEY_FLAG_ADDR, 1)[0]
+    fr_id = mu_fr.mem_read(_SETTINGS_BASE + 7, 1)[0]
+    res.append((
+        fr_key == 0 and fr_id == 0,
+        f"Unicorn Factory Reset (0x08005824) 自动清零 KEY={fr_key} / ID={fr_id}",
+    ))
+
+    # 3) C.Fn 菜单索引环绕 (DEC 0->9, INC 9->0)
+    h = SPEC.cfn_handlers
+    stubs = {st: (lambda uc: None) for st in h.stubs}
+    stubs[SPEC.write_reg] = lambda uc: None
+    stubs[SPEC.write_cmd] = lambda uc: None
+    stubs[SPEC.delay_us] = lambda uc: None
+    mu_dw = cm0_flash.run_uc_call(
+        patched, h.dec_entry,
+        ram_init={h.ui_base + h.off_open: b"\x01", h.ui_base + h.off_edit: b"\x00", _CFN_IDX_ADDR: b"\x00"},
+        stubs=stubs,
+    )
+    mu_iw = cm0_flash.run_uc_call(
+        patched, h.inc_entry,
+        ram_init={h.ui_base + h.off_open: b"\x01", h.ui_base + h.off_edit: b"\x00", _CFN_IDX_ADDR: b"\x09"},
+        stubs=stubs,
+    )
+    dw_idx = mu_dw.mem_read(_CFN_IDX_ADDR, 1)[0]
+    iw_idx = mu_iw.mem_read(_CFN_IDX_ADDR, 1)[0]
+    res.append((
+        dw_idx == 9 and iw_idx == 0,
+        f"Unicorn C.Fn 10 项菜单环绕：DEC 0->{dw_idx}, INC 9->{iw_idx}",
+    ))
+
+    # 4) C.Fn Page 2 真机渲染 (cfn_idx=9, val=0..max_key) + 滚动条钳位防越界
+    fbs: list[bytes] = []
+    for kv in range(max_key + 1):
+        mu_ui = cm0_flash.run_uc_call(
+            patched,
+            0x08003FF0,
+            ram_init={
+                _CFN_IDX_ADDR: b"\x09",
+                0x2000042F: b"\x01",
+                _KEY_FLAG_ADDR: bytes([kv]),
+                0x200007E4: b"\x00" * 1920,
+            },
+            stubs={0x08006278: lambda uc: None, 0x08006984: lambda uc: None},
+        )
+        fbs.append(bytes(mu_ui.mem_read(0x200007E4, 1920)))
+    ok_ui = (
+        all(any(b != 0 for b in fb) for fb in fbs)
+        and len(set(fbs)) == len(fbs)
+    )
+    res.append((
+        ok_ui,
+        f"Unicorn C.Fn Page 2 渲染 (0x08003FF0)：V9.1.2 + Row 1 KEY + OFF/ON{'/AR' if ar_on else ''} {len(fbs)} 态互异且滚动条安全钳位",
+    ))
+
+    # 5) 抗重放 Master TX 1B 0xD5 预装守卫验证
+    if ar_on:
+        called = [0]
+
+        def _on_prearm(uc):
+            called[0] += 1
+
+        cm0_flash.run_uc_call(
+            patched, _VEC_PREARM,
+            ram_init={_KEY_FLAG_ADDR: b"\x02"},
+            stubs={_PREARM_1B_FN: _on_prearm},
+        )
+        c_ar = called[0]
+        cm0_flash.run_uc_call(
+            patched, _VEC_PREARM,
+            ram_init={_KEY_FLAG_ADDR: b"\x01"},
+            stubs={_PREARM_1B_FN: _on_prearm},
+        )
+        c_on = called[0]
+        ok_guard = (c_ar == 0 and c_on == 1)
+        res.append((
+            ok_guard,
+            f"Unicorn Master TX 1B 预装守卫：KEY=2 跳过 1B 0xD5 (calls={c_ar})，KEY=1 保留原厂 (calls={c_on})",
+        ))
+
+    return res
+
+
+SPEC = cm0_flash.Cm0FlashSpec(
+    device=DEVICE,
+    image_size=80736,
+    sync_fn=0x080111C4,
+    orig_sync_fn=_ORIG_SYNC_FN,
+    div_helper=0x080030F0,
+    write_reg=0x0801442A,
+    write_cmd=0x080144F8,
+    delay_us=0x080141B8,
+    key_flag_addr=_KEY_FLAG_ADDR,
+    key_on_value=1,
+    key_off_values=(0,),
+    settings_base=_SETTINGS_BASE,
+    cfn_switch_idx=9,
+    cfn_id_idx=7,
+    extra_patches=(
+        # 1) C.Fn 菜单项数 9 -> 10 (0..8 -> 0..9) + 开机 Flash 校验 9 -> 10
+        (0x08005130, b"\x08\x21", b"\x09\x21", "C.Fn 递减菜单环绕上限 8 -> 9 (新增独立项 #10 KEY)"),
+        (0x0800BD68, b"\x08\x29", b"\x09\x29", "C.Fn 递增菜单环绕上限 8 -> 9 (新增独立项 #10 KEY)"),
+        (0x0800EB72, b"\x09\x28", b"\x0a\x28", "Flash 开机校验循环 9 -> 10 项（同步校验 settings[9] KEY）"),
+        # 2) C.Fn 改值即时刷新 CC2500 同步字（保留 LCD 项 #6 独立分支）
+        (0x08005180, b"\x02\xd1", b"\x00\xbf", "C.Fn 递减处理：非 LCD 项改值即时调用 SYNC_FN 刷新同步字与 AR PHY"),
+        (0x0800BD56, b"\x02\xd1", b"\x00\xbf", "C.Fn 递增处理：非 LCD 项改值即时调用 SYNC_FN 刷新同步字与 AR PHY"),
+        # 3) 保留向量槽辅助（2 处 Factory Reset 清零 + 滚动条钳位）
+        (_VEC_HELPERS, b"\x00" * 28, _VEC_HELPERS_BLOB, "保留向量槽 0x08003010：Factory Reset 清 KEY 与滚动条索引钳位"),
+        (0x08005874, _ORIG_FRESET1_4, cm0_flash.t_bl(0x08005874, _FR1_VA), "Factory Reset #1 (0x08005824) 清零 settings[9] (KEY=0)"),
+        (0x0800CBDA, _ORIG_FRESET2_4, cm0_flash.t_bl(0x0800CBDA, _FR2_VA), "Factory Reset #2 (0x0800CBCA) 清零 settings[9] (KEY=0)"),
+        (0x08004504, _ORIG_SB_4, cm0_flash.t_bl(0x08004504, _SB_VA), "C.Fn 滚动条查表钳位 min(idx, 8) 防第 10 项越界"),
+        # 4) 合并冗余 delay_us 副本 A/B 腾出 96 B 洞渲染 Page 2 Row 1 KEY
+        *tuple(
+            (c, cm0_flash.t_bl(c, _DELAY_CAVE_A), cm0_flash.t_bl(c, _DELAY_KEEP), f"合并冗余 delay_us A @0x{c:08X}")
+            for c in _DELAY_CAVE_A_CALLERS
+        ),
+        *tuple(
+            (c, cm0_flash.t_bl(c, _DELAY_CAVE_B), cm0_flash.t_bl(c, _DELAY_KEEP), f"合并冗余 delay_us B @0x{c:08X}")
+            for c in _DELAY_CAVE_B_CALLERS
+        ),
+        (_DELAY_CAVE_A, _DELAY48_ORIG + _DELAY48_ORIG, _P2_KEY_HOOK_BLOB, "C.Fn Page 2 Row 1 独立 KEY 项渲染例程 (OFF / ON / AR)"),
+        (0x080043AA, _ORIG_P2_HOOK_4, cm0_flash.t_bl(0x080043AA, _DELAY_CAVE_A), "C.Fn Page 2 Row 0 末尾挂接独立 KEY 行渲染"),
+        # 5) C.Fn 顶栏版本号 Ver 2.0 -> V9.1.2
+        (0x08003FF4, _ORIG_VER_60, _build_ver_patch(), "C.Fn 顶栏版本号 Ver 2.0 -> V9.1.2"),
+    ),
+    cfn_handlers=cm0_flash.CfnHandlerSpec(
+        dec_entry=0x080050F8,
+        inc_entry=0x0800BCC4,
+        ui_base=0x2000042E,
+        off_open=0x00,
+        off_edit=0x01,
+        off_item=0x02,
+        stubs=(0x08003860, 0x08011434, 0x080102D0, 0x080131E0),
+    ),
+    options_builder=_build_options_patches,
+    options_verifier=_verify_options,
+    anti_replay=cm0_flash.AntiReplaySpec(
+        cc_init_fn=0x080141E8,
+        read_fifo_fn=0x08014398,
+        spi_read_byte_fn=0x08014438,
+        spi_xfer_byte_fn=0x08014478,
+        set_ch_fn=0x08011184,
+        freq_tbl_addr=0x08016704,
+        ch_addr=0x2000048E,
+        id_addr=_SETTINGS_BASE + 7,
+        state_addr=_AR_STATE_ADDR,
+        rx_fifo_bl_addr=0x0800E5FA,
+        rx_1a_addr=0x0800E5F0,
+        rx_1a_orig=bytes.fromhex("20781a28"),
+        rx_1a_reg=4,
+        pktlen_write_sites=(
+            0x0800E61E, 0x0800F59A, 0x080121EE,
+            0x0801220E, 0x0801289E, 0x080128D0,
+        ),
+        aux_cave_addr=0,
+        aux_cave_size=0,
+        mx_gpio_compact=cm0_flash.MxGpioCompactSpec(
+            fn_addr=0x0800CEC4,
+            fn_size=0x258,
+            ahbenr_mask=0x7E0000,
+            write_pin_fn=0x0800A096,
+            gpio_init_fn=0x08009F34,
+            nvic_set_prio_fn=0x0800A2E0,
+            nvic_enable_fn=0x0800A2CC,
+            write_pins=(
+                (4, 0x0004, 0), (4, 0x0010, 1), (2, 0x2080, 1),
+                (2, 0xC304, 0), (5, 0x004C, 0), (0, 0x0238, 0),
+                (0, 0x04C0, 1), (3, 0x0120, 1), (3, 0x2EC4, 0),
+                (1, 0x0008, 1), (1, 0x0030, 0),
+            ),
+            gpio_inits=(
+                (4, 0x0014, 1, 0, 0), (4, 0x0008, 0, 1, 0),
+                (4, 0x0060, 0, 0, 0), (2, 0xE384, 1, 0, 0),
+                (5, 0x0600, 0, 1, 0), (2, 0x0001, 2, 1, 0),
+                (2, 0x1C0A, 0, 1, 0), (5, 0x004C, 1, 0, 0),
+                (0, 0x06F8, 1, 0, 0), (1, 0x0400, 2, 1, 0),
+                (1, 0xF080, 0, 1, 0), (3, 0x2FE4, 1, 0, 0),
+                (3, 0x1000, 0, 0, 0), (3, 0x4000, 0, 1, 0),
+                (3, 0x8000, 2, 1, 0), (0, 0x8000, 0, 1, 0),
+                (1, 0x0038, 1, 0, 0), (1, 0x0100, 2, 2, 0),
+            ),
+            nvic_irqs=(5, 7),
+        ),
+        write_fifo_fn=0x0801441C,
+        tx_send4_bl_addr=0x080121AE,
+        tx_send2_bl_addr=0x08012242,
+        tx_send4_delay_addr=0x080121B8,
+        tx_send2_delay_addr=0x0801224C,
+        tx_buf_addr=0x20000501,
+        tx_send4_entry=0x080121A4,
+        tx_send2_entry=0x08012238,
+        tx_extra_stubs=(0x0800E358, 0x0800E33C),
+    ),
+)
+
+
+def apply(data: bytes, key: int, options: dict | None = None) -> tuple[bytes, list[dict]]:
+    return cm0_flash.apply(SPEC, data, key, options=options)
+
+
+def verify(patched: bytes, key: int, options: dict | None = None) -> list[tuple[bool, str]]:
+    return cm0_flash.verify(SPEC, patched, key, options=options)

@@ -24,13 +24,13 @@ import hashlib
 import importlib
 import os
 
-# 已注册的设备 id（顺序 = CLI / studio 里的展示顺序；覆盖全部 122 款官方公开固件）。
+# 已注册的设备 id（顺序 = CLI / studio 里的展示顺序；覆盖全部 124 款官方公开固件）。
 DEVICE_IDS = [
-    # ---- AD 外拍灯 / 影室灯系列（18 台）----
+    # ---- AD 外拍灯 / 影室灯系列（20 台）----
     "ad100", "ad100proii", "ad200", "ad200a", "ad200_v1", "ad200proii_mask",
     "ad300", "ad300proii",
     "ad400", "ad400proii",
-    "ad600pro", "ad600proii", "ad600bmii", "ad600", "ad600m",
+    "ad600pro", "ad600proii", "ad600bmii", "ad600", "ad600m", "ad600bm_g3",
     "ad1200", "p2400", "ad360iic", "ad360iin",
     # ---- X3 / X3 Pro 触屏引闪器系列（11 台）----
     "x3c", "x3s", "x3n", "x3f", "x3o", "x3l",
@@ -54,9 +54,9 @@ DEVICE_IDS = [
     # ---- iT30Pro / iT32 迷你引闪与闪光灯系列（8 台）----
     "it30proc", "it30pron", "it30pros", "it30prof", "it30proo", "it30prol",
     "it32", "it32_wz",
-    # ---- V860III / V860II 热靴灯系列（10 台）----
+    # ---- V860III / V860II 热靴灯系列（11 台）----
     "v860iiic", "v860iiis", "v860iiin", "v860iiif", "v860iiio",
-    "v860iic", "v860iin", "v860iis", "v860iif", "v860iio",
+    "v860iic", "v860iin", "v860iin_g3", "v860iis", "v860iif", "v860iio",
     # ---- TT685 / TT350 / V350 经典机顶灯系列（16 台）----
     "tt685c", "tt685n", "tt685s", "tt685f", "tt685o",
     "tt350c", "tt350n", "tt350s", "tt350f", "tt350o", "tt350p",
