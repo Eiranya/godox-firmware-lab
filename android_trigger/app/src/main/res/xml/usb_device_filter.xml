@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Godox X3 (AT32F435 OTGFS1 HID IAP): VID=0x0483 (1155), PID=0x572B (22315) -->
+    <!-- OpenFlash Type-C USB HID Trigger (X3 / X2T / XProII): VID=0x0483 (1155), PID=0x572B (22315) -->
     <usb-device vendor-id="1155" product-id="22315" />
 </resources>

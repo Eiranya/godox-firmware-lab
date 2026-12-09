@@ -130,10 +130,10 @@ class TriggerManageActivity : AppCompatActivity() {
             background = CyberUi.box(this@TriggerManageActivity, CyberUi.BG, CyberUi.BORDER, 10)
             setPadding(CyberUi.dp(4), CyberUi.dp(4), CyberUi.dp(4), CyberUi.dp(4))
         }
-        tabUsb = CyberUi.chip(this, "X3 USB", R.drawable.ic_cyber_usb, CyberUi.BG, CyberUi.BG, CyberUi.SUBTEXT, true) {
+        tabUsb = CyberUi.chip(this, "TYPE-C USB", R.drawable.ic_cyber_usb, CyberUi.BG, CyberUi.BG, CyberUi.SUBTEXT, true) {
             selectMode(DeviceMode.X3_USB)
         }.apply { gravity = Gravity.CENTER }
-        tabBle = CyberUi.chip(this, "X3PRO BLE", R.drawable.ic_cyber_ble, CyberUi.BG, CyberUi.BG, CyberUi.SUBTEXT, true) {
+        tabBle = CyberUi.chip(this, "BLE 无线", R.drawable.ic_cyber_ble, CyberUi.BG, CyberUi.BG, CyberUi.SUBTEXT, true) {
             selectMode(DeviceMode.X3PRO_BLE)
         }.apply { gravity = Gravity.CENTER }
         seg.addView(tabUsb, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))

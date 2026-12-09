@@ -16,10 +16,10 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Godox X3 (Type-C USB HID 双向全双工) 驱动。
- * - 下行 (EP1 OUT 0x01)：亚毫秒级触发引闪、调 A-F 组功率/色温、开关造型灯、切 CH/ID；
- * - 上行 (EP1 IN  0x81)：与 v2.0 双向固件握手 (CMD 0x05) 后，毫秒级接收 X3 物理机身屏幕/拨轮调参
- *   与相机热靴快门事件，实时联动手机直连的三品牌蓝牙常亮灯。
+ * X3 / X2T / XProII (Type-C USB HID 双向全双工) 统一驱动（VID 0x0483 / PID 0x572B）。
+ * - 下行 (EP1 OUT 0x01)：亚毫秒级触发引闪、调 A–F/0–9 组功率/色温、开关造型灯、切 CH/ID；
+ * - 上行 (EP1 IN  0x81)：与 v2.0 双向固件握手 (CMD 0x05 -> 0x85 PONG) 后，支持 X3 物理机身屏幕/拨轮调参
+ *   与相机热靴快门事件上行联动，同时完整兼容 X2T（10 款）与 XProII（6 款）片上 USB HID 固件。
  */
 class X3UsbTransport(private val context: Context) : TriggerTransport {
 
@@ -46,8 +46,10 @@ class X3UsbTransport(private val context: Context) : TriggerTransport {
     override var isMirrorActive: Boolean = false
         private set
 
-    override var statusText: String = "X3 USB 未连接"
+    override var statusText: String = "Type-C USB 未连接"
         private set
+
+    private var connectedLabel: String = "X3/X2T/XProII"
 
     private val usbReceiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context, intent: Intent) {
@@ -63,11 +65,11 @@ class X3UsbTransport(private val context: Context) : TriggerTransport {
                     if (granted && device != null) {
                         openDevice(device)
                     } else {
-                        updateStatus("X3 USB 权限被拒绝", false)
+                        updateStatus("USB 权限被拒绝", false)
                     }
                 }
                 UsbManager.ACTION_USB_DEVICE_DETACHED -> {
-                    updateStatus("X3 USB 已断开", false)
+                    updateStatus("Type-C USB 已断开", false)
                     closeInternal()
                 }
             }
@@ -80,14 +82,14 @@ class X3UsbTransport(private val context: Context) : TriggerTransport {
 
         val device = findX3Device()
         if (device == null) {
-            updateStatus("未检测到 X3 (Type-C OTG)", false)
+            updateStatus("未检测到 X3 / X2T / XProII (Type-C OTG)", false)
             return
         }
 
         if (usbManager.hasPermission(device)) {
             openDevice(device)
         } else {
-            updateStatus("请求 X3 USB 权限...", false)
+            updateStatus("请求 Type-C USB 权限...", false)
             val permIntent = Intent(ACTION_USB_PERMISSION).apply {
                 setPackage(context.packageName)
             }
@@ -107,7 +109,7 @@ class X3UsbTransport(private val context: Context) : TriggerTransport {
             runCatching { context.unregisterReceiver(usbReceiver) }
             receiverRegistered = false
         }
-        updateStatus("X3 USB 已断开", false)
+        updateStatus("Type-C USB 已断开", false)
     }
 
     override fun fire(repeat: Int): Boolean =
@@ -168,12 +170,12 @@ class X3UsbTransport(private val context: Context) : TriggerTransport {
             if (foundOut != null) {
                 val conn = usbManager.openDevice(device)
                 if (conn == null) {
-                    updateStatus("无法打开 X3 USB 设备", false)
+                    updateStatus("无法打开 USB HID 引闪器", false)
                     return
                 }
                 if (!conn.claimInterface(intf, true)) {
                     conn.close()
-                    updateStatus("无法占用 X3 HID 接口", false)
+                    updateStatus("无法占用 USB HID 接口", false)
                     return
                 }
                 connection = conn
@@ -181,16 +183,17 @@ class X3UsbTransport(private val context: Context) : TriggerTransport {
                 epOut = foundOut
                 epIn = foundIn
                 isMirrorActive = false
-                updateStatus("已连接 X3 (Type-C USB HID)", true)
+                connectedLabel = device.productName?.takeIf { it.isNotBlank() } ?: "X3/X2T/XProII"
+                updateStatus("已连接 $connectedLabel (Type-C USB HID)", true)
                 if (foundIn != null) {
                     startInReaderLoop(conn, foundIn)
-                    // 握手启用 v2.0 双向机身事件上行镜像（旧版固件会安全忽略 0x05）
+                    // 握手启用 v2.0 双向协议（X3 支持机身事件上行镜像，X2T/XProII 回复 0x85 PONG v2）
                     sendPacket(TriggerProtocol.buildX3MirrorCtrl(true, seq.incrementAndGet()))
                 }
                 return
             }
         }
-        updateStatus("未找到 X3 EP1 OUT 端点", false)
+        updateStatus("未找到 USB EP1 OUT 端点", false)
     }
 
     private fun startInReaderLoop(conn: UsbDeviceConnection, inEp: UsbEndpoint) {
@@ -207,7 +210,7 @@ class X3UsbTransport(private val context: Context) : TriggerTransport {
                         if (ev is BleLightProtocols.TriggerMirrorEvent.HandshakePong) {
                             isMirrorActive = ev.mirrorEnabled
                             if (ev.mirrorEnabled) {
-                                updateStatus("已连接 X3 (USB 双向协同 v${ev.protoVer})", true)
+                                updateStatus("已连接 $connectedLabel (USB HID v${ev.protoVer})", true)
                             }
                         } else {
                             isMirrorActive = true
@@ -275,7 +278,7 @@ class X3UsbTransport(private val context: Context) : TriggerTransport {
         val list = usbManager.deviceList.values
         if (list.isEmpty()) return "USB OTG 总线无设备"
         return list.joinToString("\n") { d ->
-            val match = if (d.vendorId == TriggerProtocol.X3_USB_VID && d.productId == TriggerProtocol.X3_USB_PID) " [X3]" else ""
+            val match = if (d.vendorId == TriggerProtocol.X3_USB_VID && d.productId == TriggerProtocol.X3_USB_PID) " [Trigger HID]" else ""
             val perm = if (usbManager.hasPermission(d)) "已授权" else "未授权"
             "VID=0x%04X PID=0x%04X (%s, %s)%s".format(
                 d.vendorId, d.productId, d.productName ?: d.deviceName, perm, match

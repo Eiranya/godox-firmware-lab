@@ -661,18 +661,18 @@ SUPPORTED_DEVICE_IDS: frozenset[str] = frozenset(TRIGGER_NATIVE_TTL_SPECS.keys()
 def make_native_ttl_option(device_id: str) -> dict:
     """生成单 MCU 引闪器 native_ttl 布尔选项字典（默认开启，0 Emoji）。"""
     sp = TRIGGER_NATIVE_TTL_SPECS.get(device_id)
-    bcn = sp.brand_cn if sp is not None else "原厂 TTL"
+    bcn = sp.brand_cn if sp is not None else "Direct EV TTL"
     return {
         "id": "native_ttl",
         "type": "bool",
         "default": True,
-        "label": "原厂 TTL 协议升级与缺陷修复（%s + 0xE0..0xE5）" % bcn,
+        "label": "精准线性 TTL 协议升级（Direct EV TTL · 0xE0..0xE5，适配 %s）" % bcn,
         "description": (
-            "开启（默认）：根治 %s 原厂固件全部 TTL 测光缺陷（去机身偏置、防负 FEC +3 EV 下溢爆闪、"
+            "开启（默认）：修复该卡口（%s）原版固件全部 TTL 测光缺陷（去机身偏置、防负 FEC +3 EV 下溢爆闪、"
             "防 8-bit/16-bit 上溢黑片、高 ISO 与 FEC 丢弃修复），并在 2.4G 射频链路同时发射"
-            "多品牌 Native TTL v1 (0xE0/0xE5，统一 8 units/EV) 与修复后的原厂 0xB9——"
-            "已改机灯具直吃原生 0xE0..0xE5（支持至 1/8192），未改机原厂灯具直吃修复版 0xB9，一机双全无感兼容；"
-            "关闭：100%% 保持原厂 TTL 逻辑与原有补丁行为" % bcn
+            "精准线性 Direct EV TTL (0xE0/0xE5，统一 8 units/EV) 与修复后的原版 0xB9——"
+            "已改机灯具直吃线性 0xE0..0xE5（支持至 1/8192），未改机灯具直吃修复版 0xB9，一机双全无感兼容；"
+            "关闭：100%% 保持原版 TTL 逻辑与原有补丁行为" % bcn
         ),
         "filename_tag": {False: "nonttl"},
     }
@@ -1158,8 +1158,12 @@ def _build_hook_patches(
     return patches
 
 
-def build_xpro2_native_ttl_patches(spec) -> tuple[list[tuple], dict]:
-    """构建 XProII (6 款) 完整 Native TTL 补丁列表（零洞冲突，复用 pack_fn+6..pack_end）。"""
+def build_xpro2_native_ttl_patches(
+    spec,
+    *,
+    include_native_ttl: bool = True,
+) -> tuple[list[tuple], dict]:
+    """构建 XProII (6 款) pack_fn+6 压缩洞及可选 Direct EV TTL 补丁列表（零洞冲突）。"""
     sp = TRIGGER_NATIVE_TTL_SPECS[spec.device_id]
     pk = sp.xpro2_pack
     assert pk is not None
@@ -1169,7 +1173,8 @@ def build_xpro2_native_ttl_patches(spec) -> tuple[list[tuple], dict]:
     a = _T1Asm(tail_va)
     _emit_xpro2_pack_tail(a, pk)
     pack_tail_len = len(a.buf)
-    _emit_native_ttl_engine(a, sp)
+    if include_native_ttl:
+        _emit_native_ttl_engine(a, sp)
     blob, lbls = a.finish()
     assert len(blob) <= tail_cap, (
         f"{spec.device_id} XPro2 pack_fn cave overflow: {len(blob)} > {tail_cap}"
@@ -1182,10 +1187,15 @@ def build_xpro2_native_ttl_patches(spec) -> tuple[list[tuple], dict]:
         tail_va,
         (tail_cap, bytes.fromhex(pk.tail_prefix_hex)),
         bytes(padded),
-        "XProII pack_fn+6 无损表驱动压缩 (%d B) + Native TTL 引擎 (%d B，合计 %d/%d B，余 %d B)"
-        % (pack_tail_len, len(blob) - pack_tail_len, len(blob), tail_cap, tail_cap - len(blob)),
+        "XProII pack_fn+6 无损表驱动压缩 (%d B)%s（合计 %d/%d B，余 %d B）"
+        % (
+            pack_tail_len,
+            " + Direct EV TTL 引擎 (%d B)" % (len(blob) - pack_tail_len) if include_native_ttl else "",
+            len(blob), tail_cap, tail_cap - len(blob),
+        ),
     )]
-    patches.extend(_build_hook_patches(sp, lbls))
+    if include_native_ttl:
+        patches.extend(_build_hook_patches(sp, lbls))
     meta = {
         "cave_va": tail_va,
         "cave_cap": tail_cap,

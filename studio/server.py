@@ -1563,9 +1563,9 @@ class Handler(BaseHTTPRequestHandler):
                 "sha256": sha,
                 "download": "/api/android-trigger/apk",
                 "supports": [
-                    "X3 全系 (Type-C USB HID 亚毫秒悬浮引闪)",
+                    "X3 / X2T / XProII 全系共 22 款 (Type-C USB HID 亚毫秒直连手机引闪)",
                     "X3 Pro 全系 (BLE 蓝牙直连引闪)",
-                    "神牛 BLE Mesh / 智云 ZYBL / 斯丹德 SIS & Nor_Photo",
+                    "神牛 BLE Mesh / 智云 ZYBL / 斯丹德 SIS & Nor_Photo / 爱图仕 Amaran Mesh",
                     "Group A-F 绑定 + 闪光同步 + 16 步编程",
                 ],
             })

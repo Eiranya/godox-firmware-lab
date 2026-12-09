@@ -87,20 +87,28 @@ class _MemoryAD200Firmware:
         self._load_symbols()
 
     def _load_symbols(self):
-        if not os.path.isfile(_AD200_SYMBOLS):
-            return
-        try:
-            with open(_AD200_SYMBOLS, "r", encoding="utf-8") as fh:
-                d = json.load(fh)
-        except Exception:  # noqa: BLE001
-            return
-        for k, v in d.get("symbols", {}).items():
+        if os.path.isfile(_AD200_SYMBOLS):
             try:
-                self.symbols[int(k, 16)] = v
-            except ValueError:
-                pass
-        for v in d.get("vectors", []):
-            self.vector_names.append(v.get("name") or "")
+                with open(_AD200_SYMBOLS, "r", encoding="utf-8") as fh:
+                    d = json.load(fh)
+            except Exception:  # noqa: BLE001
+                d = {}
+            for k, v in d.get("symbols", {}).items():
+                try:
+                    self.symbols[int(k, 16)] = v
+                except ValueError:
+                    pass
+            for v in d.get("vectors", []):
+                self.vector_names.append(v.get("name") or "")
+        # 当离线分析符号表未随仓库分发时，保留最小忙等延时入口供模拟器 fast_delays 跳过
+        for addr, name in (
+            (0x0800C768, "delay_us_1"),
+            (0x0800C798, "delay_us_2"),
+            (0x0800C7C8, "rcc_delay_short"),
+            (0x0800C808, "delay_ms"),
+            (0x0800C828, "delay_us_3"),
+        ):
+            self.symbols.setdefault(addr, name)
 
     def name(self, addr):
         if addr in self.symbols:

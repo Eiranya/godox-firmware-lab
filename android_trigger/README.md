@@ -1,11 +1,11 @@
-# OpenFlash 悬浮引闪（适配 X3 / X3 Pro） & Aurora 三品牌常亮灯协同（Android · v3.0.0）
+# OpenFlash 悬浮引闪（适配 X3 / X2T / XProII / X3 Pro） & Aurora 常亮灯协同（Android · v3.0.0）
 
-纯原生 Kotlin Android 应用（无 WebView / H5 依赖），直接融合 **引闪器控制 + 三品牌 BLE 常亮灯协同 + 16 步灯光编程 + 相机悬浮窗 + 幻梦 AI 修图**：
+纯原生 Kotlin Android 应用（无 WebView / H5 依赖），直接融合 **引闪器控制 + 四品牌 BLE 常亮灯协同 + 16 步灯光编程 + 相机悬浮窗 + 幻梦 AI 修图**：
 
-- **Godox X3 全系（C/S/N/F/O/L）**：Type-C USB OTG 双向 HID 直连（配合 `keypatch/x3_usb_trigger.py` v2.0 或 `studio` 生成的 X3 全系固件）：
-  - **手机 → X3**：亚毫秒级触发引闪、调 A–F 组功率/色温、开关造型灯、切 CH/ID；
-  - **X3 → 手机（反向协同）**：X3 物理机身屏幕/拨轮调参及相机热靴快门经 EP1 IN 毫秒级反推手机，实时联动对应组别的蓝牙常亮灯同步调参或爆闪；默认静默 100% 保留官方 G3 升级。
-- **Godox X3 Pro 全系（C/S/N/F/O）**：原生 BLE 双向直连（`0xFFF1` 触发硬件 `PA1` 极速引闪、`0xFEC7` 下发 `0xF0 A0/A1` 参数、`0xFEC8` 订阅 `0xF0 0xBB / 0xB8 / 0xA1` 机身状态回传）。
+- **X3 / X2T / XProII 全系（共 22 款，Type-C USB OTG 直连）**：统一 Type-C USB 2.0 FS HID 协议（`VID 0x0483 / PID 0x572B`，配合 `keypatch/x3_usb_trigger.py`、`keypatch/trigger_usb_trigger` / `keypatch/trigger_usb_hid.py` 或 `studio` 生成的一体化固件）：
+  - **手机 → 引闪器（X3 × 6 / X2T × 10 / XProII × 6）**：亚毫秒级触发引闪、调 A–F / 0–9 组功率与色温、开关造型灯、切 CH/ID、0x05 → 0x85 v2 握手；
+  - **X3 → 手机（反向协同）**：X3 物理机身屏幕/拨轮调参及相机热靴快门经 EP1 IN 毫秒级反推手机，实时联动对应组别的蓝牙常亮灯同步调参或爆闪；全部型号关机 G3 刷机 100% 保留。
+- **X3 Pro 全系（C/S/N/F/O）**：原生 BLE 双向直连（`0xFFF1` 触发硬件 `PA1` 极速引闪、`0xFEC7` 下发 `0xF0 A0/A1` 参数、`0xFEC8` 订阅 `0xF0 0xBB / 0xB8 / 0xA1` 机身状态回传），同时 BLE 扫描支持 `X2T / XProII` 广播名识别。
 - **四品牌原生 BLE 常亮灯中控（Aurora Studio 极简无 Emoji SVG 界面）**：
   - **神牛 Godox BLE Mesh**：完整 SIG Mesh AES-CCM 加密 Proxy `0x1828`（支持 V3 `0xF7` 硬件单次触发闪光）；
   - **智云 Zhiyun ZYBL**：`0xFEE9` 免配对明文直连（PL103 G60 / X100 / M20C 自动识别 Profile）；

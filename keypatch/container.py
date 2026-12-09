@@ -22,7 +22,7 @@ G3 容器尾部解析规则：
   - 读 L 字节文件名并做 name.indexOf(device_id)；
   - payload 长度 = filesize-(L+26)，尾部 footer 不刷入。
 
-本模块只把 `keypatch/dev/g3/make_container.py` 里验证过的打包/校验逻辑做成可复用库，
+本模块将已验证的 G3 V2.0 固件容器打包与 MD5 校验逻辑封装为可复用库，
 方便 `keypatch.py --container` 与 studio 直接 import（只依赖标准库）。
 
 自测::

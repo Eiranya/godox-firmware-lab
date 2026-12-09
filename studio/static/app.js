@@ -2835,7 +2835,7 @@
               ok: true, available: true, version: '3.0.0', filename: 'GodoxX3FloatingTrigger-debug.apk',
               size: 5684120, sha256: fakeSha('apk-3.0.0'), download: '/api/android-trigger/apk',
               supports: [
-                'X3 全系 (Type-C USB HID 亚毫秒悬浮引闪)',
+                'X3 / X2T / XProII 全系 (Type-C USB HID 亚毫秒手机直连引闪)',
                 'X3 Pro 全系 (BLE 蓝牙直连引闪)',
                 '神牛 BLE Mesh / 智云 ZYBL / 斯丹德 SIS & Nor_Photo',
                 'Group A-F 绑定 + 闪光同步 + 16 步编程'

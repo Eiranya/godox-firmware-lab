@@ -54,6 +54,7 @@ import common      # noqa: E402
 import container   # noqa: E402
 import ext_8192    # noqa: E402
 import trigger_native_ttl  # noqa: E402
+import trigger_usb_hid     # noqa: E402
 
 ORD_NUMERATOR = 50024  # 0xC368，原厂同步字公式分子
 
@@ -510,14 +511,25 @@ def make_device_dict(spec: TriggerSpec) -> dict:
     if spec.device_id in trigger_native_ttl.SUPPORTED_DEVICE_IDS:
         _nttl_sp = trigger_native_ttl.TRIGGER_NATIVE_TTL_SPECS[spec.device_id]
         notes += (
-            " 原厂 TTL 协议升级（%s，默认开启）：根治原厂固件 TTL 测光缺陷（去机身偏置、防负 FEC 下溢爆闪、"
-            "防 8-bit/16-bit 上溢黑片及高 ISO/FEC 丢失），2.4G 射频链路同步发射多品牌 Native TTL v1 "
-            "(0xE0/0xE5，统一 8 units/EV) 与修复版原厂 0xB9，已改机与未改机灯具一机双全无感兼容。"
+            " 精准线性 TTL 协议升级（Direct EV TTL，适配 %s 卡口，默认开启）：修复原版固件 TTL 测光缺陷（去机身偏置、防负 FEC 下溢爆闪、"
+            "防 8-bit/16-bit 上溢黑片及高 ISO/FEC 丢失），2.4G 射频链路同步发射精准线性 Direct EV TTL "
+            "(0xE0/0xE5，统一 8 units/EV) 与修复版原版 0xB9，已改机与未改机灯具一机双全无感兼容。"
             % _nttl_sp.brand_cn
         )
         usage["native_ttl"] = (
-            "TTL 模式自动生效（默认开启，无需菜单切换）：先发 0xE0 品牌头 + 修复版原厂 0xB9 + 统一 0xE5，"
-            "继承 KEY 与 12B SPECK 抗重放通道；勾选关闭 native_ttl 可 100% 回退原厂 TTL"
+            "TTL 模式自动生效（默认开启，无需菜单切换）：先发 0xE0 协议头 + 修复版原版 0xB9 + 统一 0xE5，"
+            "继承 KEY 与 12B SPECK 抗重放通道；勾选关闭 native_ttl 可 100% 回退原版 TTL"
+        )
+    if spec.device_id in trigger_usb_hid.SUPPORTED_DEVICE_IDS:
+        _usb_sp = trigger_usb_hid.USB_HID_SPECS[spec.device_id]
+        notes += (
+            " Type-C 手机直连引闪（USB HID，默认开启）：片上内置完整 USB 2.0 Full-Speed HID 协议栈"
+            "（VID 0x0483 / PID 0x572B，与 X3 手机端同协议 5A A5 帧 + 0x85 双向握手），"
+            "开机后 Type-C OTG 线直连手机即可实时引闪、调节 A–F/0–9 功率与造型灯，关机 G3 刷机 100%% 保留。"
+        )
+        usage["usb_trigger"] = (
+            "正常开机并用 Type-C OTG 数据线直连手机（%s），打开手机引闪 App 即可自动识别并控制引闪/功率/频道/ID；"
+            "关机按原厂组合键插线仍可正常 G3 刷机" % _usb_sp.product_str
         )
     d = {
         "id": spec.device_id,
@@ -539,6 +551,8 @@ def make_device_dict(spec: TriggerSpec) -> dict:
             opts_list.append(dict(ext_8192.OVERDRIVE_LEVEL_OPTION))
         if spec.device_id in trigger_native_ttl.SUPPORTED_DEVICE_IDS:
             opts_list.append(trigger_native_ttl.make_native_ttl_option(spec.device_id))
+        if spec.device_id in trigger_usb_hid.SUPPORTED_DEVICE_IDS:
+            opts_list.append(trigger_usb_hid.make_usb_trigger_option(spec.device_id))
         d["options"] = opts_list
     elif spec.rx_ar_cc_init_fn:
         d["options"] = [antireplay.ANTI_REPLAY_OPTION]
@@ -3778,7 +3792,10 @@ def _build_x2t_patches(
     preset_slot_addr = spec.x2t_ar_ctr_addr + 4
     c5_lbls: dict[str, int] = {}
     native_ttl = trigger_native_ttl.parse_native_ttl_option(spec.device_id, options)
+    usb_trigger = trigger_usb_hid.parse_usb_trigger_option(spec.device_id, options)
     nttl_hooks: list[tuple] = []
+    # 记录各原位洞 (patch_idx, base_va, cap, used_len, bytearray_buf)，供 Type-C USB HID 多洞精确装箱
+    x2t_usb_caves: list[tuple[int, int, int, int, bytearray]] = []
     if native_ttl and preset_info is None:
         raise RuntimeError("%s 开启 native_ttl 需要 Cave 5 (preset_info)" % spec.device_id)
 
@@ -3976,6 +3993,7 @@ def _build_x2t_patches(
             raise RuntimeError("%s X2T unpack/preset cave 超限：%d B > %d B" % (spec.device_id, len(c5_bytes), unpack_cap))
         c5_pad = bytearray(c5_bytes)
         _pad_nop(c5_pad, unpack_cap)
+        c5_used = len(c5_bytes)
         nttl_desc = ""
         if native_ttl:
             nttl_off = (len(c5_bytes) + 3) & ~3
@@ -3985,7 +4003,9 @@ def _build_x2t_patches(
                 spec, nttl_va, nttl_cap,
             )
             c5_pad[nttl_off:nttl_off + len(nttl_blob)] = nttl_blob
-            nttl_desc = " + Native TTL 引擎(%d/%d B)" % (nttl_meta["nttl_used"], nttl_cap)
+            c5_used = nttl_off + len(nttl_blob)
+            nttl_desc = " + Direct EV TTL 引擎(%d/%d B)" % (nttl_meta["nttl_used"], nttl_cap)
+        x2t_usb_caves.append((len(patches), unpack_fn, unpack_cap, c5_used, c5_pad))
         patches.append((
             unpack_fn, (unpack_cap, bytes.fromhex(unpack_pref)), bytes(c5_pad),
             "unpack_fn 压缩(精准复现) + 5 槽位独立 2KB 页预设保存/读取(SAVE/LOAD P1..P5, %d/%d B)%s"
@@ -4331,6 +4351,7 @@ def _build_x2t_patches(
         raise RuntimeError("%s X2T pack cave 超限：%d B > %d B" % (spec.device_id, len(c1_bytes), pack_cap))
     c1_pad = bytearray(c1_bytes)
     _pad_nop(c1_pad, pack_cap)
+    x2t_usb_caves.append((len(patches), spec.pack_fn, pack_cap, len(c1_bytes), c1_pad))
     patches.append((
         spec.pack_fn, (pack_cap, bytes.fromhex(spec.x2t_pack_prefix_hex)), bytes(c1_pad),
         "pack_fn 压缩(20 段精准复现) + 独立 KEY(%s)/V9.1.2/16 组/同步字主扩展 cave（%d/%d B）"
@@ -4409,6 +4430,7 @@ def _build_x2t_patches(
         raise RuntimeError("%s X2T step cave 超限：%d B > %d B" % (spec.device_id, len(c2_bytes), step_cap))
     c2_pad = bytearray(c2_bytes)
     _pad_nop(c2_pad, step_cap)
+    x2t_usb_caves.append((len(patches), spec.x2t_step_fn, step_cap, len(c2_bytes), c2_pad))
     patches.append((
         spec.x2t_step_fn, (step_cap, bytes.fromhex(spec.x2t_step_prefix_hex)), bytes(c2_pad),
         "step_m_power 压缩重写（%s..1/1..1/%s）%s（%d/%d B）"
@@ -4496,6 +4518,7 @@ def _build_x2t_patches(
             raise RuntimeError("%s X2T cc_init cave 超限：%d B > %d B" % (spec.device_id, len(c3_bytes), cc_cap))
         c3_pad = bytearray(c3_bytes)
         _pad_nop(c3_pad, cc_cap)
+        x2t_usb_caves.append((len(patches), spec.x2t_cc_init_fn, cc_cap, len(c3_bytes), c3_pad))
         patches.append((
             spec.x2t_cc_init_fn, (cc_cap, bytes.fromhex(spec.x2t_cc_init_prefix_hex)), bytes(c3_pad),
             "CC2500_Init 压缩 + 12B SPECK-64/128 滚动码发包引擎(TX_ID=%d, %d/%d B)"
@@ -4639,11 +4662,42 @@ def _build_x2t_patches(
         raise RuntimeError("%s X2T dpm cave 超限：%d B > %d B" % (spec.device_id, len(c4_bytes), dpm_cap))
     c4_pad = bytearray(c4_bytes)
     _pad_nop(c4_pad, dpm_cap)
+    x2t_usb_caves.append((len(patches), spec.x2t_dpm_start, dpm_cap, len(c4_bytes), c4_pad))
     patches.append((
         spec.x2t_dpm_start, (dpm_cap, bytes.fromhex(spec.x2t_dpm_prefix_hex)), bytes(c4_pad),
         "draw_power_main 原地重写（%s..1/1..1/%s, +0.x, 小数同步，%d/%d B）"
         % (od_label, min_pwr_key, len(c4_bytes), dpm_cap),
     ))
+
+    # =========================================================================
+    # Type-C USB HID 手机引闪引擎（多洞精确装箱至上述 4..5 个原位洞尾部，零文件增长）
+    # =========================================================================
+    if usb_trigger:
+        free_slices: list[tuple[int, int]] = []
+        for _pidx, c_base, c_cap, c_used, _cbuf in x2t_usb_caves:
+            f_va = (c_base + c_used + 3) & ~3
+            f_cap = (c_base + c_cap) - f_va
+            if f_cap >= 24:
+                free_slices.append((f_va, f_cap))
+        usb_placements, usb_hook_patch, _usb_meta = trigger_usb_hid.build_multi_cave(
+            spec.device_id, free_slices,
+        )
+        touched_caves: set[int] = set()
+        for p_va, p_blob in usb_placements:
+            placed = False
+            for idx_i, (pidx, c_base, c_cap, c_used, cbuf) in enumerate(x2t_usb_caves):
+                if c_base + c_used <= p_va and p_va + len(p_blob) <= c_base + c_cap:
+                    off = p_va - c_base
+                    cbuf[off:off + len(p_blob)] = p_blob
+                    touched_caves.add(idx_i)
+                    placed = True
+                    break
+            assert placed, "%s USB HID 块 0x%08X(%dB) 未归属任何原位洞" % (spec.device_id, p_va, len(p_blob))
+        for idx_i in touched_caves:
+            pidx, c_base, c_cap, _c_used, cbuf = x2t_usb_caves[idx_i]
+            p_addr, p_orig, _old_b, p_desc = patches[pidx]
+            patches[pidx] = (p_addr, p_orig, bytes(cbuf), p_desc + " + Type-C USB HID 模块")
+        patches.append(usb_hook_patch)
 
     # =========================================================================
     # 小型挂钩点（全部位于非叶函数内，逐字节校验 orig_bytes！）
@@ -4984,9 +5038,64 @@ def _compute_patches(
         ))
         if spec.xpro_kind:
             patches.extend(_build_xpro_patches(spec, key, anti_replay, tx_id, options=options))
-            if spec.xpro_kind == "xpro2" and trigger_native_ttl.parse_native_ttl_option(spec.device_id, options):
-                nttl_patches, _ = trigger_native_ttl.build_xpro2_native_ttl_patches(spec)
-                patches.extend(nttl_patches)
+            if spec.xpro_kind == "xpro2":
+                nttl_on = trigger_native_ttl.parse_native_ttl_option(spec.device_id, options)
+                usb_on = trigger_usb_hid.parse_usb_trigger_option(spec.device_id, options)
+                if nttl_on or usb_on:
+                    nttl_patches, nttl_meta = trigger_native_ttl.build_xpro2_native_ttl_patches(
+                        spec, include_native_ttl=nttl_on,
+                    )
+                    if usb_on:
+                        p_addr, p_orig, p_bytes, p_desc = nttl_patches[0]
+                        pack_buf = bytearray(p_bytes)
+                        helper_va = (nttl_meta["cave_va"] + nttl_meta["total_used"] + 3) & ~3
+                        hlp_bytes = trigger_usb_hid.build_xpro2_cfn_draw_tbl_helper(
+                            helper_va, spec.xpro_cfn_chr_fn,
+                        )
+                        h_off = helper_va - p_addr
+                        pack_buf[h_off:h_off + len(hlp_bytes)] = hlp_bytes
+                        pack_free_va = helper_va + len(hlp_bytes)
+                        pack_free_cap = (p_addr + len(pack_buf)) - pack_free_va
+
+                        # 汇总 4 个原位洞：pack_fn 尾部 + STBY/LIGHT/GROUPS 表驱动压缩释放洞
+                        xp_caves: list[tuple[int, int, int, bytearray, str, str | None]] = [
+                            (p_addr, len(pack_buf), pack_free_va - p_addr, pack_buf, "pack_fn", None),
+                        ]
+                        free_slices: list[tuple[int, int]] = [(pack_free_va, pack_free_cap)]
+                        for cname, bs, be, pfx_hex, calls, set_sp4 in trigger_usb_hid.XPRO2_CFN_CAVES[spec.device_id]:
+                            stub_b, fva, fcap = trigger_usb_hid.build_xpro2_cfn_block_stub(
+                                bs, be, calls, helper_va, set_sp4=set_sp4,
+                            )
+                            cbuf = bytearray(stub_b)
+                            _pad_nop(cbuf, be - bs)
+                            xp_caves.append((bs, be - bs, fva - bs, cbuf, cname, pfx_hex))
+                            free_slices.append((fva, fcap))
+
+                        usb_placements, usb_hook_patch, _usb_meta = trigger_usb_hid.build_multi_cave(
+                            spec.device_id, free_slices,
+                        )
+                        for u_va, u_blob in usb_placements:
+                            placed = False
+                            for c_base, c_cap, c_used, cbuf, _cn, _pfx in xp_caves:
+                                if c_base + c_used <= u_va and u_va + len(u_blob) <= c_base + c_cap:
+                                    u_off = u_va - c_base
+                                    cbuf[u_off:u_off + len(u_blob)] = u_blob
+                                    placed = True
+                                    break
+                            assert placed, "%s XProII USB HID 块 0x%08X(%dB) 未归属任何原位洞" % (
+                                spec.device_id, u_va, len(u_blob),
+                            )
+                        nttl_patches[0] = (
+                            p_addr, p_orig, bytes(pack_buf), p_desc + " + Type-C USB HID 引擎",
+                        )
+                        for c_base, c_cap, _c_used, cbuf, cname, pfx_hex in xp_caves[1:]:
+                            assert pfx_hex is not None
+                            patches.append((
+                                c_base, (c_cap, bytes.fromhex(pfx_hex)), bytes(cbuf),
+                                "XProII C.Fn %s 表驱动无损压缩 + Type-C USB HID 模块 (%d B)" % (cname, c_cap),
+                            ))
+                        patches.append(usb_hook_patch)
+                    patches.extend(nttl_patches)
 
     elif spec.profile == "cm4_cfn":
         orig_sync = bytes.fromhex(spec.orig_sync_hex)
@@ -7626,6 +7735,12 @@ def _run_unicorn_suite(
             spec, patched_payload, orig_payload, key, options,
         ))
 
+    if trigger_usb_hid.parse_usb_trigger_option(spec.device_id, options):
+        results.extend(trigger_usb_hid.verify_trigger_usb_hid(
+            spec.device_id, spec.base, patched_payload,
+            cfn_chr_fn=spec.xpro_cfn_chr_fn,
+        ))
+
     return results
 
 
@@ -7633,11 +7748,15 @@ def _run_unicorn_suite(
 # verify()
 # ---------------------------------------------------------------------------
 def _detect_options(spec: TriggerSpec, payload: bytes, key: int) -> dict | None:
-    """当 verify(..., options=None) 时，从已打补丁镜像自动反推构建选项（anti_replay/tx_id/min_power/overdrive_level/native_ttl）。"""
+    """当 verify(..., options=None) 时，从已打补丁镜像自动反推构建选项（anti_replay/tx_id/min_power/overdrive_level/native_ttl/usb_trigger）。"""
     detected: dict = {}
     if spec.x2t_enabled:
         if spec.device_id in trigger_native_ttl.SUPPORTED_DEVICE_IDS:
             detected["native_ttl"] = trigger_native_ttl.detect_native_ttl(
+                spec.device_id, spec.base, payload,
+            )
+        if spec.device_id in trigger_usb_hid.SUPPORTED_DEVICE_IDS:
+            detected["usb_trigger"] = trigger_usb_hid.detect_usb_trigger(
                 spec.device_id, spec.base, payload,
             )
         cc_off = spec.x2t_cc_init_fn - spec.base
@@ -7675,6 +7794,10 @@ def _detect_options(spec: TriggerSpec, payload: bytes, key: int) -> dict | None:
     if spec.xpro_kind == "xpro2":
         if spec.device_id in trigger_native_ttl.SUPPORTED_DEVICE_IDS:
             detected["native_ttl"] = trigger_native_ttl.detect_native_ttl(
+                spec.device_id, spec.base, payload,
+            )
+        if spec.device_id in trigger_usb_hid.SUPPORTED_DEVICE_IDS:
+            detected["usb_trigger"] = trigger_usb_hid.detect_usb_trigger(
                 spec.device_id, spec.base, payload,
             )
         cc_off = spec.xpro_cc_init_fn - spec.base

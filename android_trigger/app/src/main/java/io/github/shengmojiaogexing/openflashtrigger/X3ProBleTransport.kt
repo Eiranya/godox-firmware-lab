@@ -48,13 +48,18 @@ class X3ProBleTransport(
     override var isMirrorActive: Boolean = false
         private set
 
-    override var statusText: String = "X3 Pro BLE 未连接"
+    override var statusText: String = "BLE 引闪器未连接"
         private set
 
     private val scanCallback = object : ScanCallback() {
         override fun onScanResult(callbackType: Int, result: ScanResult) {
             val name = result.device?.name ?: result.scanRecord?.deviceName ?: return
-            if (name.startsWith("GDBH-", ignoreCase = true) || name.contains("X3Pro", ignoreCase = true)) {
+            if (name.startsWith("GDBH-", ignoreCase = true) ||
+                name.contains("X3Pro", ignoreCase = true) ||
+                name.contains("X2T", ignoreCase = true) ||
+                name.contains("XProII", ignoreCase = true) ||
+                name.contains("XPro2", ignoreCase = true)
+            ) {
                 stopScan()
                 updateStatus("发现 $name，正在连接...", false)
                 gatt = result.device.connectGatt(context, false, gattCallback, android.bluetooth.BluetoothDevice.TRANSPORT_LE)
@@ -170,7 +175,7 @@ class X3ProBleTransport(
         }
         stopScan()
         scanning = true
-        updateStatus("正在扫描 X3 Pro (GDBH-*)...", false)
+        updateStatus("正在扫描 BLE 引闪器 (X3Pro/X2T/XProII)...", false)
         val settings = ScanSettings.Builder()
             .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
             .build()
