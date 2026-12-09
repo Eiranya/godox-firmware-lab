@@ -3788,7 +3788,7 @@ def _resolve_image() -> str:
         return _IMAGE_OVERRIDE[0]
     here = os.path.dirname(os.path.abspath(__file__))
     root = os.path.dirname(os.path.dirname(here))
-    return os.path.join(root, DEVICE["image"].replace("/", os.sep))
+    return common.resolve_repo_path(DEVICE["image"], fallback_root=root)
 
 
 def _original() -> bytes:

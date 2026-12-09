@@ -6555,8 +6555,7 @@ def apply_spec(
 # ==============================================================================
 
 def _resolve_original(device_info: dict) -> bytes | None:
-    root = os.path.dirname(_KEYPATCH_DIR)
-    path = os.path.join(root, device_info["image"].replace("/", os.sep))
+    path = common.resolve_repo_path(device_info["image"], fallback_root=os.path.dirname(_KEYPATCH_DIR))
     if not os.path.isfile(path):
         return None
     with open(path, "rb") as f:

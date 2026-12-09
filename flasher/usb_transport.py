@@ -1410,9 +1410,10 @@ def _scan_windows_devices(*, probe_g3: bool = True, force_probe: bool = False) -
                         time.monotonic(), g3_v2, g3_dev_id, prod_str, mfg_str, serial_str, bcd_ver, driver_status, driver_msg
                     )
 
+        _generic_g3_prods = ("godox", "godox_iap", "hid iap interface", "st", "stm", "stm32", "custom hid", "usb 输入设备")
         label = f"Godox G3 V2.0 ({g3_dev_id})" if (g3_v2 and g3_dev_id) else (
             "Godox G3 V2.0 HID" if g3_v2 else (
-                f"Godox G3 HID ({prod_str})" if prod_str and prod_str.lower() not in ("godox", "godox_iap", "hid iap interface") else "Godox G3 Legacy HID"
+                f"Godox G3 HID ({prod_str})" if prod_str and prod_str.lower() not in _generic_g3_prods else "Godox G3 Legacy HID"
             )
         )
         hw_sig = f"v2={int(g3_v2)}:{g3_dev_id or prod_str}:{serial_str}:{bcd_ver:04X}"
@@ -1669,9 +1670,10 @@ def _scan_posix_devices(*, probe_g3: bool = True, force_probe: bool = False) -> 
                         _G3_PROBE_CACHE[norm_p] = (
                             time.monotonic(), g3_v2, g3_id, prod_str, mfg_str, serial_str, bcd_ver, status, msg
                         )
+            _generic_g3_prods = ("godox", "godox_iap", "hid iap interface", "st", "stm", "stm32", "custom hid", "usb 输入设备")
             label = f"Godox G3 V2.0 ({g3_id})" if (g3_v2 and g3_id) else (
                 "Godox G3 V2.0 HID" if g3_v2 else (
-                    f"Godox G3 HID ({prod_str})" if prod_str and prod_str.lower() not in ("godox", "godox_iap", "hid iap interface") else "Godox G3 Legacy HID"
+                    f"Godox G3 HID ({prod_str})" if prod_str and prod_str.lower() not in _generic_g3_prods else "Godox G3 Legacy HID"
                 )
             )
             hw_sig = f"v2={int(g3_v2)}:{g3_id or prod_str}:{serial_str}:{bcd_ver:04X}"

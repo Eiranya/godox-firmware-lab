@@ -887,7 +887,7 @@ def _get_ar_font43_glyphs() -> list[dict]:
 
 
 def _load_firmware_from_relpath(rel_path: str) -> bytes:
-    path = os.path.join(_ROOT_DIR, rel_path)
+    path = common.resolve_repo_path(rel_path, fallback_root=_ROOT_DIR)
     with open(path, "rb") as fh:
         return fh.read()
 

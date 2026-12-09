@@ -1987,17 +1987,36 @@ _LED_UI_ITEMS: list[tuple[int, int, int, int, int, int, str, str]] = [
 ]
 
 
+def _load_x3c_canon_ttl():
+    import x3c_canon_ttl  # noqa: E402
+    return x3c_canon_ttl
+
+
+def _detect_canon_ttl_info(spec: X3Spec, patched: bytes) -> tuple[bool, int, int]:
+    """若镜像包含 X3-C Canon Native E-TTL II 补丁，返回 (True, build_page_va, font_va)，否则 (False, 0, 0)。"""
+    if getattr(spec, "device_id", "") != "x3c":
+        return False, 0, 0
+    mod = _load_x3c_canon_ttl()
+    if not mod.detect_canon_ttl_from_image(spec, patched):
+        return False, 0, 0
+    _, mlo = mod.build_main_canon_ttl_injection(spec)
+    return True, mlo["build_canon_ttl_page"], mlo["font_cttl_cn"]
+
+
 def build_led_injection(spec: X3Spec, touch_ui: bool = True, led_mgr: bool = True,
                         key_page_addr: int = 0,
                         preset_page_addr: int = 0,
-                        preset_font_addr: int = 0) -> tuple[bytes, dict]:
-    """生成设置网格追加格（LED灯 / KEY模式 / 预设）与常亮灯全 16 组管理界面（spec.led_inj_base 起）。
+                        preset_font_addr: int = 0,
+                        canon_ttl_page_addr: int = 0,
+                        canon_ttl_font_addr: int = 0) -> tuple[bytes, dict]:
+    """生成设置网格追加格（LED灯 / KEY模式 / 预设 / TTL协议）与常亮灯全 16 组管理界面（spec.led_inj_base 起）。
 
-    支持全部非空组合：按启用顺序分配 Page 14/15/16（默认 LED=14, KEY=15, 预设=16）。
+    支持全部非空组合：按启用顺序分配 Page 14/15/16/17（默认 LED=14, KEY=15, 预设=16, TTL协议=17）。
     """
     use_preset = bool(preset_page_addr)
-    if not (led_mgr or touch_ui or use_preset):
-        raise ValueError("build_led_injection 至少需要启用 led_mgr / touch_ui / preset 之一")
+    use_cttl = bool(canon_ttl_page_addr)
+    if not (led_mgr or touch_ui or use_preset or use_cttl):
+        raise ValueError("build_led_injection 至少需要启用 led_mgr / touch_ui / preset / canon_ttl 之一")
     if led_mgr and not spec.has_led_mgr:
         raise ValueError("%s 尚未配置常亮灯 UI 函数地址" % spec.model)
     if touch_ui and not key_page_addr:
@@ -2014,9 +2033,12 @@ def build_led_injection(spec: X3Spec, touch_ui: bool = True, led_mgr: bool = Tru
     preset_page_id = next_pg if use_preset else None
     if use_preset:
         next_pg += 1
+    canon_ttl_page_id = next_pg if use_cttl else None
+    if use_cttl:
+        next_pg += 1
     max_page_id = next_pg - 1
 
-    # 1) page_switch(win, page) hook：分发 LED 页 / KEY 页 / 预设页，其余交回原厂 tbb
+    # 1) page_switch(win, page) hook：分发 LED 页 / KEY 页 / 预设页 / TTL协议页，其余交回原厂 tbb
     a.label("hook_pageswitch")
     if led_mgr:
         a.cmp_imm(1, led_page_id)
@@ -2027,6 +2049,9 @@ def build_led_injection(spec: X3Spec, touch_ui: bool = True, led_mgr: bool = Tru
     if use_preset:
         a.cmp_imm(1, preset_page_id)
         a.beq("ps_preset_page")
+    if use_cttl:
+        a.cmp_imm(1, canon_ttl_page_id)
+        a.beq("ps_cttl_page")
     a.cmp_imm(1, 13)
     a.bhi("ps_ret")
     a.b_w(spec.page_switch + 4)
@@ -2036,6 +2061,9 @@ def build_led_injection(spec: X3Spec, touch_ui: bool = True, led_mgr: bool = Tru
     if use_preset:
         a.label("ps_preset_page")
         a.b_w(preset_page_addr)
+    if use_cttl:
+        a.label("ps_cttl_page")
+        a.b_w(canon_ttl_page_addr)
     a.label("ps_ret")
     a.bx_lr()
 
@@ -2060,6 +2088,9 @@ def build_led_injection(spec: X3Spec, touch_ui: bool = True, led_mgr: bool = Tru
         a.bl("hlp_add_menu_tile")
     if use_preset:
         a.addr_label(7, "tile_desc_preset")
+        a.bl("hlp_add_menu_tile")
+    if use_cttl:
+        a.addr_label(7, "tile_desc_cttl")
         a.bl("hlp_add_menu_tile")
     # 恢复被覆盖指令 movs r0,#0x5c; movs r1,#4 并返回
     a.movs(0, 0x5C)
@@ -2604,6 +2635,10 @@ def build_led_injection(spec: X3Spec, touch_ui: bool = True, led_mgr: bool = Tru
         a.cstr("s_preset_icon", "PRE")
         a.cstr("s_preset_tile_cn", "预设")
         a.cstr("s_preset_tile_en", "Preset")
+    if use_cttl:
+        a.cstr("s_cttl_icon", "TTL")
+        a.cstr("s_cttl_tile_cn", "TTL协议")
+        a.cstr("s_cttl_tile_en", "TTL Proto")
 
     a.align(4)
     if led_mgr:
@@ -2624,6 +2659,12 @@ def build_led_injection(spec: X3Spec, touch_ui: bool = True, led_mgr: bool = Tru
         a.word_label("s_preset_tile_cn")
         a.word_label("s_preset_tile_en")
         a.emit(struct.pack("<I", preset_font_addr or spec.font_cn_addr))
+    if use_cttl:
+        a.label("tile_desc_cttl")
+        a.word_label("s_cttl_icon")
+        a.word_label("s_cttl_tile_cn")
+        a.word_label("s_cttl_tile_en")
+        a.emit(struct.pack("<I", canon_ttl_font_addr or spec.font_cn_addr))
     if led_mgr:
         a.label("led_ui_table")
         for x, y, w, h, st_off, flags, en_lbl, cn_lbl in _LED_UI_ITEMS:
@@ -2640,6 +2681,7 @@ def build_led_injection(spec: X3Spec, touch_ui: bool = True, led_mgr: bool = Tru
         "led_page_id": led_page_id,
         "key_page_id": key_page_id,
         "preset_page_id": preset_page_id,
+        "canon_ttl_page_id": canon_ttl_page_id,
         "max_page_id": max_page_id,
         "size": len(code),
     }
@@ -2653,25 +2695,30 @@ def _led_patched_regions(spec: X3Spec, touch_ui: bool = True,
                          led_mgr: bool = True,
                          key_page_addr: int = 0,
                          preset_page_addr: int = 0,
-                         preset_font_addr: int = 0) -> list[tuple[int, bytes, bytes, str]]:
-    """返回设置网格追加（LED灯 / KEY模式 / 预设）与 Page 14/15/16 全部补丁点清单。"""
+                         preset_font_addr: int = 0,
+                         canon_ttl_page_addr: int = 0,
+                         canon_ttl_font_addr: int = 0) -> list[tuple[int, bytes, bytes, str]]:
+    """返回设置网格追加（LED灯 / KEY模式 / 预设 / TTL协议）与 Page 14/15/16/17 全部补丁点清单。"""
     use_led = bool(led_mgr and spec.has_led_mgr)
     use_ui = bool(touch_ui and spec.has_touch_ui)
     use_pr = bool(preset_page_addr)
-    if not (use_led or use_ui or use_pr):
+    use_cttl = bool(canon_ttl_page_addr)
+    if not (use_led or use_ui or use_pr or use_cttl):
         return []
     led_code, layout = build_led_injection(
         spec, touch_ui=use_ui, led_mgr=use_led, key_page_addr=key_page_addr,
-        preset_page_addr=preset_page_addr, preset_font_addr=preset_font_addr)
+        preset_page_addr=preset_page_addr, preset_font_addr=preset_font_addr,
+        canon_ttl_page_addr=canon_ttl_page_addr, canon_ttl_font_addr=canon_ttl_font_addr)
     b_ps = _Asm(spec.page_switch)
     b_ps.b_w(layout["hook_pageswitch"])
     b_sm = _Asm(spec.set_menu_hook)
     b_sm.bl(layout["hook_set_menu_tile"])
-    n_tiles = 13 + int(use_led) + int(use_ui) + int(use_pr)
+    n_tiles = 13 + int(use_led) + int(use_ui) + int(use_pr) + int(use_cttl)
     cmp_bytes = bytes([n_tiles, 0x28])
     desc_tiles = " + ".join(([LED_STR_TILE_CN] if use_led else [])
                             + ([KEY_STR_TILE_CN] if use_ui else [])
-                            + (["预设"] if use_pr else []))
+                            + (["预设"] if use_pr else [])
+                            + (["TTL协议"] if use_cttl else []))
     return [
         (spec.page_switch, spec.page_switch_orig, b_ps.build(),
          "page_switch(0x%08X): B.W -> 扩展独立页（%s）" % (spec.page_switch, desc_tiles)),
@@ -4256,9 +4303,11 @@ def verify_touch_ui_suite(spec: X3Spec, orig: bytes, patched: bytes, key: int,
         if has_pr:
             _, pr_lo = x3_preset.build_preset_injection(spec, preset_page_id=LED_PAGE_ID + 1)
             pr_pg_a, pr_fnt_a = pr_lo["build_preset_page"], pr_lo["font_preset_cn"]
+        has_cttl, cttl_pg_a, cttl_fnt_a = _detect_canon_ttl_info(spec, patched)
         led_code, led_lo = build_led_injection(
             spec, touch_ui=True, led_mgr=False, key_page_addr=ui_layout["build_key_page"],
-            preset_page_addr=pr_pg_a, preset_font_addr=pr_fnt_a)
+            preset_page_addr=pr_pg_a, preset_font_addr=pr_fnt_a,
+            canon_ttl_page_addr=cttl_pg_a, canon_ttl_font_addr=cttl_fnt_a)
         uc_t, st_t = _uc_led_env(spec, patched, lang=0, brand_mode=0, flag_ram=key_ram)
         sp_caller = UC_STACK - 0x40
         panel_ptr = 0x20050080
@@ -4468,10 +4517,12 @@ def verify_led_suite(spec: X3Spec, patched: bytes, key: int,
         pr_pg_id = LED_PAGE_ID + 1 + int(use_ui)
         _, pr_lo = x3_preset.build_preset_injection(spec, preset_page_id=pr_pg_id)
         pr_pg_a, pr_fnt_a = pr_lo["build_preset_page"], pr_lo["font_preset_cn"]
+    has_cttl, cttl_pg_a, cttl_fnt_a = _detect_canon_ttl_info(spec, patched)
     led_code, layout = build_led_injection(
         spec, touch_ui=use_ui, led_mgr=True, key_page_addr=key_page_addr,
-        preset_page_addr=pr_pg_a, preset_font_addr=pr_fnt_a)
-    n_tiles = 14 + int(use_ui) + int(has_pr)
+        preset_page_addr=pr_pg_a, preset_font_addr=pr_fnt_a,
+        canon_ttl_page_addr=cttl_pg_a, canon_ttl_font_addr=cttl_fnt_a)
+    n_tiles = 14 + int(use_ui) + int(has_pr) + int(has_cttl)
     results.append((_decode_bw(spec, patched, spec.page_switch) == layout["hook_pageswitch"],
                     "page_switch(0x%08X) B.W -> 0x%08X" % (spec.page_switch, layout["hook_pageswitch"])))
     results.append((_decode_bl(spec, patched, spec.set_menu_hook) == layout["hook_set_menu_tile"],
@@ -4526,16 +4577,25 @@ def verify_led_suite(spec: X3Spec, patched: bytes, key: int,
             ok_key_c = (c1 and c1[1] == panel_ptr and (c1[2], c1[3]) == want_key_xy
                         and c1[4] == 0xA8 and c1[5] == 0xA6
                         and KEY_STR_ICON in lbls and want_key_txt in lbls)
-        if not (ok_led_c and ok_key_c
-                and len(st["cards"]) == (1 + int(use_ui) + int(has_pr))
-                and len(st["ev_cbs"]) == (1 + int(use_ui) + int(has_pr))
+        ok_cttl_c = True
+        if has_cttl:
+            cttl_idx = 1 + int(use_ui) + int(has_pr)
+            c_cttl = st["cards"][cttl_idx] if len(st["cards"]) > cttl_idx else None
+            want_cttl_txt = "TTL协议" if lang == 0 else "TTL Proto"
+            ok_cttl_c = (c_cttl and c_cttl[1] == panel_ptr
+                         and c_cttl[4] == 0xA8 and c_cttl[5] == 0xA6
+                         and "TTL" in lbls and want_cttl_txt in lbls)
+        if not (ok_led_c and ok_key_c and ok_cttl_c
+                and len(st["cards"]) == (1 + int(use_ui) + int(has_pr) + int(has_cttl))
+                and len(st["ev_cbs"]) == (1 + int(use_ui) + int(has_pr) + int(has_cttl))
                 and all(cb == (spec.set_menu_cb | 1) for _, cb in st["ev_cbs"])
                 and bytes(uc.mem_read(0x20042670, 0x50)) == b"\xAA" * 0x50):
             tile_ok = False
             break
     results.append((tile_ok,
-                    "Unicorn 设置网格追加：Tile 13('LED灯'/'LED Lamp')%s 坐标/文字/回调全正确且 0 越界"
-                    % (" + Tile 14('KEY模式'/'KEY Mode')" if use_ui else "")))
+                    "Unicorn 设置网格追加：Tile 13('LED灯'/'LED Lamp')%s%s 坐标/文字/回调全正确且 0 越界"
+                    % (" + Tile 14('KEY模式'/'KEY Mode')" if use_ui else "",
+                       " + Tile('TTL协议'/'TTL Proto')" if has_cttl else "")))
 
     # 2) 验证点击 Tile 13 -> page=14（及 Tile 14 -> page=15）、原厂 tbb 完好、Page 14 全部 14 卡片+左白条就绪
     uc, st = _uc_led_env(spec, patched, key_on=0, ident=5, flag_ram=flag_ram, lang=0)
@@ -5824,12 +5884,13 @@ def verify(spec: X3Spec, patched: bytes, key: int,
     key = common.validate_key(key)
     x3_preset = _load_x3_preset()
     has_pr = x3_preset.detect_preset_from_image(spec, patched)
+    has_cttl, _, _ = _detect_canon_ttl_info(spec, patched)
     if options is None:
         touch_ui = bool(spec.has_touch_ui and _decode_bw(spec, patched, spec.boot_clamp_pop) == spec.ui_inj_base)
         o_cmp = _off(spec, spec.set_menu_cb_cmp)
         cmp_val = patched[o_cmp]
-        if touch_ui or has_pr:
-            led_mgr = bool(spec.has_led_mgr and (cmp_val - 13 - int(touch_ui) - int(has_pr)) >= 1)
+        if touch_ui or has_pr or has_cttl:
+            led_mgr = bool(spec.has_led_mgr and (cmp_val - 13 - int(touch_ui) - int(has_pr) - int(has_cttl)) >= 1)
         else:
             led_mgr = bool(spec.has_led_mgr and _decode_bw(spec, patched, spec.page_switch) == spec.led_inj_base)
         anti_replay, tx_id = detect_ar_from_image(spec, patched)

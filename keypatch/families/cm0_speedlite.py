@@ -3688,9 +3688,8 @@ def apply_spec(
 
 
 def load_verified_orig(device_info: dict) -> bytes:
-    """加载并校验原厂固件字节（按 device_info['image'] 与 sha256 核对）。"""
-    repo_root = Path(_KEYPATCH_DIR).parent
-    img_path = repo_root / device_info["image"]
+    """加载并校验原厂固件字节（按 device_info['image'] 与 sha256 核对，兼容独立打包 GODOX_DATA_DIR）。"""
+    img_path = Path(common.resolve_repo_path(device_info["image"], fallback_root=str(Path(_KEYPATCH_DIR).parent)))
     if not img_path.is_file():
         raise FileNotFoundError(f"找不到原厂固件镜像用于差异验证: {img_path}")
     raw = img_path.read_bytes()

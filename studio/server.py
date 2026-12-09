@@ -36,6 +36,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 _FROZEN = bool(getattr(sys, "frozen", False))
 _BUNDLE_ROOT = getattr(sys, "_MEIPASS", None) or os.path.dirname(HERE)
 REPO = os.environ.get("GODOX_DATA_DIR") or (os.path.dirname(sys.executable) if _FROZEN else os.path.dirname(HERE))
+os.environ.setdefault("GODOX_DATA_DIR", REPO)
 KEYPATCH_DIR = os.path.join(_BUNDLE_ROOT, "keypatch")
 STATIC_DIR = os.path.join(_BUNDLE_ROOT, "studio", "static") if _FROZEN else os.path.join(HERE, "static")
 DEFAULT_BUILDS_DIR = os.path.join(REPO, "builds") if _FROZEN else os.path.join(HERE, "builds")
@@ -250,6 +251,12 @@ def _build_feature_summary(device_id: str, kind: str, info: dict) -> dict:
         features.append({
             "name": "Type-C 手机悬浮引闪支持 (USB HID 亚毫秒触发)",
             "effect": "支持 Android 悬浮窗 App 通过 Type-C OTG 线亚毫秒级引闪、调功率与开关造型灯；非自定义魔术头包 100% 透传，完全保留官方 G3 固件升级。",
+        })
+
+    if "canon_ttl" in opt_ids:
+        features.append({
+            "name": "佳能原厂级 E-TTL II 双 MCU 重写 (机内可切 神牛/佳能 协议)",
+            "effect": "设置页新增「TTL协议 / TTL Proto」，支持神牛原版协议(0xB9)与佳能原厂协议(0xE0..0xE5)掉电持久热切换；佳能模式下零机身 ID 偏置、32-bit 饱和防爆闪、多组顺序预闪/Gr 混合/HSS 精确标定与 1/1..1/8192 无损线性 TCM。",
         })
 
     if "ui_redesign" in opt_ids or "touch_ui" in opt_ids:
@@ -577,8 +584,13 @@ def api_generate(payload: dict, builds_dir: str) -> dict:
                         except Exception as exc:  # noqa: BLE001
                             verify_results = [{"ok": False, "msg": "验证执行失败: %s" % exc}]
                         if verify_results and not all(v["ok"] for v in verify_results):
-                            raise ApiError("%s 离线验证失败，已中止导出" % device_id,
-                                           device=device_id, verify=verify_results)
+                            first_bad = next((v.get("msg") for v in verify_results if not v.get("ok") and v.get("msg")), "")
+                            err_msg = (
+                                "%s 离线验证失败，已中止导出（%s）" % (device_id, first_bad)
+                                if first_bad else
+                                "%s 离线验证失败，已中止导出" % device_id
+                            )
+                            raise ApiError(err_msg, device=device_id, verify=verify_results)
                     if not verify_results and not warnings:
                         warnings.append("未产生验证结果")
 

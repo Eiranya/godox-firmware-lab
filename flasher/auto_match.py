@@ -34,21 +34,44 @@ from flasher.proto_g2 import (
 # 通用的、不含具体机型信息的 USB 描述符字符串（黑名单，避免误匹配）
 _GENERIC_USB_STRINGS = {
     "",
+    "st",
+    "stm",
+    "stmicro",
+    "stmicroelectronics",
+    "hid",
+    "iap",
+    "usb",
+    "dfu",
+    "boot",
+    "bootloader",
+    "custom hid",
+    "generic hid",
+    "hid device",
     "godox",
     "godox_iap",
     "godox iap",
-    "hid iap interface",
+    "godox_hid",
     "godox hid",
+    "godox hid iap",
+    "hid iap interface",
     "godox g3",
     "godox g3 hid",
     "godox g3 legacy hid",
     "godox g3 v2.0 hid",
     "stm32 bootloader",
+    "stm32 custom hid",
+    "stm32 human interface",
+    "stm32 custom human interface",
     "stm device in dfu mode",
     "usb input device",
+    "usb 输入设备",
     "hid-compliant vendor-defined device",
+    "符合 hid 标准的供应商定义设备",
     "atxmega128b1",
     "atxmega128a1u",
+    "at32",
+    "gd32",
+    "ch32",
     "usb composite device",
 }
 
@@ -67,7 +90,16 @@ def _is_meaningful_hw_name(text: str) -> bool:
     low = clean.lower()
     if low in _GENERIC_USB_STRINGS:
         return False
-    if low.startswith("stm32") or low.startswith("stm device") or low.startswith("godox_iap"):
+    if (
+        low.startswith("stm32")
+        or low.startswith("stmicro")
+        or low.startswith("stm device")
+        or low.startswith("godox_iap")
+        or low.startswith("at32")
+        or low.startswith("gd32")
+        or low.startswith("hid ")
+        or low.startswith("usb ")
+    ):
         return False
     return len(_norm_token(clean)) >= 2
 
@@ -339,10 +371,14 @@ def match_connected_device(
     ]
 
     # -----------------------------------------------------------------------
-    # 层级 1：硬件自报型号（G3 V2.0 A1 device_id 或专属非通用 USB ProductString）
-    # 铁律：只要硬件上报了具体型号字符串，绝不允许跌落到下层的盲队列匹配！
+    # 层级 1：硬件自报型号（仅限 G3 V2.0 A1 协议直报的 g3_device_id）
+    # 铁律：
+    # - 只要硬件通过 G3 V2.0 握手明确上报了型号（或声明为 G3 V2.0），绝不允许跌落到下层盲队列匹配！
+    # - G1 / G2 / G3 Legacy 的 USB ProductString 只是芯片/Bootloader 通用描述（如 V860III-S
+    #   的 STM32 Bootloader 会返回 "st"、中文系统会返回 "USB 输入设备"），不是权威机型 ID，
+    #   绝不能将其误判为硬件自报型号而触发 hardware_mismatch 锁死合法设备！
     # -----------------------------------------------------------------------
-    hw_probe_str = g3_dev_id if g3_dev_id else (prod_str if _is_meaningful_hw_name(prod_str) else "")
+    hw_probe_str = g3_dev_id if g3_dev_id else ""
     if g3_v2 or hw_probe_str:
         if not hw_probe_str:
             return {

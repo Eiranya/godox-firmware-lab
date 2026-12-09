@@ -474,7 +474,7 @@ def _repo_root() -> str:
 
 
 def resolve_image(spec: Cm0FlashSpec) -> str:
-    return os.path.join(_repo_root(), spec.device["image"])
+    return common.resolve_repo_path(spec.device["image"], fallback_root=_repo_root())
 
 
 def _hex(b: bytes) -> str:

@@ -4307,7 +4307,7 @@ class XproSpec:
 
 
 def _xpro_orig_bytes(spec: ModelSpec, va: int, length: int) -> bytes:
-    fw_path = os.path.join(os.path.dirname(_KEYPATCH_DIR), spec.device["image"])
+    fw_path = common.resolve_repo_path(spec.device["image"], fallback_root=os.path.dirname(_KEYPATCH_DIR))
     with open(fw_path, "rb") as f:
         pay = dfuse.unpack_dfu(f.read(), verify_crc=False)["payload"]
     off = va - BASE
@@ -5912,8 +5912,7 @@ class X1tSpec:
 
 
 def _x1t_orig_bytes(spec: ModelSpec) -> bytes:
-    repo_root = os.path.dirname(_KEYPATCH_DIR)
-    dfu_path = os.path.join(repo_root, spec.device["image"])
+    dfu_path = common.resolve_repo_path(spec.device["image"], fallback_root=os.path.dirname(_KEYPATCH_DIR))
     with open(dfu_path, "rb") as fh:
         raw = fh.read()
     return dfuse.unpack_dfu(raw, verify_crc=False)["payload"]

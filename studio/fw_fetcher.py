@@ -31,8 +31,9 @@ import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+_FROZEN = bool(getattr(sys, "frozen", False))
 _BUNDLE_ROOT = getattr(sys, "_MEIPASS", None) or os.path.dirname(HERE)
-REPO = os.environ.get("GODOX_DATA_DIR") or os.path.dirname(HERE)
+REPO = os.environ.get("GODOX_DATA_DIR") or (os.path.dirname(sys.executable) if _FROZEN else os.path.dirname(HERE))
 KEYPATCH_DIR = os.path.join(_BUNDLE_ROOT, "keypatch")
 SOURCES_PATH = os.path.join(_BUNDLE_ROOT, "studio", "official_sources.json") if getattr(sys, "frozen", False) else os.path.join(HERE, "official_sources.json")
 

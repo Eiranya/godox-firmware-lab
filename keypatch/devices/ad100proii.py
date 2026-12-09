@@ -2450,13 +2450,13 @@ def _apply_one(buf: bytearray, log: list[dict], va: int, orig: bytes, new: bytes
 # ---------------------------------------------------------------- 验证
 
 def _image_path() -> str:
-    """原厂固件绝对路径（与 CLI `_resolve` 同口径：仓库根 + DEVICE["image"]）。
-
-    verify 内核对原厂锚点 / 原厂自证都读它——必须解析为绝对路径，否则从非仓库根
-    CWD 运行时 FileNotFoundError 会被 except 吞成 "[PASS] 跳过"，核对静默消失。
-    """
+    """原厂固件绝对路径（兼容独立打包 GODOX_DATA_DIR 与源码仓库根）。"""
     repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    return os.path.join(repo, DEVICE["image"])
+    try:
+        from keypatch import common as _common  # type: ignore
+    except ImportError:
+        import common as _common  # type: ignore
+    return _common.resolve_repo_path(DEVICE["image"], fallback_root=repo)
 
 
 def _verify_disabled(patched: bytes, pairs, label: str) -> list[tuple[bool, str]]:

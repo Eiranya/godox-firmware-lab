@@ -1298,6 +1298,77 @@ class TestAntiBrickSafetyInterlocks(unittest.TestCase):
         self.assertFalse(m_leg_v2["auto_flash_safe"])
         self.assertIsNone(m_leg_v2["matched_device_id"])
 
+        # 6) V860III-S 等 G3 Legacy 设备 USB ProductString 为 'st' / 'USB 输入设备' 等芯片或系统通用描述：
+        #    绝不能误判为硬件直报型号触发 hardware_mismatch 锁死，必须进入人工核对 queue_exact！
+        cat_v860 = catalog + [
+            {
+                "id": "v860iiis",
+                "model": "V860III-S",
+                "name": "Godox V860III-S",
+                "container_builtin": False,
+                "firmware": {"path": "devices/v860iiis/firmware/V860IIIS_V1.1.bin"},
+            },
+        ]
+        for legacy_prod in ("st", "STM32 Custom HID", "USB 输入设备", "HID"):
+            usb_v860 = {
+                "protocol": "G3", "vid_int": 0x0483, "pid_int": 0x572B,
+                "g3_v2": False, "g3_device_id": "", "product_string": legacy_prod,
+                "driver_status": "ready",
+            }
+            m_v860 = match_connected_device(usb_v860, cat_v860, queue_ids=["v860iiis"])
+            self.assertEqual(m_v860["confidence"], "queue_exact", f"prod={legacy_prod!r}")
+            self.assertEqual(m_v860["matched_device_id"], "v860iiis")
+            self.assertFalse(m_v860["blocked"])
+            self.assertFalse(m_v860["auto_flash_safe"])
+            self.assertTrue(m_v860["requires_manual_confirm"])
+
+    def test_frozen_data_dir_resolve_and_v860iiis_verify(self) -> None:
+        """模拟 PyInstaller 打包运行环境（_KEYPATCH_DIR 指向无固件的只读 _MEIPASS，原厂固件在 GODOX_DATA_DIR）：
+        确保 common.resolve_repo_path 与 cm0_speedlite.verify_spec (v860iiis) 离线验证 100% 通过。
+        """
+        import shutil
+        sys.path.insert(0, str(REPO / "keypatch"))
+        import common  # type: ignore
+        from families import cm0_speedlite  # type: ignore
+        from devices import v860iiis  # type: ignore
+
+        with tempfile.TemporaryDirectory() as td:
+            fake_data = Path(td) / "user_data"
+            fake_meipass = Path(td) / "_MEI_empty" / "keypatch"
+            fake_meipass.mkdir(parents=True, exist_ok=True)
+            rel_img = v860iiis.DEVICE["image"]
+            dst_img = fake_data / rel_img
+            dst_img.parent.mkdir(parents=True, exist_ok=True)
+            real_src = REPO / rel_img
+            old_env = os.environ.get("GODOX_DATA_DIR")
+            old_kp_dir = cm0_speedlite._KEYPATCH_DIR
+            try:
+                os.environ["GODOX_DATA_DIR"] = str(fake_data)
+                cm0_speedlite._KEYPATCH_DIR = str(fake_meipass)
+                if real_src.is_file():
+                    shutil.copy2(real_src, dst_img)
+                    self.assertEqual(
+                        Path(common.resolve_repo_path(rel_img, fallback_root=str(fake_meipass.parent))).resolve(),
+                        dst_img.resolve(),
+                    )
+                    raw = dst_img.read_bytes()
+                    patched, _ = v860iiis.apply(raw, 0x5A3C)
+                    ver = v860iiis.verify(patched, 0x5A3C)
+                    fails = [m for ok, m in ver if not ok]
+                    self.assertEqual(fails, [], f"模拟打包环境 v860iiis 离线验证失败: {fails}")
+                else:
+                    dst_img.write_bytes(b"dummy")
+                    self.assertEqual(
+                        Path(common.resolve_repo_path(rel_img, fallback_root=str(fake_meipass.parent))).resolve(),
+                        dst_img.resolve(),
+                    )
+            finally:
+                cm0_speedlite._KEYPATCH_DIR = old_kp_dir
+                if old_env is None:
+                    os.environ.pop("GODOX_DATA_DIR", None)
+                else:
+                    os.environ["GODOX_DATA_DIR"] = old_env
+
     def test_g3_live_reprobe_blocks_downgrade_and_swap_before_erase(self) -> None:
         from flasher.proto_g3 import G3Flasher, G3ProtocolError
 

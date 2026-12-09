@@ -5443,8 +5443,7 @@ def apply(
 # Unicorn 仿真验证
 # ---------------------------------------------------------------------------
 def _find_orig_file(spec: TriggerSpec) -> str | None:
-    repo_root = os.path.dirname(_KEYPATCH_DIR)
-    cand = os.path.join(repo_root, spec.image)
+    cand = common.resolve_repo_path(spec.image, fallback_root=os.path.dirname(_KEYPATCH_DIR))
     return cand if os.path.isfile(cand) else None
 
 

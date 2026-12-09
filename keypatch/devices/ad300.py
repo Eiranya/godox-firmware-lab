@@ -660,7 +660,7 @@ def _root() -> str:
 
 
 def _resolve_image() -> str:
-    return os.path.join(_root(), DEVICE["image"])
+    return common.resolve_repo_path(DEVICE["image"], fallback_root=_root())
 
 
 def _build_cave(unlock_1024: bool, ui_redesign: bool,

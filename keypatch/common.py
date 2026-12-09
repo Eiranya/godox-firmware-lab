@@ -24,6 +24,7 @@ import hashlib
 import inspect
 import os
 import struct
+import sys
 
 # 原厂固件 ID 编码公式里的分子
 ID_NUMERATOR = 50024
@@ -366,3 +367,42 @@ def parse_opt_specs(opt_args: list[str] | None, *, allow_device_prefix: bool = F
         else:
             global_opts[k] = v
     return global_opts, per_device
+
+
+def resolve_repo_path(rel_path: str, fallback_root: str | None = None) -> str:
+    """解析原厂固件等相对路径，兼容源码运行与 PyInstaller 独立打包（Windows .exe / macOS .app）。
+
+    查找优先级（首个实际存在的文件命中即返回）：
+    1. 绝对路径直接返回；
+    2. `GODOX_DATA_DIR` 环境变量指定的数据根目录（桌面版/打包版下载或上传的原厂固件所在位置）；
+    3. `sys.frozen` 模式下可执行文件所在目录；
+    4. `fallback_root` 或 `keypatch/` 的上级仓库目录（源码开发模式）；
+    5. 当前工作目录。
+    若以上路径均不存在，则返回首选根目录拼接出的绝对路径以便报错指向正确位置。
+    """
+    if not rel_path:
+        return ""
+    norm_rel = rel_path.replace("/", os.sep).replace("\\", os.sep)
+    if os.path.isabs(norm_rel):
+        return os.path.normpath(norm_rel)
+
+    roots: list[str] = []
+    env_dir = os.environ.get("GODOX_DATA_DIR")
+    if env_dir:
+        roots.append(env_dir)
+    if getattr(sys, "frozen", False):
+        exe_dir = os.path.dirname(os.path.abspath(sys.executable))
+        if exe_dir not in roots:
+            roots.append(exe_dir)
+    base_root = fallback_root or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if base_root and base_root not in roots:
+        roots.append(base_root)
+    cwd = os.getcwd()
+    if cwd and cwd not in roots:
+        roots.append(cwd)
+
+    for root in roots:
+        cand = os.path.normpath(os.path.join(root, norm_rel))
+        if os.path.isfile(cand):
+            return cand
+    return os.path.normpath(os.path.join(roots[0], norm_rel))

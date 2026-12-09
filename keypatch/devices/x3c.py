@@ -51,6 +51,7 @@ if _KEYPATCH_DIR not in sys.path:
 
 import common  # noqa: E402
 import ext_8192  # noqa: E402
+import x3c_canon_ttl  # noqa: E402
 from families import x3_family  # noqa: E402
 
 RAM_DIST = x3_family.RAM_DIST          # 0x20000056: 原厂引闪距离(0=1-100m->KEY OFF, 1=0-30m->KEY ON)
@@ -183,6 +184,19 @@ UI_SPEC = x3_family.X3Spec(
 )
 
 DEVICE = x3_family.make_device_dict(UI_SPEC)
+DEVICE["options"] = list(DEVICE.get("options") or []) + [dict(x3c_canon_ttl.CANON_TTL_OPTION)]
+DEVICE["notes"] = (
+    str(DEVICE.get("notes") or "")
+    + "；【X3-C 专属】佳能原厂级 E-TTL II 双 MCU 协议重写（机内设置「TTL协议 / TTL Proto」可实时热切换神牛原版协议 / 佳能原厂协议并掉电记忆："
+    "移除机身 ID 硬编码偏置与 8-bit 下溢爆闪，32-bit 饱和运算 + 多组独立顺序预闪 + Gr 混合 + HSS 标定 + 1/1..1/8192 精确线性 TCM + 全新 2.4G 私有协议 0xE0..0xE5）"
+)
+DEVICE["usage"] = {
+    **dict(DEVICE.get("usage") or {}),
+    "canon_ttl": (
+        "设置 -> TTL协议 / TTL Proto（Page 17）：点击切换「神牛原版协议（RF: 0xB9 Stock，兼容未改机原厂灯）」或"
+        "「佳能原厂协议（RF: 0xE0-E5 Native，完整佳能原厂 E-TTL II + 精确线性 TCM）」，自动保存并热推热靴 MCU 即时生效"
+    ),
+}
 
 DEFAULT_MODE = "keybtn5"
 BTN_BEEP_CMD = 0x00                # 无闪光提示短帧 [D5 00]：密钥灯收到后蜂鸣器响一声、不闪光
@@ -2099,6 +2113,7 @@ def apply_keys(data: bytes, key: int, mode: str = "keybtn2",
     anti_replay = bool(norm.get("anti_replay", True) and UI_SPEC.has_anti_replay)
     tx_id = int(norm.get("tx_id", 0)) & 0x03
     usb_trigger = bool(norm.get("usb_trigger", True))
+    canon_ttl = bool(norm.get("canon_ttl", True))
     min_power = str(norm.get("min_power", "1024"))
     if min_power not in ext_8192.X3_MIN_POWER_STOPS:
         min_power = "1024"
@@ -2141,16 +2156,26 @@ def apply_keys(data: bytes, key: int, mode: str = "keybtn2",
         preset_page_addr = pr_lo["build_preset_page"]
         preset_font_addr = pr_lo["font_preset_cn"]
         preset_regions = x3_preset.preset_patched_regions(UI_SPEC, preset_page_id=pr_pg_id)
+    cttl_page_addr = 0
+    cttl_font_addr = 0
+    cttl_regions: list = []
+    if canon_ttl:
+        _, cttl_lo = x3c_canon_ttl.build_main_canon_ttl_injection(UI_SPEC)
+        cttl_page_addr = cttl_lo["build_canon_ttl_page"]
+        cttl_font_addr = cttl_lo["font_cttl_cn"]
+        cttl_regions = x3c_canon_ttl.canon_ttl_patched_regions(UI_SPEC)
     led_regions = (x3_family._led_patched_regions(
         UI_SPEC, touch_ui=touch_ui, led_mgr=led_mgr, key_page_addr=key_page_addr,
-        preset_page_addr=preset_page_addr, preset_font_addr=preset_font_addr)
-        if (led_mgr or touch_ui or use_preset) else [])
+        preset_page_addr=preset_page_addr, preset_font_addr=preset_font_addr,
+        canon_ttl_page_addr=cttl_page_addr, canon_ttl_font_addr=cttl_font_addr)
+        if (led_mgr or touch_ui or use_preset or canon_ttl) else [])
     ext_regions = x3_family._ext_ui_patched_regions(
         UI_SPEC, flag_ram=flag_ram, overdrive_en=overdrive_en, min_stops=min(4, n_stops),
     )
     ver_regions = x3_family._version_patched_regions(UI_SPEC)
     usb_regions = x3_family._usb_trigger_patched_regions(UI_SPEC) if usb_trigger else []
-    extra_regions = btn_regions + ar_regions + ui_regions + preset_regions + led_regions + ext_regions + ver_regions + usb_regions
+    extra_regions = (btn_regions + ar_regions + ui_regions + preset_regions
+                     + cttl_regions + led_regions + ext_regions + ver_regions + usb_regions)
     for addr, before, after, desc in extra_regions:
         o = _off(addr)
         got = bytes(buf[o:o + len(before)])
@@ -2215,7 +2240,8 @@ def _unpatch_keys(patched: bytes, key: int, mode: str = "keybtn2",
                   usb_trigger: bool = True,
                   overdrive_en: bool = True,
                   min_stops: int = 4,
-                  preset: bool = False) -> bytes:
+                  preset: bool = False,
+                  canon_ttl: bool = False) -> bytes:
     buf = bytearray(_unpatch_core_only(patched))
     ar_send_addr = 0
     ar_font_addr = 0
@@ -2252,10 +2278,20 @@ def _unpatch_keys(patched: bytes, key: int, mode: str = "keybtn2",
         for addr, before, _after, _desc in x3_preset.preset_patched_regions(UI_SPEC, preset_page_id=pr_pg_id):
             o = _off(addr)
             buf[o:o + len(before)] = before
-    if led_mgr or touch_ui or preset:
+    cttl_page_addr = 0
+    cttl_font_addr = 0
+    if canon_ttl:
+        _, cttl_lo = x3c_canon_ttl.build_main_canon_ttl_injection(UI_SPEC)
+        cttl_page_addr = cttl_lo["build_canon_ttl_page"]
+        cttl_font_addr = cttl_lo["font_cttl_cn"]
+        for addr, before, _after, _desc in x3c_canon_ttl.canon_ttl_patched_regions(UI_SPEC):
+            o = _off(addr)
+            buf[o:o + len(before)] = before
+    if led_mgr or touch_ui or preset or canon_ttl:
         for addr, before, _after, _desc in x3_family._led_patched_regions(
                 UI_SPEC, touch_ui=touch_ui, led_mgr=led_mgr, key_page_addr=key_page_addr,
-                preset_page_addr=preset_page_addr, preset_font_addr=preset_font_addr):
+                preset_page_addr=preset_page_addr, preset_font_addr=preset_font_addr,
+                canon_ttl_page_addr=cttl_page_addr, canon_ttl_font_addr=cttl_font_addr):
             o = _off(addr)
             buf[o:o + len(before)] = before
     for addr, before, _after, _desc in x3_family._ext_ui_patched_regions(
@@ -2282,7 +2318,8 @@ def _key_expected_diff_offsets(key: int, mode: str = "keybtn2",
                                usb_trigger: bool = True,
                                overdrive_en: bool = True,
                                min_stops: int = 4,
-                               preset: bool = False) -> set:
+                               preset: bool = False,
+                               canon_ttl: bool = False) -> set:
     offs: set = set()
     regions = _btn_patched_regions(key, mode, flag_ram=flag_ram, sync_save=touch_ui)
     if usb_trigger:
@@ -2312,10 +2349,18 @@ def _key_expected_diff_offsets(key: int, mode: str = "keybtn2",
         preset_page_addr = pr_lo["build_preset_page"]
         preset_font_addr = pr_lo["font_preset_cn"]
         regions = regions + x3_preset.preset_patched_regions(UI_SPEC, preset_page_id=pr_pg_id)
-    if led_mgr or touch_ui or preset:
+    cttl_page_addr = 0
+    cttl_font_addr = 0
+    if canon_ttl:
+        _, cttl_lo = x3c_canon_ttl.build_main_canon_ttl_injection(UI_SPEC)
+        cttl_page_addr = cttl_lo["build_canon_ttl_page"]
+        cttl_font_addr = cttl_lo["font_cttl_cn"]
+        regions = regions + x3c_canon_ttl.canon_ttl_patched_regions(UI_SPEC)
+    if led_mgr or touch_ui or preset or canon_ttl:
         regions = regions + x3_family._led_patched_regions(
             UI_SPEC, touch_ui=touch_ui, led_mgr=led_mgr, key_page_addr=key_page_addr,
-            preset_page_addr=preset_page_addr, preset_font_addr=preset_font_addr)
+            preset_page_addr=preset_page_addr, preset_font_addr=preset_font_addr,
+            canon_ttl_page_addr=cttl_page_addr, canon_ttl_font_addr=cttl_font_addr)
     regions = regions + x3_family._ext_ui_patched_regions(
         UI_SPEC, flag_ram=flag_ram, overdrive_en=overdrive_en, min_stops=min_stops,
     )
@@ -3081,15 +3126,17 @@ def verify_keys(patched: bytes, key: int, mode: str = "keybtn2",
     key = common.validate_key(key)
     x3_preset = x3_family._load_x3_preset()
     has_pr = x3_preset.detect_preset_from_image(UI_SPEC, patched)
+    has_cttl = x3c_canon_ttl.detect_canon_ttl_from_image(UI_SPEC, patched)
     if options is None:
         touch_ui = (x3_family._decode_bw(UI_SPEC, patched, UI_SPEC.boot_clamp_pop) == UI_SPEC.ui_inj_base)
         cmp_val = patched[_off(UI_SPEC.set_menu_cb_cmp)]
-        if touch_ui or has_pr:
-            led_mgr = ((cmp_val - 13 - int(touch_ui) - int(has_pr)) >= 1)
+        if touch_ui or has_pr or has_cttl:
+            led_mgr = ((cmp_val - 13 - int(touch_ui) - int(has_pr) - int(has_cttl)) >= 1)
         else:
             led_mgr = (x3_family._decode_bw(UI_SPEC, patched, UI_SPEC.page_switch) == UI_SPEC.led_inj_base)
         anti_replay, tx_id = x3_family.detect_ar_from_image(UI_SPEC, patched)
         usb_trigger = x3_family.detect_usb_trigger_from_image(UI_SPEC, patched)
+        canon_ttl = has_cttl
         min_power, overdrive_lv = x3_family.detect_power_range_from_image(UI_SPEC, patched)
     else:
         norm = x3_family.normalize_x3_options(DEVICE, options)
@@ -3098,6 +3145,7 @@ def verify_keys(patched: bytes, key: int, mode: str = "keybtn2",
         anti_replay = bool(norm.get("anti_replay", True) and UI_SPEC.has_anti_replay)
         tx_id = int(norm.get("tx_id", 0)) & 0x03
         usb_trigger = bool(norm.get("usb_trigger", True))
+        canon_ttl = bool(norm.get("canon_ttl", True))
         min_power = str(norm.get("min_power", "1024"))
         if min_power not in ext_8192.X3_MIN_POWER_STOPS:
             min_power = "1024"
@@ -3137,7 +3185,7 @@ def verify_keys(patched: bytes, key: int, mode: str = "keybtn2",
         got = patched[_off(addr):_off(addr) + len(after)]
         results.append((got == after, "补丁点 0x%08X = %s（%s）"
                         % (addr, got.hex(" "), desc)))
-    if led_mgr or touch_ui or has_pr:
+    if led_mgr or touch_ui or has_pr or canon_ttl:
         key_page_addr = (x3_family.build_ui_injection(
             UI_SPEC, key, anti_replay=anti_replay,
             ar_font_addr=ar_font_addr, ar_send_addr=ar_send_addr)[1]["build_key_page"]
@@ -3147,10 +3195,15 @@ def verify_keys(patched: bytes, key: int, mode: str = "keybtn2",
             pr_pg_id = x3_family.LED_PAGE_ID + int(led_mgr) + int(touch_ui)
             _, pr_lo = x3_preset.build_preset_injection(UI_SPEC, preset_page_id=pr_pg_id)
             pr_pg_a, pr_fnt_a = pr_lo["build_preset_page"], pr_lo["font_preset_cn"]
+        cttl_pg_a, cttl_fnt_a = 0, 0
+        if canon_ttl:
+            _, cttl_lo = x3c_canon_ttl.build_main_canon_ttl_injection(UI_SPEC)
+            cttl_pg_a, cttl_fnt_a = cttl_lo["build_canon_ttl_page"], cttl_lo["font_cttl_cn"]
         led_inj, led_layout = x3_family.build_led_injection(
             UI_SPEC, touch_ui=touch_ui, led_mgr=led_mgr, key_page_addr=key_page_addr,
-            preset_page_addr=pr_pg_a, preset_font_addr=pr_fnt_a)
-        n_tiles = 13 + int(led_mgr) + int(touch_ui) + int(has_pr)
+            preset_page_addr=pr_pg_a, preset_font_addr=pr_fnt_a,
+            canon_ttl_page_addr=cttl_pg_a, canon_ttl_font_addr=cttl_fnt_a)
+        n_tiles = 13 + int(led_mgr) + int(touch_ui) + int(has_pr) + int(canon_ttl)
         got_led = patched[_off(UI_SPEC.led_inj_base):_off(UI_SPEC.led_inj_base) + len(led_inj)]
         rest_led = patched[_off(UI_SPEC.led_inj_base) + len(led_inj):
                            _off(UI_SPEC.led_inj_base) + UI_SPEC.led_inj_size]
@@ -3171,7 +3224,7 @@ def verify_keys(patched: bytes, key: int, mode: str = "keybtn2",
                          anti_replay=anti_replay, tx_id=tx_id,
                          usb_trigger=usb_trigger,
                          overdrive_en=overdrive_en, min_stops=min(4, n_stops),
-                         preset=has_pr)
+                         preset=has_pr, canon_ttl=canon_ttl)
     if use_ext8192:
         orig_buf = bytearray(orig)
         o_ext = _off(UI_SPEC.ext_inj_base)
@@ -3189,11 +3242,11 @@ def verify_keys(patched: bytes, key: int, mode: str = "keybtn2",
                                                  anti_replay=anti_replay, tx_id=tx_id,
                                                  usb_trigger=usb_trigger,
                                                  overdrive_en=overdrive_en, min_stops=min(4, n_stops),
-                                                 preset=has_pr))
+                                                 preset=has_pr, canon_ttl=canon_ttl))
         results.append((set(diffs) == expected,
-                        "与原厂差异 %d 字节，全部落在补丁区（越界 %d，touch_ui=%s, led_mgr=%s, anti_replay=%s, tx_id=%d, usb_trigger=%s, min=1/%s, max=%s）"
+                        "与原厂差异 %d 字节，全部落在补丁区（越界 %d，touch_ui=%s, led_mgr=%s, anti_replay=%s, tx_id=%d, usb_trigger=%s, canon_ttl=%s, min=1/%s, max=%s）"
                         % (len(diffs), len([d for d in diffs if d not in expected]),
-                           touch_ui, led_mgr, anti_replay, tx_id, usb_trigger, min_power, overdrive_lv)))
+                           touch_ui, led_mgr, anti_replay, tx_id, usb_trigger, canon_ttl, min_power, overdrive_lv)))
     try:
         import unicorn  # noqa: F401
         uc_ver = getattr(unicorn, "__version__", "?")
@@ -3281,5 +3334,9 @@ def verify_keys(patched: bytes, key: int, mode: str = "keybtn2",
     if has_pr:
         pr_pg_id = x3_family.LED_PAGE_ID + int(led_mgr) + int(touch_ui)
         results.extend(x3_preset.verify_preset_suite(UI_SPEC, patched, preset_page_id=pr_pg_id))
+    if canon_ttl:
+        cttl_pg_id = x3_family.LED_PAGE_ID + int(led_mgr) + int(touch_ui) + int(has_pr)
+        results.extend(x3c_canon_ttl.verify_canon_ttl_suite(
+            UI_SPEC, orig, patched, key, canon_ttl_page_id=cttl_pg_id))
     results.extend(x3_family.verify_version_brand(UI_SPEC, patched))
     return results
