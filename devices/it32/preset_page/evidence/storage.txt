@@ -1,0 +1,22 @@
+image sha256 5224dc87280c61d3552e1e2ce20cbc498bfaea83e9aaf84a3208d46da1aa2185 it32-preset-page/candidate/iT32_V1.18.bin
+storage payload sha256 aef66a34d63580eb0a4704a043976fd523b67842f4e4fa508f82055c203ec66e
+PASS overlay, all 8 preimage collisions leave input byte-identical, X5/footer, container, standalone reconstruction
+PASS both mount offsets, 8 slots, all 7 masks, native/expanded power + modes + TTL FEC, 16 zoom and 16 lamp intents/levels, local M, every excluded bank and cold reload; identical save, replace, delete, bad masks/slots
+PASS genuine f4eb6127 writer V2 byte-for-byte, legacy V1/V2 apply differential, cross-mount M sentinel, D TTL and cap=80, both mirror and RF-retry byte
+PASS 128 interleaved selections, 264 foreground RF/maintenance polls, control/query both 0 SPI bytes, 0 queued groups, 0 pending power retry, 0 flash operations
+PASS page rollover, one erase, cold 8 slots, preference 66, STEP 1, cursor 19, deepest monitored SP delta 664 B
+PASS STEP rollover, one erase, cold 8 slots, preference 66, STEP 4, cursor 18, deepest monitored SP delta 504 B
+PASS OEM rollover, one erase, cold 8 slots, preference 66, STEP 1, cursor 17, deepest monitored SP delta 480 B
+PASS SR rollover, one erase, cold 8 slots, preference 66, STEP 1, cursor 19, deepest monitored SP delta 520 B
+PASS one-slot-left pair reservation, failed factory erase, factory reset and cold empty slots
+PASS live SR protects full journal on all erase-capable routes, foreign formats fail closed, failed erase followed by retry
+PASS every 24-word append cut and 24 injected word failures/retries, previous complete pair until final root hash, malformed pair and no partial apply
+PASS shared-sector erase plus every program boundary (242 cold boots), blank just after erase; every visible slot restores one complete old snapshot
+PASS lamp-only cold/current identity, filtered A D3 ON + D1 77 and B D3 OFF (21 B), repeated recall 0 B, excluded power/zoom and power retry preserved; preset zero survives re-entry, A/B/A restores separate 66% preference
+PASS clear matches op7 live power/FEC/mirrors/expanded groups and zoom; only enabled A/E get immediate B1/BC OFF (28 B), only previously ON A gets D3 OFF (7 B), duplicate before/after drain, brightness retained, 8 flash slots byte-identical
+PASS clear busy at A B1: nonzero return, 0 B before block, 28 B on retry, A D3 OFF once, next clear 0 B, all saved slots intact
+PASS clear busy at A BC: nonzero return, 7 B before block, 28 B on retry, A D3 OFF once, next clear 0 B, all saved slots intact
+PASS clear busy at E B1: nonzero return, 14 B before block, 14 B on retry, A D3 OFF once, next clear 0 B, all saved slots intact
+PASS clear busy at E BC: nonzero return, 21 B before block, 14 B on retry, A D3 OFF once, next clear 0 B, all saved slots intact
+PASS power-only explicit first/repeat 224/224 SPI bytes, outer busy sets retry. After accepted A BC=85, inner busy drops all 32 OFF sends: 0 SPI bytes, live bank matches OFF, pending=0. Next explicit recall submits OFF, zoom/lamp-only invoke power_sync 0 times and preserve its pending flag
+PASS requested storage suite all

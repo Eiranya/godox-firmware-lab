@@ -1,0 +1,15 @@
+image sha256 5224dc87280c61d3552e1e2ce20cbc498bfaea83e9aaf84a3208d46da1aa2185 it32-preset-page/candidate/iT32_V1.18.bin
+linked payload 0x8094000 0x8095274 aef66a34d63580eb0a4704a043976fd523b67842f4e4fa508f82055c203ec66e
+callable Thumb entries 0x8094015 0x8094019
+PASS startup reads leaving CCM, main globals, flash and SPI untouched, default OFF, exact input domain, old P1 V2/STEP/preference recognized by both loaders and both mount offsets
+PASS torn checksum, partial prefix, dirty reserved tail, unsupported value, foreign envelope fall back to previous setting, corrupt layouts refuse writes
+PASS unlock/header failures, ON and OFF each fail/retry at all 3 words, cold replay of every append boundary, identical saves issue zero writes
+PASS allshoot rollover, one erase, cold switch, eight slot results, STEP, OEM and brightness
+PASS preset rollover, one erase, cold switch, eight slot results, STEP, OEM and brightness
+PASS STEP rollover, one erase, cold switch, eight slot results, STEP, OEM and brightness
+PASS OEM rollover, one erase, cold switch, eight slot results, STEP, OEM and brightness
+PASS SR rollover, one erase, cold switch, eight slot results, STEP, OEM and brightness
+PASS full OFF -> ON preserves all eight slots and cold ON, identical OFF at full cursor costs zero writes
+PASS failed rollover and factory erases retain ON, factory reset -> OFF, active SR guards free and full journal
+PASS 188 cold boots across shared erase/rewrite, default OFF after erase until old ON commits, ON until new OFF commits, 3 restore-word and 3 final-word failures/retries
+PASS All-Shoot storage transactions

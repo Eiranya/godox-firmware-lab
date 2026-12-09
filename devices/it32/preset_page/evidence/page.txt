@@ -1,0 +1,4 @@
+PASS native sync/preset touch targets and wheel registration match visual order; four 129x30 buttons, four-pixel gaps and expanded edge hit
+PASS native touch opens preset page, cyclic touch/dial browsing, masks and cancellations; zero RF SPI bytes or flash program/erase calls in trace
+PASS three master round trips, header back to shortcuts, slot retained across both routes
+PASS encoder and physical SET input activate sync and presets in row-major order

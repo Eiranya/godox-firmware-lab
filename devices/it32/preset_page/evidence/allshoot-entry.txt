@@ -1,0 +1,5 @@
+image sha256 5224dc87280c61d3552e1e2ce20cbc498bfaea83e9aaf84a3208d46da1aa2185
+PASS 0x00 -> 0xa5: failure, retry, native labels, cold restore
+PASS 0xa5 -> 0x00: failure, retry, native labels, cold restore
+PASS persisted ON is restored before the empty-OEM settings branch
+PASS camera, receiver, unsupported mount and mode reject native short-click

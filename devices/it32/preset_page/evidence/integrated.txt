@@ -1,0 +1,11 @@
+PASS MENU+SET locks and unlocks while the preset page owns the encoder
+PASS confirmed live clear resets current power and preserves the slot; unsupported roles block live actions
+PASS UI save of all 3 fields, reboot, overwrite cancellation, lamp-only overwrite, reboot, recall and confirmed deletion
+PASS auto-off reaches 30-minute threshold with preset page open (accelerated clock)
+PASS native deep-sleep WFI reached with preset page open
+PASS foreground 30-minute deadline, 300 final ticks with notifications, no relight, shutdown reached
+PASS RTC maintenance with notifications over 30-minute deadline, shutdown GPIO sequence completed
+OBSERVED full EXTI13 wake clears auto-off deadline while screen stays marked dark
+PASS key shutdown call with pending and in-flight notifications, shutdown GPIO sequence completed
+OBSERVED PH0 low at OEM interlock returns before power-down GPIO sequence
+PASS master Link enables and opens, camera and receiver Link disable in both languages

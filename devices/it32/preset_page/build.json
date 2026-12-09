@@ -1,0 +1,23 @@
+{
+  "base_sha256": "f4eb6127f04585160cf52db9c3c8a8a791489bd082c501519fa82400400c9e4a",
+  "sha256": "5224dc87280c61d3552e1e2ce20cbc498bfaea83e9aaf84a3208d46da1aa2185",
+  "ui_bytes": 5960,
+  "storage_bytes": 4724,
+  "entry_bytes": 586,
+  "changed_application_bytes": 11265,
+  "ui_symbols": {
+    "event": 134807700,
+    "frame": 134810444,
+    "label": 134810226,
+    "button": 134810314,
+    "action_enabled": 134810520,
+    "tap": 134809536,
+    "close_page": 134809452,
+    "page_open": 134807552,
+    "fill_rect": 134810604,
+    "page_touch": 134808916,
+    "page_encoder": 134810040,
+    "inset_area": 134810668,
+    "tile": 134810694
+  }
+}
