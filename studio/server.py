@@ -255,8 +255,21 @@ def _build_feature_summary(device_id: str, kind: str, info: dict) -> dict:
 
     if "canon_ttl" in opt_ids:
         features.append({
-            "name": "佳能原厂级 E-TTL II 双 MCU 重写 (机内可切 神牛/佳能 协议)",
-            "effect": "设置页新增「TTL协议 / TTL Proto」，支持神牛原版协议(0xB9)与佳能原厂协议(0xE0..0xE5)掉电持久热切换；佳能模式下零机身 ID 偏置、32-bit 饱和防爆闪、多组顺序预闪/Gr 混合/HSS 精确标定与 1/1..1/8192 无损线性 TCM。",
+            "name": "精准线性 TTL 双 MCU 引擎 · Direct EV TTL（机内双协议热切）",
+            "effect": "设置页新增「TTL协议 / TTL Proto」，支持标准原版协议(0xB9)与精准线性协议(0xE0..0xE5)掉电持久热切换；线性模式下零机身经验偏置、32-bit 饱和防爆闪、多组顺序预闪/Gr 混合/HSS 标定与 1/1..1/8192 无损线性 TCM。",
+        })
+    elif "native_ttl" in opt_ids:
+        ttl_opt = next((o for o in opts if isinstance(o, dict) and o.get("id") == "native_ttl"), {})
+        ttl_label = str(ttl_opt.get("label") or "精准线性 TTL 协议引擎 · Direct EV TTL (0xE0..0xE5)").strip()
+        ttl_desc = str(ttl_opt.get("description") or "基于热靴通信实测与通用 APEX-8 线性曝光模型，消除经验偏置与溢出爆闪缺陷，并以统一 0xE0..0xE5 帧跨卡口互通且向下兼容 0xB9。").strip()
+        features.append({
+            "name": ttl_label,
+            "effect": ttl_desc,
+        })
+    elif "0xe0..0xe5" in low or "native ttl" in low:
+        features.append({
+            "name": "Direct EV TTL 2.4G 接收兼容 (0xE0..0xE5)",
+            "effect": "无损兼容全系 Direct EV TTL 引闪器/主控灯发出的 0xE0..0xE5 统一 8 units/EV 线性功率帧，同时 100% 向下兼容原版 0xB9 帧。",
         })
 
     if "ui_redesign" in opt_ids or "touch_ui" in opt_ids:

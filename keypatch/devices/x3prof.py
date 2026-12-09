@@ -1,14 +1,14 @@
 # -*- coding: utf-8 -*-
-"""Godox X3 Pro-F（Fujifilm 热靴）引闪器 V1.08 —— 私有密钥补丁模块。
+"""Godox X3 Pro-F（Fujifilm 卡口）引闪器 V1.08 —— 私有密钥 + 独立 KEY Mode + 抗重放 + 常亮灯专业引擎 + 精准线性 TTL 双 MCU 补丁模块。
 
-基于 `keypatch/families/x3pro_family.py`：
-- 默认开启 `touch_ui=True`：将设置页「引闪距离 / Trigger Dist」改名为「锁频模式 / KEY Mode」
-  （`0-30m -> KEY ON`、`1-100m -> KEY OFF`），写入持久化 `SETTINGS[2]=0x2000176A` 并旁路
-  `PA_POWER_FN`（`0x0802F0B8` / `0x0802F0C4`）保持 100% 满发射功率，与长按 PA6 同步；
-- 注意本版 `TX_BUF=0x20001D0C`、`BUSY_FLAG=0x20001D01`（相对 C/N 版平移 -8 字节），
-  `SETTINGS=0x20001768`；主镜像数据延展至 `0x081C545F`，故注入区选在 `0x081C8000`
-  （位于 `0x081C5460..0x081F4000` 擦除态内，0 字面量/分支引用）；
-- `touch_ui=False` 纯 RAM 回退槽位于 BSS 尾部未用区 `0x2001A190..0x2001A194`（`ebss=0x2001A1B0`）。
+基于 `keypatch/families/x3pro_family.py` 与 `keypatch/x3pro_native_ttl.py`：
+- 100% 保留原厂「引闪距离 / Trigger Dist」，设置页新增独立第 15 项「锁频模式 / KEY Mode」（cid=17, y=1422）
+  与独立第 16 项「TTL协议 / TTL Protocol」（cid=18, y=1522，神牛原版 / 富士原厂实时切换 + 掉电持久化 `0x20000E11` + 异步热推 `0xA0`）；
+- 内存严格分区零重叠：keypatch `0x081C6000..0x081CBFFF`、led_prog `0x081D0000..0x081E7FFF`、
+  native_ttl 主控引擎 `0x081E8000..0x081EBFFF`（Proto `0x40` 22B `0xBA` + 根除 gen1 暗部断层跳变 + gen0/gen1 32-bit 钳位 + `0xB2` 预闪 + 线性 TCM）、
+  Shadow Flash 保护区 `0x081EC000..0x081F3FFF`（0 差异）、内嵌热靴 STM32F0 `0x081F4000+`（与 `x3f` 0 字节差，94B SPI/Delay 去重双洞桩，
+  `native_ttl=False` 时热靴 0 改动）；
+- 注意本版 `TX_BUF=0x20001D0C`、`BUSY_FLAG=0x20001D01`（相对 C/N 版平移 -8 字节），`SETTINGS=0x20001768`。
 """
 from __future__ import annotations
 

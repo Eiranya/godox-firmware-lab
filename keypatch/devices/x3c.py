@@ -33,7 +33,7 @@
 * 可用：0x080EE000..0x080F6FFF（约 36 KB 连续 0xFF），无字面量/分支引用。
   本补丁只占用 0x080EE000 起的约 0xDA 字节。
 * 不可用：0x080ECF20（被 0x080ECD34 数据引用，疑似资源结束指针）、
-  0x080F7000（FUN_0801fffc/08010c8c 引用）、0x080F7800（FUN_08021778 等
+  0x080F7000（主程序常量区引用）、0x080F7800（主程序表项等
   的 0x8A 字节步长校准表基址）。0x080F8000 起是热靴子固件镜像。
 
 辅助函数：写寄存器 0x08023540(reg,val)、strobe 0x08023520、延时 0x080232B6。
@@ -187,14 +187,14 @@ DEVICE = x3_family.make_device_dict(UI_SPEC)
 DEVICE["options"] = list(DEVICE.get("options") or []) + [dict(x3c_canon_ttl.CANON_TTL_OPTION)]
 DEVICE["notes"] = (
     str(DEVICE.get("notes") or "")
-    + "；【X3-C 专属】佳能原厂级 E-TTL II 双 MCU 协议重写（机内设置「TTL协议 / TTL Proto」可实时热切换神牛原版协议 / 佳能原厂协议并掉电记忆："
-    "移除机身 ID 硬编码偏置与 8-bit 下溢爆闪，32-bit 饱和运算 + 多组独立顺序预闪 + Gr 混合 + HSS 标定 + 1/1..1/8192 精确线性 TCM + 全新 2.4G 私有协议 0xE0..0xE5）"
+    + "；【X3-C 专属】精准线性 TTL（Direct EV TTL）双 MCU 协议引擎（机内设置「TTL协议 / TTL Proto」可实时热切换标准原版协议 / 精准线性协议并掉电记忆："
+    "移除机身 ID 经验偏置与 8-bit 下溢爆闪，32-bit 饱和运算 + 多组独立顺序预闪 + Gr 混合 + HSS 标定 + 1/1..1/8192 精确线性 TCM + 统一 2.4G 扩展帧 0xE0..0xE5）"
 )
 DEVICE["usage"] = {
     **dict(DEVICE.get("usage") or {}),
     "canon_ttl": (
-        "设置 -> TTL协议 / TTL Proto（Page 17）：点击切换「神牛原版协议（RF: 0xB9 Stock，兼容未改机原厂灯）」或"
-        "「佳能原厂协议（RF: 0xE0-E5 Native，完整佳能原厂 E-TTL II + 精确线性 TCM）」，自动保存并热推热靴 MCU 即时生效"
+        "设置 -> TTL协议 / TTL Proto（Page 17）：点击切换「标准原版协议（RF: 0xB9 Stock，兼容未改机原厂灯）」或"
+        "「精准线性协议（RF: 0xE0-E5 Direct，通用 APEX-8 线性 32-bit 饱和运算 + 精确线性 TCM）」，自动保存并热推热靴 MCU 即时生效"
     ),
 }
 
@@ -225,8 +225,8 @@ INJ_END = INJ_BASE + INJ_SIZE
 INJ_ORIG = b"\xff" * INJ_SIZE      # 原厂该区域为擦除态 0xFF
 
 # ---- RAM 变量（已由静态复核 + 反编译确认） -----------------------------------
-ID_RAM = 0x20000055                # 当前 ID 字节（main 主循环 *DAT_08034330 传入）
-ID_OFF_FLAG_RAM = 0x20000143       # ID-OFF/特殊状态标志（FUN_080118E8 用它选 FUN_0801616C）
+ID_RAM = 0x20000055                # 当前 ID 字节（main 主循环常量槽 0x08034330 传入）
+ID_OFF_FLAG_RAM = 0x20000143       # ID-OFF/特殊状态标志（同步字配置路由分支）
 # 机内密钥开关：默认指向独立持久化影子字节 0x20000E0D (save_shadow+0x89)，彻底不占用原厂 RAM_DIST(引闪距离)；
 # touch_ui=False 时回退到 LEGACY_KEY_ON_FLAG_RAM (0x20001080)。
 KEY_ON_FLAG_RAM = UI_SPEC.persisted_key_ram
@@ -283,7 +283,7 @@ LOW_SEND_SHORT = 0x0801712C        # 低层：发送 2 字节 FIFO 帧
 LOW_SEND_PROP = 0x0801708C         # 低层：发送 4 字节 FIFO 帧
 
 # ---- 物理按键长按保底方案（v3p/v3k2：core + 按键注入） -----------------------
-# 按键扫描 FUN_0800CC30（main 0x08034322，每主循环调用一次）读 3 个键：
+# 按键扫描 key_scan（0x0800CC30，main 0x08034322 每主循环调用一次）读 3 个键：
 #   bit0 = GPIOA bit9 (mask 0x200, PA9)
 #   bit1 = GPIOA bit8 (mask 0x100, PA8)
 #   bit2 = GPIOB bit15(mask 0x8000, PB15)
@@ -326,7 +326,7 @@ STATE_RAM = 0x20000030             # 按键状态结构基址（r7）
 STATE_INHIBIT_RAM = 0x20000035     # state[5]：原厂"按键锁"计数（本补丁不再据此跳过手势）
 CHANNEL_RAM = 0x20000054           # 当前信道（1-based）
 GROUP_TABLE_RAM = 0x20000B68       # 16 组设置表，每项 6 字节
-READ_KEY = 0x08022EB4              # FUN_08022EB4(port, mask)：返回 0=按下
+READ_KEY = 0x08022EB4              # gpio_read_key(port, mask)：返回 0=按下
 SET_CHANNEL = 0x08014814           # 设置信道 ch（0-based）
 SET_SYNC = 0x08014864              # 按 ID 设置同步字（原厂，用于广播后恢复）
 BTN_PROP_GROUP = 0x50
@@ -1220,7 +1220,7 @@ def _emit_addr(a: _Asm, rd: int, addr: int) -> None:
 
 
 def _emit_read_key(a: _Asm, port: int, mask: int) -> None:
-    """r0 = FUN_08022EB4(port, mask)（0 = 按下）。"""
+    """r0 = gpio_read_key(port, mask)（0 = 按下）。"""
     _emit_addr(a, 0, port)
     a.movw(1, mask & 0xFFFF)
     a.bl(READ_KEY)
@@ -2402,7 +2402,7 @@ def _uc_btn_env(patched: bytes, state: dict):
     rec = {"read_key": [], "low_send": [], "set_channel": [], "wreg": [],
            "send_prop": [], "send_short": [], "set_sync": [], "shutdown": 0}
     bit_masks = {BTN0_MASK: "k0", BTN1_MASK: "k1", BTN2_MASK: "k2"}
-    # 完整扫描（FUN_0800CC30）时其它会被调用到的原厂外设/动作函数，
+    # 完整按键扫描（0x0800CC30）时其它会被调用到的原厂外设/动作函数，
     # 测试中一律用"记录桩"直接返回，避免未建模外设/长延时干扰。
     extra_stubs = {0x08017018, 0x08012540, 0x0801C118,
                    0x08022E34, 0x08022E38, 0x08035FD0, 0x08013CDC}
@@ -2725,7 +2725,7 @@ def _check_nobc(patched: bytes, key: int, mode: str) -> tuple[bool, str]:
     v_after = _uc_read_byte(uc, KEY_ON_FLAG_RAM)
     if mode == "keybtn4_nobc_a":
         ok = sd1 > sd0
-        msgs.append("⚡ 长按：原厂关机 FUN_08035FD0 调用=%d(应>0)、无广播帧=%s"
+        msgs.append("⚡ 长按：原厂关机 0x08035FD0 调用=%d(应>0)、无广播帧=%s"
                     % (sd1 - sd0, n_bc0 == n_bc1))
         ok_all &= ok and (n_bc0 == n_bc1)
     else:
@@ -3101,7 +3101,7 @@ def _check_keybtn7(patched: bytes, key: int, mode: str = "keybtn7") -> tuple[boo
 
 def _check_short_original(patched: bytes, key: int, mode: str,
                           flag_ram: int | None = None) -> tuple[bool, str]:
-    """完整扫描 FUN_0800CC30：短按走原厂，不触发手势。"""
+    """完整按键扫描 0x0800CC30：短按走原厂，不触发手势。"""
     ram = KEY_ON_FLAG_RAM if flag_ram is None else flag_ram
     state = {"k0": False, "k1": False, "k2": False,
              "key_on": 0, "inhibit": 0, "id": 5, "flag_ram": ram}

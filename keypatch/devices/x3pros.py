@@ -1,11 +1,15 @@
 # -*- coding: utf-8 -*-
-"""Godox X3 Pro S（Sony 热靴）引闪器 V1.11 —— 私有密钥 + 独立 KEY Mode + 抗重放 + 常亮灯专业引擎补丁模块。
+"""Godox X3 Pro S（Sony 热靴）引闪器 V1.11 —— 私有密钥 + 独立 KEY Mode + 抗重放 + 常亮灯专业引擎 + 索尼原厂 ADI/P-TTL 双 MCU 补丁模块。
 
-基于 `keypatch/families/x3pro_family.py`：
-- 默认 `mode="keybtn"`：100% 复用 `x3pro_family` 全部能力（独立第 15 项「锁频模式 / KEY Mode」入口、
+基于 `keypatch/families/x3pro_family.py` 与 `keypatch/x3pro_native_ttl.py`：
+- 默认 `mode="keybtn"` + `native_ttl=True`：100% 复用 `x3pro_family` 全部能力（独立第 15 项「锁频模式 / KEY Mode」
+  与独立第 16 项「TTL协议 / TTL Protocol」神牛原版 / 索尼原厂实时切换 + 掉电持久化 `0x20000E11` + 异步热推 `0xA0`，
   100% 保留原厂「引闪距离 / Trigger Dist」、选框内独立「抗重放」3 层 SPECK-64/128 保护、
-  主屏金黄 KEY 徽标、版本号 `v9.1.2`、1/1024 动态缩放、常亮灯管理与 `x3pro_led_prog` 四合一引擎，
-  并严守 `0x081EC000..EOF` 含 `0x081F4000` Sony 热靴子镜像 0 改动）；
+  主屏金黄 KEY 徽标、版本号 `v9.1.2`、1/1024..1/8192 动态缩放、常亮灯管理与 `x3pro_led_prog` 四合一引擎）；
+- 内存严格分区零重叠：keypatch `0x081CA000..0x081CFFFF`、led_prog `0x081D0000..0x081E7FFF`、
+  native_ttl 主控引擎 `0x081E8000..0x081EBFFF`（Proto `0x20` 22B `0xBA` + 根除 HSS +3EV 爆闪 + `0xB2` 预闪 + 线性 TCM）、
+  Shadow Flash 保护区 `0x081EC000..0x081F3FFF`（0 差异）、内嵌热靴 STM32F0 `0x081F4000+`（94B SPI/Delay 去重双洞桩，
+  `native_ttl=False` 时热靴 0 改动）；
 - 同时保留 `--opt mode=id99` 旧版 ID=99 兼容回退档（按 `KEY ^ 99` 双发，含 `v9.1.2`、1/1024 动态缩放与 `led_mgr`/`led_prog`）。
 """
 from __future__ import annotations

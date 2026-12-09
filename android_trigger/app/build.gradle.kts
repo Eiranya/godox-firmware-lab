@@ -4,11 +4,11 @@ plugins {
 }
 
 android {
-    namespace = "com.godox.x3floatingtrigger"
+    namespace = "io.github.shengmojiaogexing.openflashtrigger"
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "com.godox.x3floatingtrigger"
+        applicationId = "io.github.shengmojiaogexing.openflashtrigger"
         minSdk = 26
         targetSdk = 34
         versionCode = 11

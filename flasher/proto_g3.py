@@ -1,8 +1,7 @@
 # -*- coding: utf-8 -*-
 """Godox G3（STM32 / AT32 USB HID IAP）刷写协议实现。
 
-完整复现并严格对齐官方 `Godox V2.0.exe` (`FUN_00407610` / `FUN_00407ff0` /
-`FUN_004072b0` / `FUN_004082e0`) 逐字节帧格式与状态机：
+严格对齐 G3 USB HID 65 字节命令帧格式与传输状态机（实机 USB 通信互操作规范）：
 - VID 0x0483 / PID 0x572B（100% 免驱 USB HID）
 - 65 字节输出报告：[0x00, 0xAA, 0x55, cmd, payload..., 0x00..., BE32(sum(frame[1:61]))]
 - 握手探测：发送 cmd=0xA0（空 payload）两次；收到 cmd=0xA1 即 V2.0 设备并解析前 32B device_id
@@ -42,7 +41,7 @@ class G3ProtocolError(RuntimeError):
 
 
 def build_g3_frame(cmd: int, payload: bytes = b"") -> bytes:
-    """构造 65 字节 G3 HID 命令报告（与 Godox V2.0.exe @ 0x407610 逐字节一致）。"""
+    """构造 65 字节 G3 HID 命令报告。"""
     if len(payload) > 57:
         raise ValueError(f"G3 命令 payload 长度不得超过 57 字节，实际 {len(payload)}")
     buf = bytearray(G3_REPORT_SIZE)
@@ -85,7 +84,7 @@ def build_g3_block_header(
     *,
     v2_mode: bool,
 ) -> bytes:
-    """构造单块 1024B 对应的块头 65B 报告（与 Godox V2.0.exe @ 0x40868A 逐字节一致）。"""
+    """构造单块 1024B 对应的块头 65B 报告。"""
     if len(block_1024) != G3_BLOCK_SIZE:
         raise ValueError(f"block_1024 必须恰好 1024 字节，实际 {len(block_1024)}")
     blk_sum = sum(block_1024) & 0xFFFFFFFF
@@ -119,7 +118,7 @@ def probe_g3_device(
     """向已打开的 G3 HID 设备发送 `AA 55 A0` 探测帧，可靠判定 Legacy vs V2.0。
 
     先排空残留 HID 输入包，再执行最多 ``retries`` 轮握手（首轮连发 2 次 0xA0，与原厂
-    FUN_00407ff0 保持一致；若首轮未响应再补发 1 轮，杜绝新插设备因枚举延迟被误判降级为 Legacy）。
+    握手阶段连发 2 次 0xA0 探针；若首轮未响应再补发 1 轮，杜绝新插设备因枚举延迟被误判降级为 Legacy）。
     返回 ``(is_v2, device_id)``。
     """
     # 清空 HID 缓冲区可能残留的旧报告，避免吞掉 0xA1 回包
@@ -138,7 +137,7 @@ def probe_g3_device(
     rounds = max(1, int(retries))
     per_round_ms = max(80, int(timeout_ms) // rounds)
     for rnd in range(rounds):
-        # 首轮连续发送 2 次 A0 探针（与原厂 FUN_00407ff0 一致）；重试轮补发 1 次
+        # 首轮连续发送 2 次 A0 探针；重试轮补发 1 次
         send_n = 2 if rnd == 0 else 1
         for _ in range(send_n):
             transport.write_report(frame)

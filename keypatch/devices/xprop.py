@@ -16,6 +16,8 @@ _KEYPATCH_DIR = os.path.dirname(_HERE)
 if _KEYPATCH_DIR not in sys.path:
     sys.path.insert(0, _KEYPATCH_DIR)
 
+import cm0_dfuse_native_ttl as native_ttl_mod  # noqa: E402
+import common  # noqa: E402
 from families import trigger_cm0_m4 as _fam  # noqa: E402
 
 SPEC = _fam.TriggerSpec(
@@ -129,11 +131,61 @@ SPEC = _fam.TriggerSpec(
 )
 
 DEVICE = _fam.make_device_dict(SPEC)
+DEVICE["options"] = list(DEVICE.get("options", [])) + [native_ttl_mod.NATIVE_TTL_OPTION]
 
 
 def apply(data: bytes, key: int, options: dict | None = None) -> tuple[bytes, list[dict]]:
-    return _fam.apply(SPEC, data, key, options=options)
+    norm = common.normalize_options(DEVICE, options)
+    fam_opts = {k: v for k, v in norm.items() if k != "native_ttl"}
+    patched, log = _fam.apply(SPEC, data, key, options=fam_opts)
+    if bool(norm.get("native_ttl", True)):
+        buf = bytearray(patched)
+        nttl_regs = native_ttl_mod.build_native_ttl_patches("xprop", norm)
+        for va, before, after, desc in nttl_regs:
+            off = va - SPEC.base
+            got = bytes(buf[off:off + len(before)])
+            if got != before:
+                raise ValueError(
+                    "XPro-P native_ttl 0x%08X 原厂字节不符 (期望 %s, 实际 %s)"
+                    % (va, before.hex(), got.hex())
+                )
+            buf[off:off + len(after)] = after
+            log.append({
+                "addr": va,
+                "offset": off,
+                "before": before.hex(" ") if len(before) <= 8 else "%s …(%d B)" % (before[:4].hex(" "), len(before)),
+                "after": after.hex(" ") if len(after) <= 8 else "%s …(%d B)" % (after[:4].hex(" "), len(after)),
+                "desc": desc,
+            })
+        patched = bytes(buf)
+        assert len(patched) == len(data)
+    return patched, log
 
 
 def verify(patched: bytes, key: int, options: dict | None = None) -> list[tuple[bool, str]]:
-    return _fam.verify(SPEC, patched, key, options=options)
+    norm = common.normalize_options(DEVICE, options)
+    if len(patched) != SPEC.image_size:
+        return [(False, f"XPro-P 镜像长度 {len(patched)} != {SPEC.image_size}")]
+    if options is None or "native_ttl" not in options:
+        norm["native_ttl"] = native_ttl_mod.detect_native_ttl("xprop", patched)
+    fam_opts = {k: v for k, v in norm.items() if k != "native_ttl"}
+    nttl_on = bool(norm.get("native_ttl", True))
+
+    base_buf = bytearray(patched)
+    nttl_byte_ok = True
+    if nttl_on:
+        for va, before, after, _desc in native_ttl_mod.build_native_ttl_patches("xprop", norm):
+            off = va - SPEC.base
+            if bytes(base_buf[off:off + len(after)]) != after:
+                nttl_byte_ok = False
+            base_buf[off:off + len(before)] = before
+    base_bytes = bytes(base_buf)
+
+    results = _fam.verify(SPEC, base_bytes, key, options=fam_opts)
+    if nttl_on:
+        results.append((
+            nttl_byte_ok,
+            "XPro-P native_ttl 补丁区静态字节精确匹配且可 100% 逆向归还至原厂 SHA256",
+        ))
+    results.extend(native_ttl_mod.verify_native_ttl("xprop", patched, base_bytes, norm))
+    return results

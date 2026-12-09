@@ -1,6 +1,6 @@
 /**
  * @file web_server.c
- * @brief Wi-Fi SoftAP (Godox-BLE-Bridge / 12345678, 192.168.4.1) + Aurora Studio 中控台 REST API (2.0.0-aurora)
+ * @brief Wi-Fi SoftAP (OpenFlash-BLE-Bridge / 12345678, 192.168.4.1) + Aurora Studio 中控台 REST API (2.0.0-aurora)
  */
 
 #include "dongle_core.h"

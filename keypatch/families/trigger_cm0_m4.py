@@ -53,6 +53,7 @@ import antireplay  # noqa: E402
 import common      # noqa: E402
 import container   # noqa: E402
 import ext_8192    # noqa: E402
+import trigger_native_ttl  # noqa: E402
 
 ORD_NUMERATOR = 50024  # 0xC368，原厂同步字公式分子
 
@@ -506,6 +507,18 @@ def make_device_dict(spec: TriggerSpec) -> dict:
     elif spec.device_id in _XPRO2_PRESET_LOAD_BL:
         notes += " 预设加固与扩展功率：原生 5 槽位 PRE SETTING（SAVE 1..5 / LOAD 1..5，按 MENU 后逆时针 3 格直达）已接入加载保护钩子，完整保留 1/8192 与 1.3/1，自动保护 KEY 与 AR_Epoch 绝不回滚并强制同步 CC2500；已修复开机校验回退功率问题，支持自定义最低功率（1/256 ~ 1/8192，主屏与 Zoom 大字同步 -1.0 ~ -3.0）及最高超频上限（1/1 / 1.1/1 / 1.3/1）。"
         usage["preset"] = "按 MENU 逆时针转 3 格进入原生 PRE SETTING -> SAVE/LOAD 1..5（已加固：1/8192 与 1.3/1 原样保留，加载绝不回滚 KEY/AR_Epoch，并即时刷新 CC2500）"
+    if spec.device_id in trigger_native_ttl.SUPPORTED_DEVICE_IDS:
+        _nttl_sp = trigger_native_ttl.TRIGGER_NATIVE_TTL_SPECS[spec.device_id]
+        notes += (
+            " 原厂 TTL 协议升级（%s，默认开启）：根治原厂固件 TTL 测光缺陷（去机身偏置、防负 FEC 下溢爆闪、"
+            "防 8-bit/16-bit 上溢黑片及高 ISO/FEC 丢失），2.4G 射频链路同步发射多品牌 Native TTL v1 "
+            "(0xE0/0xE5，统一 8 units/EV) 与修复版原厂 0xB9，已改机与未改机灯具一机双全无感兼容。"
+            % _nttl_sp.brand_cn
+        )
+        usage["native_ttl"] = (
+            "TTL 模式自动生效（默认开启，无需菜单切换）：先发 0xE0 品牌头 + 修复版原厂 0xB9 + 统一 0xE5，"
+            "继承 KEY 与 12B SPECK 抗重放通道；勾选关闭 native_ttl 可 100% 回退原厂 TTL"
+        )
     d = {
         "id": spec.device_id,
         "name": spec.name,
@@ -524,6 +537,8 @@ def make_device_dict(spec: TriggerSpec) -> dict:
         if _supports_custom_power(spec):
             opts_list.append(dict(ext_8192.X3_MIN_POWER_OPTION))
             opts_list.append(dict(ext_8192.OVERDRIVE_LEVEL_OPTION))
+        if spec.device_id in trigger_native_ttl.SUPPORTED_DEVICE_IDS:
+            opts_list.append(trigger_native_ttl.make_native_ttl_option(spec.device_id))
         d["options"] = opts_list
     elif spec.rx_ar_cc_init_fn:
         d["options"] = [antireplay.ANTI_REPLAY_OPTION]
@@ -3762,6 +3777,10 @@ def _build_x2t_patches(
     load_idx = key_idx + 2
     preset_slot_addr = spec.x2t_ar_ctr_addr + 4
     c5_lbls: dict[str, int] = {}
+    native_ttl = trigger_native_ttl.parse_native_ttl_option(spec.device_id, options)
+    nttl_hooks: list[tuple] = []
+    if native_ttl and preset_info is None:
+        raise RuntimeError("%s 开启 native_ttl 需要 Cave 5 (preset_info)" % spec.device_id)
 
     # =========================================================================
     # Cave 5: unpack_fn 压缩（1,176..1,254 B）+ 5 槽位独立 2KB 页预设保存/读取 + Page 5 UI + SET 钩子
@@ -3957,10 +3976,20 @@ def _build_x2t_patches(
             raise RuntimeError("%s X2T unpack/preset cave 超限：%d B > %d B" % (spec.device_id, len(c5_bytes), unpack_cap))
         c5_pad = bytearray(c5_bytes)
         _pad_nop(c5_pad, unpack_cap)
+        nttl_desc = ""
+        if native_ttl:
+            nttl_off = (len(c5_bytes) + 3) & ~3
+            nttl_va = unpack_fn + nttl_off
+            nttl_cap = unpack_cap - nttl_off
+            nttl_blob, nttl_hooks, nttl_meta = trigger_native_ttl.build_x2t_native_ttl_patches(
+                spec, nttl_va, nttl_cap,
+            )
+            c5_pad[nttl_off:nttl_off + len(nttl_blob)] = nttl_blob
+            nttl_desc = " + Native TTL 引擎(%d/%d B)" % (nttl_meta["nttl_used"], nttl_cap)
         patches.append((
             unpack_fn, (unpack_cap, bytes.fromhex(unpack_pref)), bytes(c5_pad),
-            "unpack_fn 压缩(精准复现) + 5 槽位独立 2KB 页预设保存/读取(SAVE/LOAD P1..P5, %d/%d B)"
-            % (len(c5_bytes), unpack_cap),
+            "unpack_fn 压缩(精准复现) + 5 槽位独立 2KB 页预设保存/读取(SAVE/LOAD P1..P5, %d/%d B)%s"
+            % (len(c5_bytes), unpack_cap, nttl_desc),
         ))
 
     # =========================================================================
@@ -4897,6 +4926,9 @@ def _build_x2t_patches(
                 % (wa_reg, wa_val, wa_addr),
             ))
 
+    if native_ttl:
+        patches.extend(nttl_hooks)
+
     return patches
 
 
@@ -4952,6 +4984,9 @@ def _compute_patches(
         ))
         if spec.xpro_kind:
             patches.extend(_build_xpro_patches(spec, key, anti_replay, tx_id, options=options))
+            if spec.xpro_kind == "xpro2" and trigger_native_ttl.parse_native_ttl_option(spec.device_id, options):
+                nttl_patches, _ = trigger_native_ttl.build_xpro2_native_ttl_patches(spec)
+                patches.extend(nttl_patches)
 
     elif spec.profile == "cm4_cfn":
         orig_sync = bytes.fromhex(spec.orig_sync_hex)
@@ -7586,6 +7621,11 @@ def _run_unicorn_suite(
             % ("" if ar_ok else " 失败: " + "; ".join(ar_det[:3])),
         ))
 
+    if trigger_native_ttl.parse_native_ttl_option(spec.device_id, options):
+        results.extend(trigger_native_ttl.verify_trigger_native_ttl(
+            spec, patched_payload, orig_payload, key, options,
+        ))
+
     return results
 
 
@@ -7593,9 +7633,13 @@ def _run_unicorn_suite(
 # verify()
 # ---------------------------------------------------------------------------
 def _detect_options(spec: TriggerSpec, payload: bytes, key: int) -> dict | None:
-    """当 verify(..., options=None) 时，从已打补丁镜像自动反推构建选项（anti_replay/tx_id/min_power/overdrive_level）。"""
+    """当 verify(..., options=None) 时，从已打补丁镜像自动反推构建选项（anti_replay/tx_id/min_power/overdrive_level/native_ttl）。"""
     detected: dict = {}
     if spec.x2t_enabled:
+        if spec.device_id in trigger_native_ttl.SUPPORTED_DEVICE_IDS:
+            detected["native_ttl"] = trigger_native_ttl.detect_native_ttl(
+                spec.device_id, spec.base, payload,
+            )
         cc_off = spec.x2t_cc_init_fn - spec.base
         cc_pfx = bytes.fromhex(spec.x2t_cc_init_prefix_hex)
         ar_on = payload[cc_off:cc_off + len(cc_pfx)] != cc_pfx
@@ -7629,6 +7673,10 @@ def _detect_options(spec: TriggerSpec, payload: bytes, key: int) -> dict | None:
         return detected
 
     if spec.xpro_kind == "xpro2":
+        if spec.device_id in trigger_native_ttl.SUPPORTED_DEVICE_IDS:
+            detected["native_ttl"] = trigger_native_ttl.detect_native_ttl(
+                spec.device_id, spec.base, payload,
+            )
         cc_off = spec.xpro_cc_init_fn - spec.base
         cc_orig = bytes.fromhex(spec.xpro_cc_init_orig_hex)
         ar_on = payload[cc_off:cc_off + 4] != cc_orig[:4]

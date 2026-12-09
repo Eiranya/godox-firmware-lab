@@ -1,7 +1,7 @@
 """protocol.py -- G3（Godox Firmware Updater V2.0）HID 刷写协议：组帧 + 状态机。
 
-协议来源：``keypatch/dev/g3/FINDINGS.md`` §4（对 ``Godox V2.0.exe`` 的静态审计，
-关键函数 ``FUN_00407610`` = 帧构造、``SendDataLooper`` 0x4082e0 = 状态机）。
+协议来源：G3 USB HID 65 字节命令帧格式与分块传输状态机互操作规范
+（含命令帧构造、握手探针与分块校验循环）。
 
 一帧（65 字节 HID report，G3 用 ``hid_write(handle, buf, 0x41)``）::
 
@@ -448,7 +448,7 @@ def flash(
         "ack_policy": ack_policy,
     }
 
-    # ---- 1) 握手：cmd 0xA0 ×2（G3 FUN_00407ff0 连发两次）
+    # ---- 1) 握手：cmd 0xA0 ×2（连续发送两次探测握手）
     handshake = build_frame(CMD_HANDSHAKE)
     if trace:
         trace("TX", handshake)

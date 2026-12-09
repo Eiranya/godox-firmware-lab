@@ -7,7 +7,7 @@
  *    GPIO18/19 为 UART1 (115200 8N1) 对接神牛 X3；随时支持 BOOT 长按 1.5s / Web / CLI 双向切换。
  * 2. 硬件 IO：D4(GPIO12) BLE状态灯、D5(GPIO13) 模式/爆闪灯、BOOT(GPIO9) 短按测试/长按切模、
  *    EXT_SYNC(GPIO4) 外部热靴/光敏下降沿 20ms 消抖触发闪光、GPIO6/7 备用排针 UART1。
- * 3. Wi-Fi SoftAP (Godox-BLE-Bridge / 12345678, 192.168.4.1) + NimBLE 5.0 双角色共存。
+ * 3. Wi-Fi SoftAP (OpenFlash-BLE-Bridge / 12345678, 192.168.4.1) + NimBLE 5.0 双角色共存。
  * 4. PC USB 交互式 CLI + 0xF0 二进制透传双兼容。
  */
 

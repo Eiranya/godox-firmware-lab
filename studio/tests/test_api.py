@@ -333,14 +333,16 @@ class StudioApiTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertTrue(info["ok"])
         self.assertEqual(info["version"], "3.0.0")
-        self.assertTrue(info["available"])
-        self.assertGreater(info["size"], 100_000)
-
         status, apk_raw, hdrs = request(self.port, "/api/android-trigger/apk")
-        self.assertEqual(status, 200)
-        self.assertEqual(len(apk_raw), info["size"])
-        self.assertEqual(studio_server._sha256(apk_raw), info["sha256"])
-        self.assertIn("attachment", hdrs.get("Content-Disposition", ""))
+        if info["available"]:
+            self.assertGreater(info["size"], 100_000)
+            self.assertEqual(status, 200)
+            self.assertEqual(len(apk_raw), info["size"])
+            self.assertEqual(studio_server._sha256(apk_raw), info["sha256"])
+            self.assertIn("attachment", hdrs.get("Content-Disposition", ""))
+        else:
+            # 仓库不提交预编译 APK 二进制，未本地构建时接口应明确返回 404
+            self.assertEqual(status, 404)
 
         status, x3u, _, _ = jrequest(self.port, "/api/x3-usb/list")
         self.assertEqual(status, 200)

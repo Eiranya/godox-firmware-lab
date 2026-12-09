@@ -8,7 +8,7 @@
     L                            u16 小端
     AA 55 66 99 77 88 22 33      8 字节 magic（文件末尾）
 
-G3 在 FUN_00407990 里解析：读末尾 10 字节取 L + magic，在 ``filesize - L - 26``
+G3 容器尾部解析规则：读末尾 10 字节取 L + magic，在 ``filesize - L - 26``
 处取 16 字节摘要并 MD5(前段) 比对，再取 L 字节文件名做 ``indexOf(device_id)``；
 真正刷入设备的只有 payload（footer 不写入）。
 

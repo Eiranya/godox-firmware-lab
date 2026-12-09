@@ -1,4 +1,4 @@
-# 神牛 X3 / X3 Pro 悬浮引闪 & Aurora 三品牌常亮灯协同（Android · v3.0.0）
+# OpenFlash 悬浮引闪（适配 X3 / X3 Pro） & Aurora 三品牌常亮灯协同（Android · v3.0.0）
 
 纯原生 Kotlin Android 应用（无 WebView / H5 依赖），直接融合 **引闪器控制 + 三品牌 BLE 常亮灯协同 + 16 步灯光编程 + 相机悬浮窗 + 幻梦 AI 修图**：
 

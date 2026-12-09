@@ -268,7 +268,7 @@ BTN_INJ_ORIG = b"\xff" * BTN_INJ_SIZE
 
 GPIOA_BASE = 0x40020000
 BTN0_PORT, BTN0_MASK = GPIOA_BASE, 0x0200     # PA9 = 拨轮/M/C（X3-C 实机结论）
-READ_KEY = 0x08022D9C              # FUN_08022D9C(port, mask)：返回 0=按下
+READ_KEY = 0x08022D9C              # gpio_read_key(port, mask)：返回 0=按下
 
 BTN_RAM5_CNT16 = 0x20001096        # u16 长按计数
 BTN_RAM5_STREAK = 0x20001098       # u8 连续按下次数（去抖）

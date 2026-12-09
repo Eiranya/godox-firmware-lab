@@ -45,6 +45,7 @@ _KEYPATCH_DIR = os.path.dirname(_HERE)
 if _KEYPATCH_DIR not in sys.path:
     sys.path.insert(0, _KEYPATCH_DIR)
 
+import native_ttl_rx  # noqa: E402
 from families import cm0_dfuse as fam  # noqa: E402
 
 DEVICE = {
@@ -123,6 +124,26 @@ _COLOR_PULSE7_ADDR = 0x080030A8   # vec[42..47] (24 B)
 
 _OD11_FLAG_ADDR = 0x20001834      # 1 B 空闲 SRAM（msp=0x20001830 以上，Reset 清 0）
 _KEY_FLAG_ADDR = 0x20001835       # 1 B 独立 KEY 开关（Reset 清 0，EE_Load 从 Flash+0x9C 恢复）
+_NTTL_STATE_RAM = 0x20001838      # 4 B 多品牌 Native TTL 状态块 (+0=HDR,+1=WIRE,+2=MASK,+3=EFF)
+_NTTL_C1_VA = 0x0800DD9E          # 48 B delay_us 副本洞 #1 (64 callers -> 0x0800DE9C)
+_NTTL_C2_VA = 0x0800E244          # 48 B delay_us 副本洞 #2 (14 callers -> 0x0800DE9C，B.N 跨度 +1190B)
+_NTTL_DELAY_KEEP = 0x0800DE9C
+_NTTL_DELAY_CALLERS: tuple[tuple[int, tuple[int, ...]], ...] = (
+    (0x0800DD9E, (
+        0x080035E4, 0x080040DA, 0x080040EC, 0x080040FC, 0x08004114, 0x08004164, 0x08004174, 0x08005202,
+        0x08006D3C, 0x08006D4C, 0x08006D58, 0x080070F2, 0x08007102, 0x08007398, 0x080073AA, 0x08007456,
+        0x080074A2, 0x08007910, 0x08007986, 0x08007B92, 0x08009D60, 0x08009DC6, 0x08009E36, 0x0800A060,
+        0x0800A2C2, 0x0800A2D2, 0x0800A2E2, 0x0800A2FA, 0x0800A324, 0x0800A35A, 0x0800A36A, 0x0800ABC6,
+        0x0800ABD6, 0x0800AC30, 0x0800AC40, 0x0800AF44, 0x0800B472, 0x0800B482, 0x0800B6D2, 0x0800B6E2,
+        0x0800B6F4, 0x0800B704, 0x0800B712, 0x0800BABC, 0x0800BAD2, 0x0800C21A, 0x0800C232, 0x0800C662,
+        0x0800C68E, 0x0800C69E, 0x0800D850, 0x0800D8C4, 0x0800D8D4, 0x0800D8E4, 0x0800D906, 0x0800D93A,
+        0x0800D96E, 0x0800D97E, 0x0800DA28, 0x0800DA38, 0x0800DACC, 0x0800DB1A, 0x0800DDDC, 0x0800DE42,
+    )),
+    (0x0800E244, (
+        0x0800E29C, 0x0800E2AC, 0x0800E2DA, 0x0800E312, 0x0800E328, 0x0800E346, 0x0800E37A, 0x0800E38A,
+        0x0800E3B0, 0x0800E3C0, 0x0800E3D0, 0x0800E3F6, 0x0800E414, 0x0800E424,
+    )),
+)
 _M_POWER_ADDR = 0x2000013F
 _FB_ADDR = 0x20000394
 
@@ -1497,6 +1518,25 @@ def _ad600pro_extra_patches(spec: fam.ModelSpec, norm_opts: dict) -> list[tuple[
     if ui_on:
         out.extend(_build_ui_redesign_patches())
 
+    # 7) 多品牌原厂 TTL 2.4G RF v1 (0xE0..0xE5) 统一接收引擎（常驻）
+    nttl_c1, nttl_c2 = native_ttl_rx.build_cm0_nttl_grpram_split(
+        _NTTL_C1_VA, _NTTL_C2_VA, 0x2000012F, _NTTL_STATE_RAM, 0x20000150
+    )
+    out.append((
+        0x0800C106, bytes.fromhex("502803d0ce4b1b789842"),
+        native_ttl_rx.build_cm0_rx_hook10(0x0800C106, _NTTL_C1_VA),
+        "nttl: 2.4G RX 0xA9 多品牌 Native TTL (0xE0..0xE5) 入口钩子",
+    ))
+    out.append((
+        _NTTL_C1_VA, native_ttl_rx.CM0_DELAY_US_ORIG48[:len(nttl_c1)], nttl_c1,
+        "nttl: 多品牌 Native TTL RX 洞 #1 @0x%08X (%d/48 B)" % (_NTTL_C1_VA, len(nttl_c1)),
+    ))
+    out.append((
+        _NTTL_C2_VA, native_ttl_rx.CM0_DELAY_US_ORIG48[:len(nttl_c2)], nttl_c2,
+        "nttl: 多品牌 Native TTL RX 洞 #2 @0x%08X (%d/48 B)" % (_NTTL_C2_VA, len(nttl_c2)),
+    ))
+    out.extend(native_ttl_rx.cm0_dup_redirect_patches(_NTTL_DELAY_KEEP, _NTTL_DELAY_CALLERS))
+
     return out
 
 
@@ -2090,6 +2130,59 @@ def _ad600pro_extra_verify(spec: fam.ModelSpec, patched_pay: bytes, orig_pay: by
             "点阵 UI 重构 [KEY] 胶囊 & y=26 分隔线实测：分隔线=%s, KEY OFF全空=%s, KEY ON/AR反白胶囊=%s"
             % (div_ok, pill_off_zero, pill_border_on and glyphs_inverted and fb_ar == fb_on),
         ))
+
+    # 6) 多品牌原厂 TTL 2.4G RF v1 (0xE0..0xE5) + 原厂 0xB9 回归 Unicorn 实证
+    def _rx_nttl(wire: int, key_b: int, val_b: int, *,
+                 my_grp: int = 0x0A, init_ttl: int = 0x77, init_brand: int = 3):
+        un = new_uc(patched_pay)
+        un.mem_write(0x2000012F, bytes([my_grp]))
+        un.mem_write(0x2000013E, b"\x00")           # TTL 模式
+        un.mem_write(0x20000148, b"\x01")           # r4 -> 直接返回路径 0x0800C434..0x0800C442
+        un.mem_write(0x20000150, bytes([init_brand]))
+        un.mem_write(0x20000179, bytes([init_ttl]))
+        un.mem_write(_NTTL_STATE_RAM, bytes(4))
+        un.reg_write(UC_ARM_REG_R0, wire)
+        un.reg_write(UC_ARM_REG_R1, key_b)
+        un.reg_write(UC_ARM_REG_R2, val_b)
+        un.emu_start(0x0800C104 | 1, spec.uc_sentinel, 0, 2000)
+        return (
+            un.mem_read(0x20000179, 1)[0],
+            un.mem_read(0x20000150, 1)[0],
+            bytes(un.mem_read(_NTTL_STATE_RAM, 4)),
+        )
+
+    nttl_hdr_ok = all(
+        _rx_nttl(0x50, native_ttl_rx.KEY_HDR, h) == (0x77, 3, bytes([h, 0, 0, 0]))
+        for h in native_ttl_rx.TEST_BRAND_HDRS + native_ttl_rx.TEST_BRAND_HDRS_HSS
+    )
+    nttl_tel_ok = all(
+        (r := _rx_nttl(g, k, v))[0] == 0x77 and r[1] == 3
+        and (k != native_ttl_rx.KEY_WIRE or r[2][1] == v)
+        for g, k, v in native_ttl_rx.TEST_TELEMETRY_FRAMES
+    )
+    r_msk = _rx_nttl(0x50, native_ttl_rx.KEY_EFF, native_ttl_rx.TEST_PREFLASH_MASK)
+    r_mis = _rx_nttl(0x0B, native_ttl_rx.KEY_EFF, 0x58, my_grp=0x0A)
+    nttl_e5_ok = (
+        r_msk == (0x77, 3, bytes([0, 0, native_ttl_rx.TEST_PREFLASH_MASK, 0]))
+        and r_mis == (0x77, 3, bytes(4))
+        and all(
+            _rx_nttl(0x0A, native_ttl_rx.KEY_EFF, eff, my_grp=0x0A)
+            == (eff, native_ttl_rx.STOCK_BRAND_8EV, bytes([0, 0, 0, eff]))
+            for eff in native_ttl_rx.TEST_EFF_B0S
+        )
+        and _rx_nttl(0x0F, native_ttl_rx.KEY_EFF, 0x58, my_grp=0x0F)
+        == (0x58, native_ttl_rx.STOCK_BRAND_8EV, bytes([0, 0, 0, 0x58]))
+    )
+    nttl_b9_ok = all(
+        _rx_nttl(0x0A, native_ttl_rx.KEY_STOCK_TTL, v, init_brand=3) == (v, 3, bytes(4))
+        for v in native_ttl_rx.TEST_STOCK_B9_VALS
+    )
+    results.append((
+        nttl_hdr_ok and nttl_tel_ok and nttl_e5_ok and nttl_b9_ok,
+        "多品牌 Native TTL RX (0xE0..0xE5 + 0xB9回归) Unicorn 实证: "
+        "6品牌0xE0=%s, 遥测0xE1..0xE4=%s, 0xE5掩码/拒收/16组全范围至1/8192=%s, 0xB9回归=%s"
+        % (nttl_hdr_ok, nttl_tel_ok, nttl_e5_ok, nttl_b9_ok),
+    ))
 
     return results
 

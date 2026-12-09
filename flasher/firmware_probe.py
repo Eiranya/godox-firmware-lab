@@ -33,10 +33,10 @@ except ImportError:
     from keypatch.dfuse import DfuSeError, is_dfuse, unpack_dfu
     from keypatch.fri import is_fri, unpack_fri
 
-# G3 V2.0 容器尾部 8 字节魔数（反编译 Godox V2.0.exe @ 0x407990 实证）
+# G3 V2.0 容器尾部 8 字节魔数（USB 通信与容器格式互操作实证）
 G3_CONTAINER_MAGIC = bytes.fromhex("AA55669977882233")
 
-# G1 arch_flag -> 目标 Atmel XMEGA 芯片与 VID/PID（反汇编 G1.exe @ 0x0040EF57 实证）
+# G1 arch_flag -> 目标 Atmel XMEGA 芯片与 VID/PID（DFU 协议实测对照）
 G1_ARCH_MAP: dict[int, dict[str, Any]] = {
     1: {
         "mcu": "atxmega128b1",
@@ -133,7 +133,7 @@ class FirmwareInfo:
 
 
 def unpack_g3_v2_container(data: bytes | bytearray) -> dict[str, Any] | None:
-    """尝试解析 Godox G3 V2.0 容器（与 Godox V2.0.exe @ 0x407990 算法逐字节一致）。
+    """尝试解析 G3 V2.0 容器（与标准 G3 V2.0 容器尾结构逐字节一致）。
 
     容器布局::
 

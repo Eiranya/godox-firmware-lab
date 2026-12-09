@@ -39,6 +39,7 @@ import antireplay  # noqa: E402
 import common  # noqa: E402
 import ext_8192  # noqa: E402
 import x3pro_led_prog as _led_prog  # noqa: E402
+import x3pro_native_ttl as _native_ttl  # noqa: E402
 
 # ===========================================================================
 # 5 卡口共用持久化/暂存 RAM 与版本常量（全 5 卡口 0x20000D38 224B 环形区一致）
@@ -370,6 +371,59 @@ def make_ar_option() -> dict:
 
 def make_device_dict(spec: X3ProSpec) -> dict:
     """构造符合 keypatch/INTERFACE.md 规范的 DEVICE 元数据字典（严格 0 Unicode Emoji）。"""
+    nttl_spec = _native_ttl.get_spec(spec.device_id)
+    has_nttl = _native_ttl.is_enabled_device(spec.device_id)
+    notes_extra = (
+        "；完整启用双 MCU 精准线性 TTL 协议引擎（%s，主控 0x081E8000 + 内嵌热靴自动更新），"
+        "设置页底部新增独立第 16 项「%s / %s」实时切换标准原版协议与精准线性协议（掉电记忆 + 异步 0xA0 热推）"
+        % (nttl_spec.brand_proto_name, nttl_spec.menu_cn, nttl_spec.menu_en)
+    ) if (has_nttl and nttl_spec is not None) else ""
+    usage_tip_extra = (
+        "；设置页第 16 项「%s / %s」可一键实时切换「%s / %s」（掉电保存并异步热推热靴）"
+        % (nttl_spec.menu_cn, nttl_spec.menu_en, nttl_spec.stock_cn, nttl_spec.native_cn)
+    ) if (has_nttl and nttl_spec is not None) else ""
+    options = [
+        {
+            "id": "touch_ui",
+            "type": "bool",
+            "default": True,
+            "label": "独立触摸屏 KEY Mode 入口 + 主屏金黄 KEY 徽标",
+            "desc": "开启（默认）：在设置页新增独立第 15 项「锁频模式 / KEY Mode」（不占用引闪距离），内置 KEY ON / KEY OFF 与抗重放开关（Flash 掉电记忆），"
+                    "主屏左上角实时显示金黄色 KEY 锁定徽标（Font[4] 补全 E/K/Y 零豆腐块），并与长按 PA6 实时同步；"
+                    "关闭：纯物理长按 PA6 RAM 模式，不新增触摸屏入口与主屏徽标",
+            "risk": "low",
+            "filename_tag": {False: "notouch"},
+        },
+        make_ar_option(),
+        make_tx_id_option(),
+        {
+            "id": "led_mgr",
+            "type": "bool",
+            "default": True,
+            "label": "常亮灯灯具管理优化（菜单重构 + 字形补全）",
+            "desc": "开启（默认）：将「闪光灯模式 / FlashLight Mode」与选项改名为直观的「常亮灯管理 / LED Lamp Mgr」及「LED常亮灯 / 闪光灯模式」，"
+                    "并在代码洞向 Font[33/43] 零拷贝注入缺失字形（常/亮/管/理）确保零豆腐块；"
+                    "关闭：保留原厂「闪光灯模式」菜单文本与字体表（同时跳过 led_prog 叠加，RF 队列仍保持 KEY^ID / 抗重放）",
+            "risk": "low",
+            "filename_tag": {False: "noled"},
+        },
+        {
+            "id": "led_prog",
+            "type": "bool",
+            "default": True,
+            "label": "常亮灯编程+闪光同步四合一引擎（HYBRID/1800-10000K/16步/三品牌BLE）",
+            "desc": "开启（默认，需同时开启 led_mgr）：在 0x081D0000 无冲突叠加 x3pro_led_prog 引擎，"
+                    "获得 HYBRID 闪光+常亮灯闪光同步（空闲 0% <-> 拍摄恢复）、1800K-10000K 全色温、"
+                    "16 步灯光编程、三品牌 0xF0 0xB0..0xBA 蓝牙协议与实体快捷键，且所有 2.4G 帧自动复用 KEY^ID / 抗重放；"
+                    "关闭：仅保留常亮灯菜单重构与字形补全，不注入灯光编程引擎",
+            "risk": "low",
+            "filename_tag": {False: "nolp"},
+        },
+        dict(ext_8192.X3_MIN_POWER_OPTION),
+        dict(ext_8192.OVERDRIVE_LEVEL_OPTION),
+    ]
+    if has_nttl:
+        options.append(_native_ttl.make_native_ttl_option(spec.device_id))
     return {
         "id": spec.device_id,
         "name": spec.name,
@@ -392,57 +446,22 @@ def make_device_dict(spec: X3ProSpec) -> dict:
             "及最高功率自选 1/1 原厂 / 1.1/1 / 1.3/1（保留标准 1/1 不跳档，4 位分数与负小数自动动态切换 Font[16] 彻底消除越界裁切与缺字）；"
             "默认启用「常亮灯管理 / LED Lamp Mgr」菜单重构 + Font[4/33/43] 零拷贝字形补全（含抗/放/开/:），"
             "并无冲突集成 x3pro_led_prog 四合一常亮灯引擎（HYBRID 闪光同步/1800-10000K/16步灯光编程/三品牌 BLE）"
+            + notes_extra
         ),
         "usage": {
             "on": "触摸屏/旋钮：设置 -> 滑/旋至底部独立第 15 项「锁频模式 / KEY Mode」-> 点选或旋钮确认 KEY ON / KEY OFF 与「抗重放:关/开」；原厂「引闪距离 / Trigger Dist」与开关键长按关机 100% 保留可用",
-            "tip": "不占用 CH、ID 或引闪距离，支持 CH+ID 双区分（KEY ^ ID）；开启抗重放后自动切纯单发 12B 滚动码防录包重放；主屏下滑快捷菜单底行可一键直达「预设 / Preset」（触屏/旋钮均支持，退出直返主屏）；支持自定义 1/256..1/8192 与 1/1..1.3/1（Min.Power 滚轮与旋钮实时可选全档位，开机与预设读取不回退）与 HYBRID 闪光同步常亮灯",
+            "tip": (
+                "不占用 CH、ID 或引闪距离，支持 CH+ID 双区分（KEY ^ ID）；开启抗重放后自动切纯单发 12B 滚动码防录包重放；主屏下滑快捷菜单底行可一键直达「预设 / Preset」（触屏/旋钮均支持，退出直返主屏）；支持自定义 1/256..1/8192 与 1/1..1.3/1（Min.Power 滚轮与旋钮实时可选全档位，开机与预设读取不回退）与 HYBRID 闪光同步常亮灯"
+                + usage_tip_extra
+            ),
             "toggle": "触摸屏或侧边旋钮进入独立「锁频模式 / KEY Mode」页切换 KEY ON / KEY OFF / 抗重放（若关闭 touch_ui 选项，则回退为长按 PA6 约 1.5s 切换）",
             "on_state": "主屏左上角实时切换为金黄色 KEY 1..32，发 1 帧无闪光提示短帧 [D5 00] 让密钥灯嘀响；抗重放关闭时双发（KEY^ID + 当前ID普通SYNC），抗重放开启时严格纯单发 12B SPECK-64/128 加密帧",
             "off_state": "静默关闭、主屏恢复白色 CH 1..32 并立即将 CC2500 切回当前 ID 普通同步字与出厂寄存器状态",
             "indicator": "主屏左上角金黄色 KEY + 频道号实时指示锁定状态；设置底端新增独立「锁频模式 / KEY Mode」；版本号显示 v9.1.2；最小功率滚轮支持至 1/8192 (小数 -3.0) 且完整居中无裁切",
             "side_effect": "完全不占用原厂「引闪距离 / Trigger Dist」与电源键长按关机；仅重命名「闪光灯模式」为「常亮灯管理」、扩展 Min.Power 滚轮档位、版本号改为 v9.1.2",
-            "persistence": "是（KEY_ON / 抗重放开关 / 滚动 Epoch 存于 0x20000E14..0x20000E17；1/1024..1/8192 与 1.1/1..1.3/1 均已放行开机解包与预设读取校验，掉电不回退）",
+            "persistence": "是（KEY_ON / 抗重放开关 / 滚动 Epoch 存于 0x20000E14..0x20000E17，TTL 协议存于 0x20000E11；1/1024..1/8192 与 1.1/1..1.3/1 均已放行开机解包与预设读取校验，掉电不回退）",
         },
-        "options": [
-            {
-                "id": "touch_ui",
-                "type": "bool",
-                "default": True,
-                "label": "独立触摸屏 KEY Mode 入口 + 主屏金黄 KEY 徽标",
-                "desc": "开启（默认）：在设置页新增独立第 15 项「锁频模式 / KEY Mode」（不占用引闪距离），内置 KEY ON / KEY OFF 与抗重放开关（Flash 掉电记忆），"
-                        "主屏左上角实时显示金黄色 KEY 锁定徽标（Font[4] 补全 E/K/Y 零豆腐块），并与长按 PA6 实时同步；"
-                        "关闭：纯物理长按 PA6 RAM 模式，不新增触摸屏入口与主屏徽标",
-                "risk": "low",
-                "filename_tag": {False: "notouch"},
-            },
-            make_ar_option(),
-            make_tx_id_option(),
-            {
-                "id": "led_mgr",
-                "type": "bool",
-                "default": True,
-                "label": "常亮灯灯具管理优化（菜单重构 + 字形补全）",
-                "desc": "开启（默认）：将「闪光灯模式 / FlashLight Mode」与选项改名为直观的「常亮灯管理 / LED Lamp Mgr」及「LED常亮灯 / 闪光灯模式」，"
-                        "并在代码洞向 Font[33/43] 零拷贝注入缺失字形（常/亮/管/理）确保零豆腐块；"
-                        "关闭：保留原厂「闪光灯模式」菜单文本与字体表（同时跳过 led_prog 叠加，RF 队列仍保持 KEY^ID / 抗重放）",
-                "risk": "low",
-                "filename_tag": {False: "noled"},
-            },
-            {
-                "id": "led_prog",
-                "type": "bool",
-                "default": True,
-                "label": "常亮灯编程+闪光同步四合一引擎（HYBRID/1800-10000K/16步/三品牌BLE）",
-                "desc": "开启（默认，需同时开启 led_mgr）：在 0x081D0000 无冲突叠加 x3pro_led_prog 引擎，"
-                        "获得 HYBRID 闪光+常亮灯闪光同步（空闲 0% <-> 拍摄恢复）、1800K-10000K 全色温、"
-                        "16 步灯光编程、三品牌 0xF0 0xB0..0xBA 蓝牙协议与实体快捷键，且所有 2.4G 帧自动复用 KEY^ID / 抗重放；"
-                        "关闭：仅保留常亮灯菜单重构与字形补全，不注入灯光编程引擎",
-                "risk": "low",
-                "filename_tag": {False: "nolp"},
-            },
-            dict(ext_8192.X3_MIN_POWER_OPTION),
-            dict(ext_8192.OVERDRIVE_LEVEL_OPTION),
-        ],
+        "options": options,
     }
 
 
@@ -2078,13 +2097,18 @@ def build_injection(spec: X3ProSpec, key: int, touch_ui: bool = True,
                     led_mgr: bool = True, base_image: bytes | None = None,
                     anti_replay: bool = True, tx_id: int = 0,
                     min_power: str = "1024",
-                    overdrive_level: str = "1.1") -> tuple[bytes, dict]:
+                    overdrive_level: str = "1.1",
+                    native_ttl: bool = False) -> tuple[bytes, dict]:
     """生成 spec.inj_base 起的完整注入区代码、Font 扩展数据与符号布局。"""
     tx_id = int(tx_id) & 0x03
     ex = spec.extras
     eff_ar = bool(anti_replay and ex is not None and ex.freq_f2_tbl)
     eff_ded_ui = bool(touch_ui and ex is not None and ex.sv_ctor_tail)
     eff_pdm_preset = bool(ex is not None and ex.pdm_ctor_tail)
+    nttl_spec = _native_ttl.get_spec(spec.device_id) if native_ttl else None
+    eff_nttl = bool(native_ttl and nttl_spec is not None and nttl_spec.hs_spec is not None)
+    eff_nttl_ui = bool(eff_nttl and eff_ded_ui)
+    nttl_main_layout = _native_ttl.get_main_layout(spec.device_id) if eff_nttl else None
     flag_ram = (DEDICATED_KEY_ON_RAM if eff_ded_ui else spec.key_on_flag_ram) if touch_ui else spec.pa6_key_on_flag_ram
     a = _Asm(spec.inj_base)
 
@@ -2113,6 +2137,8 @@ def build_injection(spec: X3ProSpec, key: int, touch_ui: bool = True,
     str_menu_key_cn = str_menu_key_en = 0
     str_key_on = str_key_off = 0
     str_ar_cn_off = str_ar_cn_on = str_ar_en_off = str_ar_en_on = 0
+    str_menu_ttl_cn = str_menu_ttl_en = 0
+    str_ttl_stock_cn = str_ttl_native_cn = str_ttl_stock_en = str_ttl_native_en = 0
     if touch_ui:
         _align4()
         str_menu_key_cn = a.here()
@@ -2141,6 +2167,25 @@ def build_injection(spec: X3ProSpec, key: int, touch_ui: bool = True,
             _align4()
             str_ar_en_on = a.here()
             a.emit("Anti-Replay: ON\x00".encode("utf-16le"))
+        if eff_nttl_ui and nttl_spec is not None:
+            _align4()
+            str_menu_ttl_cn = a.here()
+            a.emit((nttl_spec.menu_cn + "\x00").encode("utf-8"))
+            _align4()
+            str_menu_ttl_en = a.here()
+            a.emit((nttl_spec.menu_en + "\x00").encode("ascii"))
+            _align4()
+            str_ttl_stock_cn = a.here()
+            a.emit((nttl_spec.stock_cn + "\x00").encode("utf-16le"))
+            _align4()
+            str_ttl_native_cn = a.here()
+            a.emit((nttl_spec.native_cn + "\x00").encode("utf-16le"))
+            _align4()
+            str_ttl_stock_en = a.here()
+            a.emit((nttl_spec.stock_en + "\x00").encode("utf-16le"))
+            _align4()
+            str_ttl_native_en = a.here()
+            a.emit((nttl_spec.native_en + "\x00").encode("utf-16le"))
         _align4()
 
     str_pdm_preset_cn = str_pdm_preset_en = 0
@@ -2643,6 +2688,17 @@ def build_injection(spec: X3ProSpec, key: int, touch_ui: bool = True,
         _emit_addr(1, KEY_TICK_CACHE_RAM)
         a.movs(0, 0xFF)
         a.strb(0, 1, 0)
+        if eff_nttl_ui:
+            _emit_addr(1, _native_ttl.TTL_PROTO_RAM)
+            a.ldrb(0, 1, 0)
+            a.cmp_imm(0, 1)
+            a.bls("upk_ttl_ok")
+            a.movs(0, 0)
+            a.strb(0, 1, 0)
+            a.label("upk_ttl_ok")
+            _emit_addr(1, _native_ttl.TTL_A0_PUSH_REQ_RAM)
+            a.movs(0, 0)
+            a.strb(0, 1, 0)
         _emit_addr(4, SHADOW_RAM)    # 精确重建被覆盖的 ldr r4, [pc, #0x14C]
         a.b_w(ex.unpack_settings + 4)
 
@@ -2669,6 +2725,28 @@ def build_injection(spec: X3ProSpec, key: int, touch_ui: bool = True,
         a.add_w_imm12(0, 4, 0x98)    # ScrollableContainer @ SetView + 0x98
         a.mov(1, 5)
         a.bl(ex.sv_scroll_add)
+        if eff_nttl_ui:
+            # 构造独立第 16 项 SetView_Item「TTL协议 / TTL Protocol」@ TTL_ITEM_RAM (0x20182400, x=10, y=1522)
+            _emit_addr(5, _native_ttl.TTL_ITEM_RAM)
+            a.mov(0, 5)
+            a.bl(ex.sv_item_ctor)
+            a.ldr_w_imm12(1, 4, 0x154)
+            a.str_imm(1, 5, 0)
+            a.movs(1, 0)
+            a.str_imm(1, 5, 0x14)    # parent = NULL
+            a.str_imm(1, 5, 0x18)    # nextSibling = NULL
+            a.str_w_imm12(1, 5, 0x3DC)
+            a.movs(1, 1)
+            a.strb_w_imm12(1, 5, 0x24)
+            a.strb_w_imm12(1, 5, 0x25)
+            _emit_addr(1, 0x05F2000A)  # x=10, y=1522
+            a.str_imm(1, 5, 4)
+            _emit_addr(1, 0x5750)
+            a.add_reg(1, 4, 1)
+            a.str_w_imm12(1, 5, 0x3D4)
+            a.add_w_imm12(0, 4, 0x98)
+            a.mov(1, 5)
+            a.bl(ex.sv_scroll_add)
         # 进入设置页时重置主屏 KEY 徽标 tick 缓存为 0xFF，确保返回主屏首帧立即重绘金黄宽框 KEY（绝不出现白色截断 KE）
         _emit_addr(1, KEY_TICK_CACHE_RAM)
         a.movs(2, 0xFF)
@@ -2730,13 +2808,49 @@ def build_injection(spec: X3ProSpec, key: int, touch_ui: bool = True,
         a.bl(ex.inv_fn)
         a.add_w_imm12(0, 6, 0x1D8)
         a.bl(ex.inv_fn)
+        if eff_nttl_ui:
+            # 配置独立第 16 项「TTL协议 / TTL Protocol」(icon=1 热靴图标, cid=18)
+            _emit_addr(6, _native_ttl.TTL_ITEM_RAM)
+            a.mov(0, 6)
+            a.movs(1, 1)             # icon 1 (原生热靴图标)
+            a.bl(ex.sv_item_set_icon)
+            a.mov(0, 6)
+            a.movs(1, 18)            # click_id = 18
+            a.bl(ex.sv_item_set_cid)
+            _emit_addr(0, ex.g_sys_cfg + 9)
+            a.ldrb(0, 0, 0)
+            a.cmp_imm(0, 0)
+            a.bne("sv_ttl_en")
+            a.movs(1, 0)
+            a.strb_w_imm12(1, 6, 0x1B1)
+            a.movs(1, 1)
+            a.strb_w_imm12(1, 6, 0x1FD)
+            _emit_addr(0, str_menu_ttl_cn)
+            a.add_w_imm12(1, 6, 0x3AC)
+            a.movs(2, 16)
+            a.bl(ex.from_utf8_fn)
+            a.b_w("sv_ttl_inv")
+            a.label("sv_ttl_en")
+            a.movs(1, 0)
+            a.strb_w_imm12(1, 6, 0x1FD)
+            a.movs(1, 1)
+            a.strb_w_imm12(1, 6, 0x1B1)
+            a.add_w_imm12(0, 6, 0x384)
+            a.movs(1, 20)
+            _emit_addr(2, str_menu_ttl_en)
+            a.bl(ex.snprintf_fn)
+            a.label("sv_ttl_inv")
+            a.add_w_imm12(0, 6, 0x18C)
+            a.bl(ex.inv_fn)
+            a.add_w_imm12(0, 6, 0x1D8)
+            a.bl(ex.inv_fn)
         a.add_sp(0x24)
         a.pop_w(0x8FF0)              # pop.w {r4..r11, pc}
 
-        # SetView::click 分发钩子：cid=17 -> KEY_PAGE=1 并进入 SetView_DistanceView (cid=5)；cid=5 -> KEY_PAGE=0 走原厂引闪距离
+        # SetView::click 分发钩子：cid=17 -> KEY_PAGE=1；cid=18 -> KEY_PAGE=2 (TTL协议)；cid=5 -> KEY_PAGE=0 原厂引闪距离
         a.label("inj_sv_click")
         a.cmp_imm(3, 17)
-        a.bne("sv_clk_chk5")
+        a.bne("sv_clk_chk18")
         _emit_addr(2, KEY_PAGE_FLAG_RAM)
         a.movs(1, 1)
         a.strb(1, 2, 0)
@@ -2746,6 +2860,19 @@ def build_injection(spec: X3ProSpec, key: int, touch_ui: bool = True,
         _emit_addr(2, KEY_DIST_ENC_REQ_RAM)
         a.strb(1, 2, 0)
         a.b_w(ex.sv_click2_va & ~1)
+        a.label("sv_clk_chk18")
+        if eff_nttl_ui:
+            a.cmp_imm(3, 18)
+            a.bne("sv_clk_chk5")
+            _emit_addr(2, KEY_PAGE_FLAG_RAM)
+            a.movs(1, 2)
+            a.strb(1, 2, 0)
+            _emit_addr(2, KEY_UI_READY_RAM)
+            a.movs(1, 0)
+            a.strb(1, 2, 0)
+            _emit_addr(2, KEY_DIST_ENC_REQ_RAM)
+            a.strb(1, 2, 0)
+            a.b_w(ex.sv_click2_va & ~1)
         a.label("sv_clk_chk5")
         a.cmp_imm(3, 5)
         a.bne("sv_clk_orig")
@@ -2762,7 +2889,7 @@ def build_injection(spec: X3ProSpec, key: int, touch_ui: bool = True,
         a.cmp_imm(3, 0x0F)
         a.b_w(ex.sv_sw_va + 4)
 
-        # SetView_DistancePresenter::getSetting 钩子（KEY_PAGE=1 && r1==2 -> 读独立 KEY_ON；否则原厂 Trigger Dist）
+        # SetView_DistancePresenter::getSetting 钩子（KEY_PAGE=1 -> KEY_ON；KEY_PAGE=2 -> 1^(TTL_PROTO&1)；KEY_PAGE=0 -> 原厂 Trigger Dist）
         a.label("inj_dist_get")
         _emit_addr(2, KEY_PAGE_FLAG_RAM)
         a.ldrb(2, 2, 0)
@@ -2770,15 +2897,29 @@ def build_injection(spec: X3ProSpec, key: int, touch_ui: bool = True,
         a.beq("dg_orig")
         a.cmp_imm(1, spec.dist_off)
         a.bne("dg_orig")
+        if eff_nttl_ui:
+            a.cmp_imm(2, 2)
+            a.beq("dg_ttl")
         _emit_addr(0, flag_ram)
         a.ldrb(0, 0, 0)
         a.bx_lr()
+        if eff_nttl_ui:
+            a.label("dg_ttl")
+            _emit_addr(0, _native_ttl.TTL_PROTO_RAM)
+            a.ldrb(0, 0, 0)
+            a.cmp_imm(0, 1)
+            a.beq("dg_ttl_nat")
+            a.movs(0, 1)             # TTL_PROTO=0 (神牛原版) -> 返回 1 -> Row 0 勾选
+            a.bx_lr()
+            a.label("dg_ttl_nat")
+            a.movs(0, 0)             # TTL_PROTO=1 (原厂协议) -> 返回 0 -> Row 1 勾选
+            a.bx_lr()
         a.label("dg_orig")
         a.push(0x08, lr=True)        # push {r3, lr}
         a.ldr_imm(0, 0, 8)
         a.b_w(ex.dist_get_fn + 4)
 
-        # SetView_DistancePresenter::setSetting 钩子（KEY_PAGE=1 && r1==2 -> 写独立 KEY_ON + FORCE_SAVE + RF 反馈；否则原厂 Trigger Dist）
+        # SetView_DistancePresenter::setSetting 钩子（KEY_PAGE=1 -> KEY_ON+RF；KEY_PAGE=2 -> TTL_PROTO+Flash+0xA0热推；KEY_PAGE=0 -> 原厂 Trigger Dist）
         a.label("inj_dist_set")
         _emit_addr(3, KEY_PAGE_FLAG_RAM)
         a.ldrb(3, 3, 0)
@@ -2786,6 +2927,21 @@ def build_injection(spec: X3ProSpec, key: int, touch_ui: bool = True,
         a.beq("ds_orig")
         a.cmp_imm(1, spec.dist_off)
         a.bne("ds_orig")
+        if eff_nttl_ui:
+            a.cmp_imm(3, 2)
+            a.bne("ds_key_go")
+            # Row 0 (r2=1) -> TTL_PROTO=0；Row 1 (r2=0) -> TTL_PROTO=1（零污染 KEY_ON 与 SETTINGS[2]）
+            a.and_imm(2, 2, 1)
+            a.movs(1, 1)
+            a.eors(2, 1)
+            _emit_addr(3, _native_ttl.TTL_PROTO_RAM)
+            a.strb(2, 3, 0)
+            _emit_addr(3, FORCE_SAVE_RAM)
+            a.strb(1, 3, 0)
+            _emit_addr(3, _native_ttl.TTL_A0_PUSH_REQ_RAM)
+            a.strb(1, 3, 0)
+            a.bx_lr()
+            a.label("ds_key_go")
         a.push(0x70, lr=True)        # push {r4, r5, r6, lr}
         _emit_addr(3, flag_ram)
         a.ldrb(6, 3, 0)              # r6 = old KEY_ON
@@ -2821,7 +2977,7 @@ def build_injection(spec: X3ProSpec, key: int, touch_ui: bool = True,
         a.ldr_imm(0, 0, 8)
         a.b_w(spec.model_set_setting)
 
-        # SetView_DistanceView::setupScreen 尾部钩子（KEY_PAGE=1 时挂载 KEY ON / KEY OFF 与第 3 行抗重放卡片）
+        # SetView_DistanceView::setupScreen 尾部钩子（KEY_PAGE=1 挂载 KEY ON/OFF+抗重放；KEY_PAGE=2 挂载标准原版/精准线性 TTL 协议）
         a.label("inj_dist_setup")
         a.emit(ex.dist_setup_orig[:4])  # 重建原 strb.w r3, [r4, #0x7D5/#0x859]
         _emit_addr(1, KEY_DIST_ENC_REQ_RAM)
@@ -2829,8 +2985,13 @@ def build_injection(spec: X3ProSpec, key: int, touch_ui: bool = True,
         a.strb(2, 1, 0)                 # 进入子页清零旋钮确认请求，防止残留
         _emit_addr(1, KEY_PAGE_FLAG_RAM)
         a.ldrb(1, 1, 0)
-        a.cmp_imm(1, 0)
-        a.bne("dsu_key_mode")
+        a.cmp_imm(1, 1)
+        a.beq("dsu_key_mode")
+        if eff_nttl_ui:
+            a.cmp_imm(1, 2)
+            a.bne("dsu_ret_orig")
+            a.b_w("dsu_ttl_mode")
+        a.label("dsu_ret_orig")
         a.pop(0x10, pc=True)         # 原厂 Trigger Dist：零额外开销直接返回！
         a.label("dsu_key_mode")
         a.push(0xE8)                 # push {r3, r5, r6, r7} (16B, 保持 8B 栈对齐)
@@ -2914,22 +3075,44 @@ def build_injection(spec: X3ProSpec, key: int, touch_ui: bool = True,
             a.mov(1, 5)
             a.bl(ex.cont_add_fn)
 
+        a.label("dsu_finish")
         _emit_addr(1, KEY_UI_READY_RAM)
         a.movs(0, 1)
         a.strb(0, 1, 0)
         a.mov(0, 4)
-        a.bl(ex.dist_ref_fn)            # 立即刷新全部 3 行勾选与文案
+        a.bl(ex.dist_ref_fn)            # 立即刷新全部勾选与文案
         a.pop(0xE8)
         a.pop(0x10, pc=True)
 
-        # SetView_DistanceView::refresh 尾部钩子（先刷新 Row 0 勾选；若 KEY Mode 且就绪则刷新 Row 2 抗重放文案与勾选）
+        if eff_nttl_ui:
+            # KEY_PAGE=2（TTL 协议选择页）：仅挂载 Row 0 神牛原版 / Row 1 原厂协议（无 Row 2，中英自适应字体）
+            a.label("dsu_ttl_mode")
+            a.push(0xE8)
+            a.movs(3, 0)
+            a.strb_w_imm12(3, 4, 0x655)
+            a.strb_w_imm12(3, 4, 0x6C9)
+            _emit_addr(6, ex.dist_ta_proto)
+            a.add_reg(6, 4, 6)
+            _emit_addr(1, ex.g_sys_cfg + 9)
+            a.ldrb(1, 1, 0)
+            a.cmp_imm(1, 0)
+            a.bne("dsu_ttl_en")
+            _clone_ta_row(0x2640, 0x004A001E, 0x002E015E, ex.f43_wc_tid, str_ttl_stock_cn)
+            _clone_ta_row(0x2690, 0x00B0001E, 0x002E015E, ex.f43_wc_tid, str_ttl_native_cn)
+            a.b_w("dsu_finish")
+            a.label("dsu_ttl_en")
+            _clone_ta_row(0x2640, 0x004A001E, 0x002E015E, ex.fdist_wc_tid, str_ttl_stock_en)
+            _clone_ta_row(0x2690, 0x00B0001E, 0x002E015E, ex.fdist_wc_tid, str_ttl_native_en)
+            a.b_w("dsu_finish")
+
+        # SetView_DistanceView::refresh 尾部钩子（先刷新 Row 0 勾选；仅 KEY_PAGE==1 且就绪时刷新 Row 2 抗重放文案与勾选）
         a.label("inj_dist_refresh")
         a.bl(ex.inv_fn)                 # r0 = view + 0x678（Row 0 勾选图标）
         if eff_ar:
             _emit_addr(1, KEY_PAGE_FLAG_RAM)
             a.ldrb(1, 1, 0)
-            a.cmp_imm(1, 0)
-            a.beq("dref_done")
+            a.cmp_imm(1, 1)
+            a.bne("dref_done")
             _emit_addr(1, KEY_UI_READY_RAM)
             a.ldrb(1, 1, 0)
             a.cmp_imm(1, 0)
@@ -3013,6 +3196,11 @@ def build_injection(spec: X3ProSpec, key: int, touch_ui: bool = True,
         if eff_ar:
             a.cmp_imm(1, 3)
             a.bne("dclk_end")
+            if eff_nttl_ui:
+                _emit_addr(3, KEY_PAGE_FLAG_RAM)
+                a.ldrb(3, 3, 0)
+                a.cmp_imm(3, 1)
+                a.bne("dclk_end")
             _emit_addr(3, AR_ON_FLAG_RAM)
             a.ldrb(0, 3, 0)
             a.movs(2, 1)
@@ -3038,13 +3226,17 @@ def build_injection(spec: X3ProSpec, key: int, touch_ui: bool = True,
 
         # 3e) SetView 第 15 项 & SetView_DistanceView 双模完整旋钮支持（滚动 + 高亮 + 按下确认）
         if ex.enc_state_ram and ex.sv_hl_bl:
-            # 1) SetView::vt+0x34 尾部钩子：清第 14/15 项高亮；idx==14 时高亮第 15 项并触发原厂自动滚动
+            # 1) SetView::vt+0x34 尾部钩子：清第 14/15(/16) 项高亮；idx==14/15 时高亮对应项并触发原厂自动滚动
             a.label("inj_sv_hl_tail")
             a.bl(ex.sv_item_setsel)     # 重建原厂清第 14 项高亮 (r0=item14, r1=0)
             _emit_addr(0, 0x5800)
             a.add_reg(0, 5, 0)          # r0 = SetView + 0x5800 (item15)
             a.movs(1, 0)
             a.bl(ex.sv_item_setsel)     # 清第 15 项高亮（不破坏 r4/r5/r6/sp）
+            if eff_nttl_ui:
+                _emit_addr(0, _native_ttl.TTL_ITEM_RAM)
+                a.movs(1, 0)
+                a.bl(ex.sv_item_setsel)  # 清第 16 项高亮
             a.ldr_sp(2, 0x18)           # [sp, #0x18] = focused
             a.cmp_imm(2, 0)
             a.bne("svhl_focused")
@@ -3053,13 +3245,22 @@ def build_injection(spec: X3ProSpec, key: int, touch_ui: bool = True,
             a.ldr_sp(2, 0x1C)
             a.uxtb(2, 2)                # r2 = [sp, #0x1C] (encoder idx)
             a.cmp_imm(2, 14)
-            a.bne("svhl_orig")
+            a.bne("svhl_chk15")
             _emit_addr(0, 0x5800)
             a.add_reg(0, 5, 0)
             a.movs(1, 1)
             a.bl(ex.sv_item_setsel)     # 高亮第 15 项！
             a.movs(2, 14)               # 供 scroll (vt+0x38) 滚动至第 15 项
             a.b_w(ex.sv_hl_bl + 0x2E)
+            a.label("svhl_chk15")
+            if eff_nttl_ui:
+                a.cmp_imm(2, 15)
+                a.bne("svhl_orig")
+                _emit_addr(0, _native_ttl.TTL_ITEM_RAM)
+                a.movs(1, 1)
+                a.bl(ex.sv_item_setsel)  # 高亮第 16 项！
+                a.movs(2, 15)            # 供 scroll (vt+0x38) 滚动至第 16 项
+                a.b_w(ex.sv_hl_bl + 0x2E)
             a.label("svhl_orig")
             a.cmp_imm(2, 13)
             a.bls("svhl_tbb")
@@ -3067,12 +3268,12 @@ def build_injection(spec: X3ProSpec, key: int, touch_ui: bool = True,
             a.label("svhl_tbb")
             a.b_w(ex.sv_hl_bl + 0x10)   # 原厂 tbb [pc, r2]
 
-            # 2) Encoder_Click page=1 (SetView)：idx==14 进入独立 KEY Mode (page=7)；idx==4 清标志走原厂引闪距离
+            # 2) Encoder_Click page=1 (SetView)：idx==14 KEY Mode；idx==15 TTL协议；idx==4 原厂引闪距离
             a.label("inj_enc_clk_p1")
             _emit_addr(2, ex.enc_state_ram)
             a.ldrb(3, 2, 1)             # r3 = idx
             a.cmp_imm(3, 14)
-            a.bne("ecp1_chk4")
+            a.bne("ecp1_chk15")
             _emit_addr(1, KEY_PAGE_FLAG_RAM)
             a.movs(3, 1)
             a.strb(3, 1, 0)
@@ -3085,6 +3286,22 @@ def build_injection(spec: X3ProSpec, key: int, touch_ui: bool = True,
             a.strb(3, 0, 0)             # [page_id_ram] = 7 (SetView_DistanceView)
             a.mov(1, 2)                 # 同时置 r1=r2=enc_state_ram（C/S/F/O 尾用 strh [r1]，N 尾用 strh [r2]）
             a.b_w(ex.enc_clk_p1_tail)   # 清旋钮子索引并退出
+            a.label("ecp1_chk15")
+            if eff_nttl_ui:
+                a.cmp_imm(3, 15)
+                a.bne("ecp1_chk4")
+                _emit_addr(1, KEY_PAGE_FLAG_RAM)
+                a.movs(3, 2)
+                a.strb(3, 1, 0)
+                _emit_addr(1, KEY_UI_READY_RAM)
+                a.movs(3, 0)
+                a.strb(3, 1, 0)
+                _emit_addr(1, KEY_DIST_ENC_REQ_RAM)
+                a.strb(3, 1, 0)
+                a.movs(3, 7)
+                a.strb(3, 0, 0)
+                a.mov(1, 2)
+                a.b_w(ex.enc_clk_p1_tail)
             a.label("ecp1_chk4")
             a.cmp_imm(3, 4)             # 原厂引闪距离 idx=4 -> page=7
             a.bne("ecp1_orig")
@@ -3098,13 +3315,13 @@ def build_injection(spec: X3ProSpec, key: int, touch_ui: bool = True,
             a.label("ecp1_orig")
             a.b_w(ex.enc_clk_p1_orig & ~1)
 
-            # 3) Encoder_Inc page=7 (SetView_DistanceView)：KEY Mode + 抗重放时上限 1 -> 2（原厂引闪距离保持上限 1）
+            # 3) Encoder_Inc page=7 (SetView_DistanceView)：仅 KEY_PAGE==1 + 抗重放时上限 1 -> 2（原厂引闪距离与 TTL 协议页保持上限 1）
             if eff_ar:
                 a.label("inj_enc_inc_p7")
                 _emit_addr(1, KEY_PAGE_FLAG_RAM)
                 a.ldrb(1, 1, 0)
-                a.cmp_imm(1, 0)
-                a.beq("eip7_orig")
+                a.cmp_imm(1, 1)
+                a.bne("eip7_orig")
                 _emit_addr(2, ex.enc_sub_ram)
                 _emit_addr(3, ex.enc_state_ram)
                 a.ldrb(2, 2, 0)
@@ -3124,16 +3341,24 @@ def build_injection(spec: X3ProSpec, key: int, touch_ui: bool = True,
                 a.label("eip7_orig")
                 a.b_w(ex.enc_inc_p7_orig & ~1)
 
-            # 4) Encoder_Click page=7 (SetView_DistanceView)：KEY Mode 写原子请求标志给 GUI tick 消费，绝不改 SETTINGS[2]
+            # 4) Encoder_Click page=7 (SetView_DistanceView)：KEY Mode / TTL 协议写原子请求标志给 GUI tick 消费，绝不改 SETTINGS[2]
             a.label("inj_enc_clk_p7")
             _emit_addr(1, KEY_PAGE_FLAG_RAM)
             a.ldrb(1, 1, 0)
             a.cmp_imm(1, 0)
             a.beq("ecp7_orig")
             _emit_addr(2, ex.enc_state_ram)
-            a.ldrb(3, 2, 1)             # r3 = idx (0=KEY ON, 1=KEY OFF, 2=抗重放)
+            a.ldrb(3, 2, 1)             # r3 = idx (0=Row0, 1=Row1, 2=抗重放仅KEY Mode)
+            if eff_nttl_ui:
+                a.cmp_imm(1, 2)
+                a.bne("ecp7_lim_key")
+                a.cmp_imm(3, 1)
+                a.bhi("ecp7_ret")
+                a.b_w("ecp7_req")
+                a.label("ecp7_lim_key")
             a.cmp_imm(3, 2 if eff_ar else 1)
             a.bhi("ecp7_ret")
+            a.label("ecp7_req")
             a.adds_imm3(3, 3, 1)        # 0->1, 1->2, 2->3
             _emit_addr(1, KEY_DIST_ENC_REQ_RAM)
             a.strb(3, 1, 0)
@@ -3142,22 +3367,28 @@ def build_injection(spec: X3ProSpec, key: int, touch_ui: bool = True,
             a.label("ecp7_orig")
             a.b_w(ex.enc_clk_p7_orig & ~1)
 
-            # 5) SetView_DistanceView::handleTickEvent (vtable+0x24)：GUI 线程安全消费旋钮确认请求并即时刷新屏幕
+            # 5) SetView_DistanceView::handleTickEvent (vtable+0x24)：消费旋钮确认请求 + 异步热推 0xA0 至热靴
             a.label("inj_dist_tick")
             _emit_addr(2, KEY_DIST_ENC_REQ_RAM)
             a.ldrb(1, 2, 0)
             a.cmp_imm(1, 0)
-            a.beq("dt_orig")
+            a.bne("dt_has_req")
+            a.b_w("dt_chk_a0")
+            a.label("dt_has_req")
             a.movs(3, 0)
             a.strb(3, 2, 0)             # 立即清零请求，防止重入
             _emit_addr(2, KEY_PAGE_FLAG_RAM)
             a.ldrb(2, 2, 0)
             a.cmp_imm(2, 0)
-            a.beq("dt_orig")
+            a.bne("dt_chk_rdy")
+            a.b_w("dt_chk_a0")
+            a.label("dt_chk_rdy")
             _emit_addr(2, KEY_UI_READY_RAM)
             a.ldrb(2, 2, 0)
             a.cmp_imm(2, 0)
-            a.beq("dt_orig")
+            a.bne("dt_do_req")
+            a.b_w("dt_chk_a0")
+            a.label("dt_do_req")
             a.push(0x10, lr=True)       # push {r4, lr}
             a.mov(4, 0)                 # r4 = DistanceView this
             a.cmp_imm(1, 1)
@@ -3166,7 +3397,7 @@ def build_injection(spec: X3ProSpec, key: int, touch_ui: bool = True,
             a.movs(1, spec.dist_off)
             a.movs(2, 1)
             a.ldr_imm(3, 0, 0)
-            a.ldr_imm(3, 3, 0x20)       # Presenter::setSetting -> inj_dist_set (写独立 KEY_ON + Flash + RF)
+            a.ldr_imm(3, 3, 0x20)       # Presenter::setSetting -> inj_dist_set
             a.blx(3)
             a.mov(0, 4)
             a.bl(ex.dist_ref_fn)
@@ -3187,6 +3418,11 @@ def build_injection(spec: X3ProSpec, key: int, touch_ui: bool = True,
             if eff_ar:
                 a.cmp_imm(1, 3)
                 a.bne("dt_pop")
+                if eff_nttl_ui:
+                    _emit_addr(3, KEY_PAGE_FLAG_RAM)
+                    a.ldrb(3, 3, 0)
+                    a.cmp_imm(3, 1)
+                    a.bne("dt_pop")
                 _emit_addr(3, AR_ON_FLAG_RAM)
                 a.ldrb(0, 3, 0)
                 a.movs(2, 1)
@@ -3209,17 +3445,30 @@ def build_injection(spec: X3ProSpec, key: int, touch_ui: bool = True,
                 a.bl(ex.dist_ref_fn)
             a.label("dt_pop")
             a.pop(0x10, pc=True)
+            a.label("dt_chk_a0")
+            if eff_nttl_ui and nttl_main_layout is not None:
+                _emit_addr(2, _native_ttl.TTL_A0_PUSH_REQ_RAM)
+                a.ldrb(1, 2, 0)
+                a.cmp_imm(1, 0)
+                a.beq("dt_orig")
+                a.movs(3, 0)
+                a.strb(3, 2, 0)
+                a.push(0x10, lr=True)   # push {r4, lr}
+                a.mov(4, 0)             # 保护 r0 = DistanceView*
+                a.bl(nttl_main_layout["hlp_push_a0_async"])
+                a.mov(0, 4)
+                a.pop_w(0x4010)         # pop.w {r4, lr}
             a.label("dt_orig")
             a.b_w(ex.dist_tick_orig & ~1)
 
-            # 6) SetView_DistanceView::vt+0x38 尾部钩子：KEY Mode + 抗重放时支持 Row 2 (view+0x2700 = r7+0x2668) 高亮
+            # 6) SetView_DistanceView::vt+0x38 尾部钩子：仅 KEY_PAGE==1 + 抗重放时支持 Row 2 (view+0x2700 = r7+0x2668) 高亮
             if eff_ar:
                 a.label("inj_dist_hl_tail")
                 a.bl(ex.di_setsel_fn)   # 重建原厂清 Row 1 高亮 (r0=r4=view+0x364, r1=0; r7=view+0x98)
                 _emit_addr(1, KEY_PAGE_FLAG_RAM)
                 a.ldrb(1, 1, 0)
-                a.cmp_imm(1, 0)
-                a.beq("dhl_focus")
+                a.cmp_imm(1, 1)
+                a.bne("dhl_focus")
                 _emit_addr(1, KEY_UI_READY_RAM)
                 a.ldrb(1, 1, 0)
                 a.cmp_imm(1, 0)
@@ -3250,8 +3499,8 @@ def build_injection(spec: X3ProSpec, key: int, touch_ui: bool = True,
                 a.bne("dhl_ret")
                 _emit_addr(2, KEY_PAGE_FLAG_RAM)
                 a.ldrb(2, 2, 0)
-                a.cmp_imm(2, 0)
-                a.beq("dhl_ret")
+                a.cmp_imm(2, 1)
+                a.bne("dhl_ret")
                 _emit_addr(2, KEY_UI_READY_RAM)
                 a.ldrb(2, 2, 0)
                 a.cmp_imm(2, 0)
@@ -3543,8 +3792,21 @@ def build_injection(spec: X3ProSpec, key: int, touch_ui: bool = True,
         a.label("s1_pdm_orig")
         a.b_w(ex.s1_pdm_cb_cmp + 4)      # 直落原厂 tbb [pc, r5]
 
-        # 8) Screen1_1View::handleTickEvent (vtable+0x24)：GUI 线程安全消费旋钮在下滑菜单第 10 项的确认请求
+        # 8) Screen1_1View::handleTickEvent (vtable+0x24)：消费旋钮在下滑菜单第 10 项的确认请求 + 兜底异步热推 0xA0
         a.label("inj_s1_tick")
+        if eff_nttl_ui and nttl_main_layout is not None:
+            _emit_addr(2, _native_ttl.TTL_A0_PUSH_REQ_RAM)
+            a.ldrb(1, 2, 0)
+            a.cmp_imm(1, 0)
+            a.beq("s1t_chk_pdm")
+            a.movs(3, 0)
+            a.strb(3, 2, 0)
+            a.push(0x10, lr=True)
+            a.mov(4, 0)
+            a.bl(nttl_main_layout["hlp_push_a0_async"])
+            a.mov(0, 4)
+            a.pop_w(0x4010)
+            a.label("s1t_chk_pdm")
         _emit_addr(2, DRAWER_PRESET_REQ_RAM)
         a.ldrb(1, 2, 0)
         a.cmp_imm(1, 0)
@@ -3658,6 +3920,8 @@ def build_injection(spec: X3ProSpec, key: int, touch_ui: bool = True,
         f43_add += list(_get_led_glyphs()["43"])
     if eff_ded_ui and eff_ar:
         f43_add += list(_get_ar_font43_glyphs())
+    if eff_nttl_ui and nttl_spec is not None:
+        f43_add += _native_ttl.get_ttl_font43_glyphs(nttl_spec.extra_cn_chars)
     if f43_add:
         _align4()
         ext43, gl43, gd43, n43 = build_font_extension(
@@ -3697,6 +3961,8 @@ def build_injection(spec: X3ProSpec, key: int, touch_ui: bool = True,
         "eff_ar": eff_ar,
         "eff_ded_ui": eff_ded_ui,
         "eff_pdm_preset": eff_pdm_preset,
+        "eff_nttl": eff_nttl,
+        "eff_nttl_ui": eff_nttl_ui,
         "tx_id": tx_id,
         "flag_ram": flag_ram,
         "size": len(code),
@@ -3746,15 +4012,18 @@ def _patched_regions(spec: X3ProSpec, key: int, touch_ui: bool = True,
                      led_mgr: bool = True, base_image: bytes | None = None,
                      anti_replay: bool = True, tx_id: int = 0,
                      min_power: str = "1024",
-                     overdrive_level: str = "1.1") -> list[tuple[int, bytes, bytes, str]]:
+                     overdrive_level: str = "1.1",
+                     native_ttl: bool = False) -> list[tuple[int, bytes, bytes, str]]:
     inj_code, layout = build_injection(
         spec, key, touch_ui=touch_ui, led_mgr=led_mgr, base_image=base_image,
         anti_replay=anti_replay, tx_id=tx_id,
         min_power=min_power, overdrive_level=overdrive_level,
+        native_ttl=native_ttl,
     )
     ex = spec.extras
     eff_ded_ui = layout["eff_ded_ui"]
     eff_ar = layout["eff_ar"]
+    eff_nttl_ui = layout.get("eff_nttl_ui", False)
 
     def _bw(src: int, dst: int, pad_nops: int = 0) -> bytes:
         asm = _Asm(src)
@@ -3799,8 +4068,9 @@ def _patched_regions(spec: X3ProSpec, key: int, touch_ui: bool = True,
              "SetView::setupScreen 尾部 -> 第 15 项 '锁频模式 / KEY Mode' (cid=17)"),
             (ex.sv_sw_va, bytes.fromhex("013b0f2b"), _bw(ex.sv_sw_va, layout["inj_sv_click"]),
              "SetView::click -> cid=17 进入独立 KEY Mode (DistanceView)，cid=5 保持原厂 Trigger Dist"),
-            (ex.sv_spacer_lit, struct.pack("<I", 0x05860000), struct.pack("<I", 0x05EA0000),
-             "SetView 滚动底距 y=1414 -> y=1514（保证第 15 项完整滚入可视区）"),
+            (ex.sv_spacer_lit, struct.pack("<I", 0x05860000),
+             struct.pack("<I", 0x064E0000 if eff_nttl_ui else 0x05EA0000),
+             "SetView 滚动底距 y=1414 -> y=%d（保证底部扩展项完整滚入可视区）" % (1614 if eff_nttl_ui else 1514)),
             (ex.dist_get_fn, bytes.fromhex("08b58068"), _bw(ex.dist_get_fn, layout["inj_dist_get"]),
              "SetView_DistancePresenter::getSetting -> 双模读取（KEY Mode 读 0x20000E14，Trigger Dist 原厂不变）"),
             (spec.ui_dist_set_fn, spec.ui_dist_set_orig, _bw(spec.ui_dist_set_fn, layout["inj_dist_set"], 1),
@@ -3819,8 +4089,9 @@ def _patched_regions(spec: X3ProSpec, key: int, touch_ui: bool = True,
                 return asm.build()
 
             regions += [
-                (ex.enc_inc_p1_cmp, bytes.fromhex("0d2b88bf0d23"), bytes.fromhex("0e2b88bf0e23"),
-                 "Encoder_Inc page=1(SetView) 旋钮上限 13 -> 14（可选中底部第 15 项「锁频模式」）"),
+                (ex.enc_inc_p1_cmp, bytes.fromhex("0d2b88bf0d23"),
+                 bytes.fromhex("0f2b88bf0f23" if eff_nttl_ui else "0e2b88bf0e23"),
+                 "Encoder_Inc page=1(SetView) 旋钮上限 13 -> %d（可选中底部扩展菜单项）" % (15 if eff_nttl_ui else 14)),
                 (ex.sv_hl_bl, _bl_bytes(ex.sv_hl_bl, ex.sv_item_setsel), _bw(ex.sv_hl_bl, layout["inj_sv_hl_tail"]),
                  "SetView::vt+0x34 旋钮高亮与自动滚动 -> 支持第 15 项高亮并平滑滚入可视区"),
                 (ex.enc_clk_p1_slot, struct.pack("<I", ex.enc_clk_p1_orig), struct.pack("<I", layout["inj_enc_clk_p1"] | 1),
@@ -3935,7 +4206,7 @@ def _patched_regions(spec: X3ProSpec, key: int, touch_ui: bool = True,
 # ===========================================================================
 def apply(spec: X3ProSpec, data: bytes, key: int,
           options: dict | None = None) -> tuple[bytes, list[dict]]:
-    """对 X3 Pro 系列原厂镜像执行原位补丁（输出长度不变）。支持 touch_ui / anti_replay / tx_id / led_mgr / led_prog / min_power / overdrive_level。"""
+    """对 X3 Pro 系列原厂镜像执行原位补丁（输出长度不变）。支持 touch_ui / anti_replay / tx_id / led_mgr / led_prog / min_power / overdrive_level / native_ttl。"""
     key = common.validate_key(key)
     opts = common.normalize_options(make_device_dict(spec), options)
     touch_ui = bool(opts.get("touch_ui", True))
@@ -3945,6 +4216,7 @@ def apply(spec: X3ProSpec, data: bytes, key: int,
     led_prog = bool(opts.get("led_prog", True))
     min_power = str(opts.get("min_power", "1024"))
     overdrive_level = str(opts.get("overdrive_level", "1.1"))
+    native_ttl = bool(opts.get("native_ttl", _native_ttl.is_enabled_device(spec.device_id))) and _native_ttl.is_enabled_device(spec.device_id)
     if len(data) != spec.image_size:
         raise ValueError("%s 固件长度 %d 与预期 %d 不符（版本不对）"
                          % (spec.model, len(data), spec.image_size))
@@ -3959,6 +4231,7 @@ def apply(spec: X3ProSpec, data: bytes, key: int,
         spec, key, touch_ui=touch_ui, led_mgr=led_mgr, base_image=data,
         anti_replay=anti_replay, tx_id=tx_id,
         min_power=min_power, overdrive_level=overdrive_level,
+        native_ttl=native_ttl,
     )
     for addr, before, after, desc in kp_regions:
         o = _off(spec, addr)
@@ -3979,8 +4252,13 @@ def apply(spec: X3ProSpec, data: bytes, key: int,
             "desc": desc,
         })
     patched = bytes(buf)
-    if led_mgr and led_prog and spec.extras is not None:
+    eff_lp = bool(led_mgr and led_prog and spec.extras is not None)
+    if eff_lp:
         patched = overlay_led_prog(patched, spec.extras.ver_id, log, kp_regions, base=spec.base)
+    if native_ttl:
+        patched = _native_ttl.overlay_native_ttl(
+            patched, spec.device_id, log, kp_regions, base=spec.base, check_led_prog=eff_lp,
+        )
     if len(patched) != len(data):
         raise ValueError("原位补丁改变了长度（%d -> %d）" % (len(data), len(patched)))
     return patched, log
@@ -4058,13 +4336,16 @@ def _detect_power_ext(spec: X3ProSpec, patched: bytes) -> tuple[str, str]:
 def _unpatch(spec: X3ProSpec, patched: bytes, key: int, touch_ui: bool | None = None,
              led_mgr: bool | None = None, led_prog: bool | None = None,
              anti_replay: bool | None = None, tx_id: int | None = None,
-             min_power: str | None = None, overdrive_level: str | None = None) -> bytes:
+             min_power: str | None = None, overdrive_level: str | None = None,
+             native_ttl: bool | None = None) -> bytes:
     if touch_ui is None:
         touch_ui = _detect_touch_ui(spec, patched)
     if led_mgr is None:
         led_mgr = _detect_led_mgr(spec, patched)
     if led_prog is None:
         led_prog = False
+    if native_ttl is None:
+        native_ttl = _native_ttl.detect_native_ttl(patched, base=spec.base)
     if anti_replay is None or tx_id is None:
         det_ar, det_tx = _detect_anti_replay(spec, patched)
         if anti_replay is None:
@@ -4078,6 +4359,8 @@ def _unpatch(spec: X3ProSpec, patched: bytes, key: int, touch_ui: bool | None = 
         if overdrive_level is None:
             overdrive_level = det_od
     cur = patched
+    if native_ttl and _native_ttl.is_enabled_device(spec.device_id):
+        cur = _native_ttl.unpatch_native_ttl(cur, spec.device_id, base=spec.base)
     if led_mgr and led_prog and spec.extras is not None:
         cur = unpatch_led_prog(cur, spec.extras.ver_id, base=spec.base)
     buf = bytearray(cur)
@@ -4085,6 +4368,7 @@ def _unpatch(spec: X3ProSpec, patched: bytes, key: int, touch_ui: bool | None = 
         spec, key, touch_ui=touch_ui, led_mgr=led_mgr, base_image=cur,
         anti_replay=anti_replay, tx_id=tx_id,
         min_power=min_power, overdrive_level=overdrive_level,
+        native_ttl=native_ttl,
     ):
         o = _off(spec, addr)
         buf[o:o + len(before)] = before
@@ -4096,12 +4380,14 @@ def _expected_diff_offsets(spec: X3ProSpec, key: int, touch_ui: bool = True,
                            base_image: bytes | None = None,
                            anti_replay: bool = True, tx_id: int = 0,
                            min_power: str = "1024",
-                           overdrive_level: str = "1.1") -> set[int]:
+                           overdrive_level: str = "1.1",
+                           native_ttl: bool = False) -> set[int]:
     offs: set[int] = set()
     for addr, before, after, _desc in _patched_regions(
         spec, key, touch_ui=touch_ui, led_mgr=led_mgr, base_image=base_image,
         anti_replay=anti_replay, tx_id=tx_id,
         min_power=min_power, overdrive_level=overdrive_level,
+        native_ttl=native_ttl,
     ):
         o = _off(spec, addr)
         for i, (b, a) in enumerate(zip(before, after)):
@@ -4109,6 +4395,8 @@ def _expected_diff_offsets(spec: X3ProSpec, key: int, touch_ui: bool = True,
                 offs.add(o + i)
     if led_mgr and led_prog and spec.extras is not None:
         offs |= expected_led_prog_offsets(spec.extras.ver_id, base=spec.base)
+    if native_ttl and _native_ttl.is_enabled_device(spec.device_id):
+        offs |= _native_ttl.expected_native_ttl_offsets(spec.device_id, base=spec.base)
     return offs
 
 
@@ -4719,10 +5007,13 @@ def _measure_font_string_px(patched: bytes, base: int, tgfx_get_text: int,
 
 def _check_tgfx_glyphs(spec: X3ProSpec, patched: bytes,
                        touch_ui: bool = True, led_mgr: bool = True,
-                       anti_replay: bool = True) -> list[tuple[bool, str]]:
+                       anti_replay: bool = True,
+                       native_ttl: bool = False) -> list[tuple[bool, str]]:
     ex = spec.extras
     eff_ded_ui = bool(touch_ui and ex is not None and ex.sv_ctor_tail)
     eff_ar = bool(anti_replay and ex is not None and ex.freq_f2_tbl)
+    nttl_spec = _native_ttl.get_spec(spec.device_id) if native_ttl else None
+    eff_nttl_ui = bool(native_ttl and eff_ded_ui and nttl_spec is not None and nttl_spec.hs_spec is not None)
 
     font_checks: list[tuple[int, str, str]] = []
     added_pix: dict[int, str] = {}
@@ -4741,6 +5032,16 @@ def _check_tgfx_glyphs(spec: X3ProSpec, patched: bytes,
                 (27, "Anti-Replay: ON", "抗重放开关英文ON"),
             ]
             added_pix[43] = added_pix.get(43, "") + "抗放开:"
+        if eff_nttl_ui and nttl_spec is not None:
+            font_checks += [
+                (43, nttl_spec.menu_cn, "独立第16项TTL协议中文标题"),
+                (42, nttl_spec.menu_en, "独立第16项TTL协议英文标题"),
+                (43, nttl_spec.stock_cn, "TTL协议神牛原版中文"),
+                (43, nttl_spec.native_cn, "TTL协议原厂中文"),
+                (27, nttl_spec.stock_en, "TTL协议神牛原版英文"),
+                (27, nttl_spec.native_en, "TTL协议原厂英文"),
+            ]
+            added_pix[43] = added_pix.get(43, "") + nttl_spec.extra_cn_chars
         if ex is not None:
             font_checks.append((4, "CHKEY", "主屏TopBar KEY徽标"))
             added_pix[4] = "EKY"
@@ -4808,8 +5109,9 @@ def _check_pa_power(spec: X3ProSpec, patched: bytes, restored_factory: bool = Tr
 
 
 def _check_dedicated_key_ui_and_dist(spec: X3ProSpec, patched: bytes, key: int,
-                                     anti_replay: bool = True) -> list[tuple[bool, str]]:
-    """Unicorn 真实执行独立第 15 项设置入口、双模 SetView_DistanceView、抗重放行与开机持久化清洗。"""
+                                     anti_replay: bool = True,
+                                     native_ttl: bool = False) -> list[tuple[bool, str]]:
+    """Unicorn 真实执行独立第 15(/16) 项设置入口、多模 SetView_DistanceView、抗重放行与开机持久化清洗。"""
     from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_MODE_MCLASS, UC_HOOK_CODE
     from unicorn.arm_const import (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3,
                                    UC_ARM_REG_R4, UC_ARM_REG_R5, UC_ARM_REG_R6, UC_ARM_REG_R7,
@@ -4818,22 +5120,25 @@ def _check_dedicated_key_ui_and_dist(spec: X3ProSpec, patched: bytes, key: int,
     ex = spec.extras
     assert ex is not None
     eff_ar = bool(anti_replay and ex.freq_f2_tbl)
+    eff_nttl = bool(native_ttl and _native_ttl.is_enabled_device(spec.device_id))
     out: list[tuple[bool, str]] = []
 
-    # 1) 静态验证原厂引闪距离标题 100% 未被劫持，且滚动底距已扩展至 y=1514 (0x05EA0000)
+    # 1) 静态验证原厂引闪距离标题 100% 未被劫持，且滚动底距已扩展至 y=1514 / y=1614
     cn_raw = bytes(patched[_off(spec, spec.menu_cn_addr):_off(spec, spec.menu_cn_addr) + len(spec.menu_cn_orig)])
     en_raw = bytes(patched[_off(spec, spec.menu_en_addr):_off(spec, spec.menu_en_addr) + len(spec.menu_en_orig)])
     sp_val = struct.unpack_from("<I", patched, _off(spec, ex.sv_spacer_lit))[0]
+    exp_sp = 0x064E0000 if eff_nttl else 0x05EA0000
     out.append((cn_raw == spec.menu_cn_orig and en_raw == spec.menu_en_orig,
                 "原厂「引闪距离 / Trigger Dist」菜单标题 100%%保留未占用 (%r / %r)"
                 % (cn_raw.rstrip(b"\x00").decode("utf-8", errors="replace"),
                    en_raw.rstrip(b"\x00").decode("ascii", errors="replace"))))
-    out.append((sp_val == 0x05EA0000,
-                "SetView 滚动底距 spacer=0x%08X（y=%d，保证独立第15项完整可见）" % (sp_val, sp_val >> 16)))
+    out.append((sp_val == exp_sp,
+                "SetView 滚动底距 spacer=0x%08X（y=%d，保证底部扩展项完整可见）" % (sp_val, sp_val >> 16)))
 
     uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
     uc.mem_map(UC_FLASH, UC_FLASH_SIZE)
     uc.mem_map(UC_RAM, 0x40000)
+    uc.mem_map(0x20180000, 0x10000)
     uc.mem_write(spec.base, patched)
     sentinel = 0x2003E000
     stack_top = 0x2003FF00
@@ -5165,7 +5470,7 @@ def _check_dedicated_key_ui_and_dist(spec: X3ProSpec, patched: bytes, key: int,
 
     # 6) SetView 第 15 项 & SetView_DistanceView 双模完整旋钮交互实证
     if ex.enc_state_ram and ex.sv_hl_bl:
-        # 6a) Encoder_Inc page=1 上限 13 -> 14 实证
+        # 6a) Encoder_Inc page=1 上限 13 -> 14 (或启用 native_ttl 时 15) 实证
         p1_inc_vals = []
         for start_idx in (12, 13, 14):
             uc.reg_write(UC_ARM_REG_SP, stack_top)
@@ -5173,11 +5478,12 @@ def _check_dedicated_key_ui_and_dist(spec: X3ProSpec, patched: bytes, key: int,
             uc.reg_write(UC_ARM_REG_CPSR, 0x01000000)
             uc.emu_start(ex.enc_inc_p1_cmp | 1, ex.enc_inc_p1_cmp + 6, count=20)
             p1_inc_vals.append(uc.reg_read(UC_ARM_REG_R3))
-        out.append((p1_inc_vals == [13, 14, 14],
-                    "SetView 旋钮上限 Encoder_Inc(page=1): 12->%d, 13->%d, 14->%d（支持选中第15项）"
+        exp_p1_inc = [13, 14, 15] if eff_nttl else [13, 14, 14]
+        out.append((p1_inc_vals == exp_p1_inc,
+                    "SetView 旋钮上限 Encoder_Inc(page=1): 12->%d, 13->%d, 14->%d（支持选中底部扩展项）"
                     % tuple(p1_inc_vals)))
 
-        # 6b) SetView::vt+0x34 旋钮高亮与自动滚动实证（idx=14 高亮 item15 并带 r2=14 跳 scroll；idx=3 清 item15 并走原厂 tbb）
+        # 6b) SetView::vt+0x34 旋钮高亮与自动滚动实证（idx=14 高亮 item15 并带 r2=14 跳 scroll；idx=3 清扩展项并走原厂 tbb）
         hl_calls: list[tuple] = []
 
         def _hk_svhl(_u, addr, _sz, _ud):
@@ -5199,11 +5505,12 @@ def _check_dedicated_key_ui_and_dist(spec: X3ProSpec, patched: bytes, key: int,
             uc.emu_start(ex.sv_hl_bl | 1, ex.sv_hl_bl + 0x2E, count=200)
             pc_14 = uc.reg_read(UC_ARM_REG_PC) & ~1
             r2_14 = uc.reg_read(UC_ARM_REG_R2)
-            ok_hl14 = (
-                pc_14 == ex.sv_hl_bl + 0x2E and r2_14 == 14
-                and hl_calls == [(sv_view + 0x2054, 0), (sv_item, 0), (sv_item, 1)]
+            exp_hl14 = (
+                [(sv_view + 0x2054, 0), (sv_item, 0), (_native_ttl.TTL_ITEM_RAM, 0), (sv_item, 1)]
+                if eff_nttl else [(sv_view + 0x2054, 0), (sv_item, 0), (sv_item, 1)]
             )
-            # idx=3, focused=1 -> 清 item15 后跳原厂 tbb
+            ok_hl14 = (pc_14 == ex.sv_hl_bl + 0x2E and r2_14 == 14 and hl_calls == exp_hl14)
+            # idx=3, focused=1 -> 清扩展项后跳原厂 tbb
             hl_calls.clear()
             uc.mem_write(sp_hl + 0x18, struct.pack("<II", 1, 3))
             uc.reg_write(UC_ARM_REG_SP, sp_hl)
@@ -5214,8 +5521,11 @@ def _check_dedicated_key_ui_and_dist(spec: X3ProSpec, patched: bytes, key: int,
             uc.emu_start(ex.sv_hl_bl | 1, ex.sv_hl_bl + 0x10, count=200)
             pc_3 = uc.reg_read(UC_ARM_REG_PC) & ~1
             r2_3 = uc.reg_read(UC_ARM_REG_R2)
-            ok_hl3 = (pc_3 == ex.sv_hl_bl + 0x10 and r2_3 == 3
-                      and hl_calls == [(sv_view + 0x2054, 0), (sv_item, 0)])
+            exp_hl3 = (
+                [(sv_view + 0x2054, 0), (sv_item, 0), (_native_ttl.TTL_ITEM_RAM, 0)]
+                if eff_nttl else [(sv_view + 0x2054, 0), (sv_item, 0)]
+            )
+            ok_hl3 = (pc_3 == ex.sv_hl_bl + 0x10 and r2_3 == 3 and hl_calls == exp_hl3)
             out.append((ok_hl14 and ok_hl3,
                         "SetView 旋钮高亮 vt+0x34 实证: idx=14 高亮 item15+滚动(r2=%d) | idx=3 清 item15 走原厂 tbb"
                         % r2_14))
@@ -5973,7 +6283,8 @@ def check_led_prog_joint_common(patched: bytes, orig: bytes, base: int, key: int
                                 rf_pump: int, rf_enq: int, rf_head_ram: int,
                                 rf_fifo: int, rf_dual_ram: int, flag_ram: int,
                                 touch_ui: bool = True, dual_send: bool = True,
-                                fixed_key_id: int | None = None) -> list[tuple[bool, str]]:
+                                fixed_key_id: int | None = None,
+                                allowed_tail_offsets: set[int] | None = None) -> list[tuple[bool, str]]:
     """静态 + Unicorn 联合实证：x3pro_led_prog HYBRID 闪光同步脉冲与 KEY^ID 双发 100% 无缝串联！"""
     from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_MODE_MCLASS, UC_HOOK_CODE
     from unicorn.arm_const import (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2,
@@ -5991,9 +6302,18 @@ def check_led_prog_joint_common(patched: bytes, orig: bytes, base: int, key: int
     out.append((lp_ok, "led_prog(%s) 全部 %d 处原位补丁与 0x081D0000(%d B) 代码洞精确匹配"
                 % (ver_id, len(lplan), lsyms["INJ_SIZE"])))
     tail_off = _led_prog.PROTECTED_TAIL_VA - base
-    out.append((patched[tail_off:] == orig[tail_off:],
-                "led_prog 禁区保护 0x081EC000..EOF (%d B) 与原厂 0 差异"
-                % (len(patched) - tail_off)))
+    if allowed_tail_offsets:
+        tail_diffs = {i for i in range(tail_off, len(patched)) if patched[i] != orig[i]}
+        exp_tail = {i for i in allowed_tail_offsets if i >= tail_off}
+        ring_end = 0x081F4000 - base
+        ring_ok = patched[tail_off:ring_end] == orig[tail_off:ring_end]
+        out.append((tail_diffs == exp_tail and ring_ok,
+                    "led_prog 禁区保护 0x081EC000..0x081F3FFF Shadow 环 0 差异且尾部仅含 native_ttl 热靴补丁 (%d B)"
+                    % len(tail_diffs)))
+    else:
+        out.append((patched[tail_off:] == orig[tail_off:],
+                    "led_prog 禁区保护 0x081EC000..EOF (%d B) 与原厂 0 差异"
+                    % (len(patched) - tail_off)))
 
     # 2) Unicorn 联合实证 A：Hook_RF_Send2B -> TX2(inj_tx2) 快门触发双发(KEY^ID + 普通SYNC) + 预闪滤波
     uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
@@ -6528,7 +6848,7 @@ def _check_pulldown_preset(spec: X3ProSpec, patched: bytes) -> list[tuple[bool, 
 
 def verify(spec: X3ProSpec, patched: bytes, key: int,
            options: dict | None = None) -> list[tuple[bool, str]]:
-    """离线验证：静态字节/边界/精确差异/TouchGFX字形/独立KEY页/抗重放/常亮灯/主屏KEY/1/1024缩放/v9.1.2/led_prog + Unicorn 实证。"""
+    """离线验证：静态字节/边界/精确差异/TouchGFX字形/独立KEY页/抗重放/常亮灯/主屏KEY/1/1024缩放/v9.1.2/led_prog/native_ttl + Unicorn 实证。"""
     key = common.validate_key(key)
     if options is None:
         touch_ui = _detect_touch_ui(spec, patched)
@@ -6536,6 +6856,7 @@ def verify(spec: X3ProSpec, patched: bytes, key: int,
         led_prog = detect_led_prog(patched, base=spec.base)
         anti_replay, tx_id = _detect_anti_replay(spec, patched)
         min_power, overdrive_level = _detect_power_ext(spec, patched)
+        native_ttl = _native_ttl.detect_native_ttl(patched, base=spec.base)
     else:
         norm = common.normalize_options(make_device_dict(spec), options)
         touch_ui = bool(norm.get("touch_ui", True))
@@ -6545,16 +6866,18 @@ def verify(spec: X3ProSpec, patched: bytes, key: int,
         led_prog = bool(norm.get("led_prog", True))
         min_power = str(norm.get("min_power", "1024"))
         overdrive_level = str(norm.get("overdrive_level", "1.1"))
+        native_ttl = bool(norm.get("native_ttl", _native_ttl.is_enabled_device(spec.device_id)))
     ex = spec.extras
     eff_led_prog = bool(led_mgr and led_prog and ex is not None)
     eff_ded_ui = bool(touch_ui and ex is not None and ex.sv_ctor_tail)
     eff_ar = bool(anti_replay and ex is not None and ex.freq_f2_tbl)
+    eff_nttl = bool(native_ttl and _native_ttl.is_enabled_device(spec.device_id))
     flag_ram = _effective_flag_ram(spec, touch_ui)
     results: list[tuple[bool, str]] = []
 
     results.append((len(patched) == spec.image_size,
-                    "固件长度 %d 字节（应为 %d，原位补丁+注入，touch_ui=%s ar=%s tx_id=%d led_mgr=%s led_prog=%s min=1/%s od=%s）"
-                    % (len(patched), spec.image_size, touch_ui, eff_ar, tx_id, led_mgr, eff_led_prog, min_power, overdrive_level)))
+                    "固件长度 %d 字节（应为 %d，原位补丁+注入，touch_ui=%s ar=%s tx_id=%d led_mgr=%s led_prog=%s min=1/%s od=%s native_ttl=%s）"
+                    % (len(patched), spec.image_size, touch_ui, eff_ar, tx_id, led_mgr, eff_led_prog, min_power, overdrive_level, eff_nttl)))
     if len(patched) != spec.image_size:
         return results
 
@@ -6562,11 +6885,12 @@ def verify(spec: X3ProSpec, patched: bytes, key: int,
         spec, key, touch_ui=touch_ui, led_mgr=led_mgr, base_image=patched,
         anti_replay=anti_replay, tx_id=tx_id,
         min_power=min_power, overdrive_level=overdrive_level,
+        native_ttl=eff_nttl,
     )
     o_inj = _off(spec, spec.inj_base)
     results.append((patched[o_inj:o_inj + len(inj_code)] == inj_code,
-                    "注入区 0x%08X 起 %d 字节（touch_ui=%s ar=%s tx_id=%d led_mgr=%s min=1/%s od=%s，共 %d/%d B，严格 < 0x081D0000）"
-                    % (spec.inj_base, len(inj_code), touch_ui, eff_ar, tx_id, led_mgr, min_power, overdrive_level, len(inj_code), spec.inj_size)))
+                    "注入区 0x%08X 起 %d 字节（touch_ui=%s ar=%s tx_id=%d led_mgr=%s min=1/%s od=%s nttl=%s，共 %d/%d B，严格 < 0x081D0000）"
+                    % (spec.inj_base, len(inj_code), touch_ui, eff_ar, tx_id, led_mgr, min_power, overdrive_level, eff_nttl, len(inj_code), spec.inj_size)))
     rest = patched[o_inj + len(inj_code):o_inj + spec.inj_size]
     results.append((rest == b"\xff" * len(rest),
                     "注入区剩余 %d 字节保持擦除态 0xFF（不越界）" % len(rest)))
@@ -6575,6 +6899,7 @@ def verify(spec: X3ProSpec, patched: bytes, key: int,
         spec, key, touch_ui=touch_ui, led_mgr=led_mgr, base_image=patched,
         anti_replay=anti_replay, tx_id=tx_id,
         min_power=min_power, overdrive_level=overdrive_level,
+        native_ttl=eff_nttl,
     ):
         if addr == spec.inj_base:
             continue
@@ -6589,14 +6914,16 @@ def verify(spec: X3ProSpec, patched: bytes, key: int,
 
     orig = _unpatch(spec, patched, key, touch_ui=touch_ui, led_mgr=led_mgr,
                     led_prog=eff_led_prog, anti_replay=anti_replay, tx_id=tx_id,
-                    min_power=min_power, overdrive_level=overdrive_level)
+                    min_power=min_power, overdrive_level=overdrive_level,
+                    native_ttl=eff_nttl)
     results.append((common.sha256_hex(orig) == spec.sha256,
                     "还原原厂镜像 sha256 精确匹配（补丁区域外 0 改动）"))
     diffs = {i for i in range(len(patched)) if patched[i] != orig[i]}
     expected = _expected_diff_offsets(spec, key, touch_ui=touch_ui,
                                       led_mgr=led_mgr, led_prog=eff_led_prog,
                                       base_image=orig, anti_replay=anti_replay, tx_id=tx_id,
-                                      min_power=min_power, overdrive_level=overdrive_level)
+                                      min_power=min_power, overdrive_level=overdrive_level,
+                                      native_ttl=eff_nttl)
     results.append((diffs == expected,
                     "与原厂差异 %d 字节（应为 %d，全部落在补丁点/注入区）"
                     % (len(diffs), len(expected))))
@@ -6608,10 +6935,12 @@ def verify(spec: X3ProSpec, patched: bytes, key: int,
         return results
 
     if touch_ui or led_mgr or ex is not None:
-        results += _check_tgfx_glyphs(spec, patched, touch_ui=touch_ui, led_mgr=led_mgr, anti_replay=eff_ar)
+        results += _check_tgfx_glyphs(spec, patched, touch_ui=touch_ui, led_mgr=led_mgr,
+                                      anti_replay=eff_ar, native_ttl=eff_nttl)
     if eff_ded_ui:
         results += _check_pa_power(spec, patched, restored_factory=True)
-        results += _check_dedicated_key_ui_and_dist(spec, patched, key, anti_replay=eff_ar)
+        results += _check_dedicated_key_ui_and_dist(spec, patched, key, anti_replay=eff_ar,
+                                                    native_ttl=eff_nttl)
     elif touch_ui:
         results += _check_pa_power(spec, patched, restored_factory=False)
     if eff_ar:
@@ -6629,13 +6958,17 @@ def verify(spec: X3ProSpec, patched: bytes, key: int,
         if ex.pdm_ctor_tail:
             results += _check_pulldown_preset(spec, patched)
     if eff_led_prog and ex is not None:
+        nttl_offs = _native_ttl.expected_native_ttl_offsets(spec.device_id, base=spec.base) if eff_nttl else None
         results += check_led_prog_joint_common(
             patched, orig, spec.base, key, ex.ver_id,
             spec.settings, spec.busy_flag, spec.tx_buf,
             spec.write_reg, spec.strobe, spec.delay_us, spec.gpio_write,
             spec.rf_pump, spec.rf_enq, spec.rf_head_ram, spec.rf_fifo, spec.rf_dual_ram,
             flag_ram, touch_ui=touch_ui, dual_send=spec.dual_send,
+            allowed_tail_offsets=nttl_offs,
         )
+    if eff_nttl:
+        results += _native_ttl.verify_native_ttl_suite(spec, patched, orig, touch_ui=touch_ui)
 
     # 同步字函数：KEY_ON=1 -> KEY ^ (ID & 0x7F)；KEY_ON=0 -> 原厂公式；原厂镜像自证
     sync_priv_set: set[int] = set()

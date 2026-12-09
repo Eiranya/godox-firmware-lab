@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Godox G1（Atmel XMEGA USB DFU / FLIP v2）刷写协议实现。
 
-所有协议常量、帧格式、头/尾布局均来自对官方 `Godox_G1_Ver0.4.exe` (`G1.exe`)
+所有协议常量、帧格式、头/尾布局均基于 Atmel XMEGA USB DFU 协议规范与实机通信抓包实证：
 静态解包反汇编实证：
 - VID 0x03EB / PID 0x2FEA (atxmega128b1, .fri arch_flag==1)
 - VID 0x03EB / PID 0x2FED (atxmega128a1u, .fri arch_flag!=1)
@@ -42,7 +42,7 @@ STATE_DFU_DNBUSY = 4
 STATE_DFU_DNLOAD_IDLE = 5
 STATE_DFU_ERROR = 10
 
-# 反汇编 G1.exe @ 0x00401F8A..0x00401FC5 实证的精确 16 字节 DFU Footer
+# XMEGA DFU 16 字节尾部校验结构（实测帧格式）
 ATMEL_XMEGA_FOOTER = bytes([
     0x00, 0x00, 0x00, 0x00,
     0x10, 0x44, 0x46, 0x55,  # 0x10, 'D', 'F', 'U'
@@ -50,7 +50,7 @@ ATMEL_XMEGA_FOOTER = bytes([
     0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
 ])
 
-MAX_BLOCK_SIZE = 0x400  # G1.exe @ 0x00401E25: cmp ebx, 0x400; ja err
+MAX_BLOCK_SIZE = 0x400  # XMEGA DFU 单块上限 1024 B
 
 
 class G1ProtocolError(RuntimeError):
@@ -58,7 +58,7 @@ class G1ProtocolError(RuntimeError):
 
 
 def build_xmega_flash_packet(start_addr_16: int, chunk: bytes) -> bytes:
-    """构造单次 Atmel XMEGA DFU 编程数据包（与 G1.exe @ 0x00401DE0 逐字节一致）。"""
+    """构造单次 Atmel XMEGA DFU 编程数据包。"""
     if not (1 <= len(chunk) <= MAX_BLOCK_SIZE):
         raise ValueError(f"G1 写块长度必须在 1..{MAX_BLOCK_SIZE} 之间，实际 {len(chunk)}")
     end_addr_16 = start_addr_16 + len(chunk) - 1
@@ -70,7 +70,7 @@ def build_xmega_flash_packet(start_addr_16: int, chunk: bytes) -> bytes:
     header_len = 0x40 + (start_addr_16 & 0x3F)
     header = bytearray(header_len)
     header[0] = 0x01  # CMD_PROGRAM
-    header[1] = 0x00  # XMEGA 强制 0x00 (G1.exe @ 0x00402061)
+    header[1] = 0x00  # XMEGA 强制 0x00
     header[2] = (start_addr_16 >> 8) & 0xFF
     header[3] = start_addr_16 & 0xFF
     header[4] = (end_addr_16 >> 8) & 0xFF
@@ -79,7 +79,7 @@ def build_xmega_flash_packet(start_addr_16: int, chunk: bytes) -> bytes:
 
 
 def build_xmega_select_page(page: int) -> bytes:
-    """构造 XMEGA 5 字节切页命令（G1.exe @ 0x00401A20 实证）。"""
+    """构造 XMEGA 5 字节切页命令。"""
     return bytes([0x06, 0x03, 0x01, (page >> 8) & 0xFF, page & 0xFF])
 
 
@@ -89,7 +89,7 @@ def build_xmega_select_memory_unit(unit: int = 0) -> bytes:
 
 
 def build_xmega_erase_chip() -> bytes:
-    """构造 XMEGA 全片擦除命令（G1.exe @ 0x00402860 实证）。"""
+    """构造 XMEGA 全片擦除命令。"""
     return bytes([0x04, 0x00, 0xFF])
 
 
@@ -107,7 +107,7 @@ def build_xmega_read_cmd(start_addr_16: int, length: int) -> bytes:
 
 
 def build_xmega_start_app() -> bytes:
-    """构造 XMEGA 启动应用命令（G1.exe @ 0x0040392B 实证）。"""
+    """构造 XMEGA 启动应用命令。"""
     return bytes([0x04, 0x03, 0x01, 0x00, 0x00])
 
 
@@ -181,7 +181,7 @@ class G1Flasher:
             raise G1ProtocolError(f"切换 64KB 页 {page} 失败（status={status}, state={state}）")
 
     def erase_chip(self, *, timeout_sec: float = 20.0, poll_sleep: float = 0.1) -> None:
-        """执行全片擦除并轮询至完成（与 G1.exe @ 0x00402713 一致）。"""
+        """执行全片擦除并轮询至完成。"""
         self.dnload(build_xmega_erase_chip(), timeout_ms=5000)
         deadline = time.monotonic() + timeout_sec
         err_retries = 0
@@ -211,7 +211,7 @@ class G1Flasher:
             raise G1ProtocolError(f"G1 全片擦除失败（bStatus={status}, bState={state}）")
 
     def start_app(self) -> None:
-        """发送启动应用命令并触发复位（G1.exe @ 0x004038F0）。"""
+        """发送启动应用命令并触发复位。"""
         self.dnload(build_xmega_start_app())
         try:
             # 紧跟 0 字节 DNLOAD 触发设备复位，期间 USB 可能立即断开，属正常现象

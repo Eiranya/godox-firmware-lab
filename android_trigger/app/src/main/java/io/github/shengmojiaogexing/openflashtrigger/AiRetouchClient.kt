@@ -1,4 +1,4 @@
-package com.godox.x3floatingtrigger
+package io.github.shengmojiaogexing.openflashtrigger
 
 import android.content.ContentValues
 import android.content.Context
@@ -499,12 +499,12 @@ object AiRetouchClient {
 
     fun saveBitmapToGallery(ctx: Context, bmp: Bitmap): Boolean {
         return runCatching {
-            val filename = "GodoxAI_${System.currentTimeMillis()}.jpg"
+            val filename = "OpenFlashAI_${System.currentTimeMillis()}.jpg"
             val values = ContentValues().apply {
                 put(MediaStore.Images.Media.DISPLAY_NAME, filename)
                 put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/GodoxAI")
+                    put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/OpenFlashAI")
                     put(MediaStore.Images.Media.IS_PENDING, 1)
                 }
             }

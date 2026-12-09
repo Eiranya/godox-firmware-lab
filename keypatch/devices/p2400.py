@@ -34,6 +34,7 @@ if _KEYPATCH_DIR not in sys.path:
     sys.path.insert(0, _KEYPATCH_DIR)
 
 import antireplay  # noqa: E402
+import native_ttl_rx  # noqa: E402
 from families import cm0_flash  # noqa: E402
 
 DEVICE = {
@@ -119,6 +120,14 @@ _DISP_TBL = bytes([5, 1, 2, 2, 5, 6, 1, 2, 8, 6, 4, 0, 3, 2, 0, 1, 6, 0, 8, 0, 0
 _EXT_WS = (44, 41, 39, 37, 34, 32, 30, 27, 25, 23)
 _OD11_BASE = 0x20001A38       # 32B zero-init unused heap RAM (ChA[0..15] + ChB[0..15])
 _KEY_FLAG_ADDR = 0x20001A58   # 1B independent dedicated C.Fn item 20 (KEY) flag (avoids 0x20001840 ADC DMA!)
+_NTTL_STATE_RAM = 0x20001A5C  # 4B 多品牌 Native TTL 状态块 (+0=HDR,+1=WIRE,+2=MASK,+3=EFF)
+_NTTL_C1_VA = 0x08012FC0      # 48B delay_us 副本洞 #1 (7 callers -> 0x08012F90)
+_NTTL_C2_VA = 0x08013010      # 48B delay_us 副本洞 #2 (1 caller  -> 0x08012F90，B.N 跨度 +80B)
+_NTTL_DELAY_KEEP = 0x08012F90
+_NTTL_DELAY_CALLERS: tuple[tuple[int, tuple[int, ...]], ...] = (
+    (0x08012FC0, (0x08005CB8, 0x08005CDA, 0x0801255E, 0x08012566, 0x0801256E, 0x08012A2C, 0x08012A52)),
+    (0x08013010, (0x0800447A,)),
+)
 
 
 def _off16(addr: int) -> int:
@@ -482,6 +491,23 @@ def _build_always_on_patches(orig: bytes, *, anti_replay: bool = True) -> tuple[
     add_p(0x0801504E, cm0_flash.t_bl(0x0801504E, cb.labels["legacy_pack_key"]), "兼容 Flash 打包：将独立 KEY 写入 buf[0x13]")
     add_p(0x0800FC3C, cm0_flash.t_bl(0x0800FC3C, cb.labels["legacy_load_key"]), "兼容 Flash 载入：从 buf[0x13] 恢复独立 KEY")
     add_p(0x08005DD0, cm0_flash.t_bl(0x08005DD0, cc.labels["factory_reset_key"]), "恢复出厂：清零独立 KEY 与双路 OD11")
+
+    # 7. 多品牌原厂 TTL 2.4G RF v1 (0xE0..0xE5) 纯手动双通道安全消费引擎
+    nttl_c1, nttl_c2 = native_ttl_rx.build_cm0_nttl_p2400_split(_NTTL_C1_VA, _NTTL_C2_VA, _NTTL_STATE_RAM)
+    patches.append((
+        0x08010184, bytes.fromhex("04d0854202d0069a9542"),
+        native_ttl_rx.build_cm0_rx_hook10(0x08010184, _NTTL_C1_VA),
+        "2.4G RX 0xA9 多品牌 Native TTL (0xE0..0xE5) 纯手动双通道安全消费入口钩子",
+    ))
+    patches.append((
+        _NTTL_C1_VA, native_ttl_rx.CM0_DELAY_US_ORIG48[:len(nttl_c1)], nttl_c1,
+        f"多品牌 Native TTL RX 洞 #1 @0x{_NTTL_C1_VA:08X} ({len(nttl_c1)}/48 B)",
+    ))
+    patches.append((
+        _NTTL_C2_VA, native_ttl_rx.CM0_DELAY_US_ORIG48[:len(nttl_c2)], nttl_c2,
+        f"多品牌 Native TTL RX 洞 #2 @0x{_NTTL_C2_VA:08X} ({len(nttl_c2)}/48 B)",
+    ))
+    patches.extend(native_ttl_rx.cm0_dup_redirect_patches(_NTTL_DELAY_KEEP, _NTTL_DELAY_CALLERS))
 
     return patches, addrs
 
@@ -1462,6 +1488,60 @@ def _verify_options(patched: bytes, orig_data: bytes | None, options: dict) -> l
         kpx_off = sum(1 for x in f_off if x[3] == 2 and x[4] == 2)
         ok_ui = (len(pill_on) == 1 and kpx_on == 42 and len(pill_ar) == 1 and kpx_ar == 42 and len(pill_off) == 1 and kpx_off == 0)
         results.append((ok_ui, f"Unicorn 点阵主屏 [KEY] 徽章（独立 0x20001A58）：ON={kpx_on}px / AR={kpx_ar}px / OFF={kpx_off}px"))
+
+    # 6. 多品牌原厂 TTL 2.4G RF v1 (0xE0..0xE5) 纯手动双通道安全消费 + 原厂 0xBC/0xC0 回归 Unicorn 实证
+    def _rx_nttl_p2400(wire: int, key_b: int, val_b: int):
+        mu = cm0_flash.run_uc_call(
+            patched, 0x08010170,
+            regs={UC_ARM_REG_R0: wire, UC_ARM_REG_R1: key_b, UC_ARM_REG_R2: val_b},
+            ram_init={
+                0x200001D4: b"\x0A",           # ChB = Group A (0x0A)
+                0x2000010B: b"\x0F",           # ChA = Group F (0x0F)
+                0x2000024E: b"\x01\x01",
+                0x2000180C + 0x0A: b"\x22",    # ChB M 功率哨兵
+                0x20000464 + 0x0F: b"\x33",    # ChA M 功率哨兵
+                0x20000264 + 3: b"\x00",       # 未知键错误标志必须保持 0
+                0x200001EE: b"\x05",           # 原厂 brand 哨兵
+                _NTTL_STATE_RAM: bytes(4),
+            },
+        )
+        return (
+            mu.mem_read(0x20000264 + 3, 1)[0],
+            mu.mem_read(0x2000180C + 0x0A, 1)[0],
+            mu.mem_read(0x20000464 + 0x0F, 1)[0],
+            mu.mem_read(0x200001EE, 1)[0],
+            bytes(mu.mem_read(_NTTL_STATE_RAM, 4)),
+        )
+
+    nttl_hdr_ok = all(
+        _rx_nttl_p2400(0x50, native_ttl_rx.KEY_HDR, h) == (0, 0x22, 0x33, 5, bytes([h, 0, 0, 0]))
+        for h in native_ttl_rx.TEST_BRAND_HDRS + native_ttl_rx.TEST_BRAND_HDRS_HSS
+    )
+    nttl_tel_ok = all(
+        (r := _rx_nttl_p2400(g, k, v))[:4] == (0, 0x22, 0x33, 5)
+        and (k != native_ttl_rx.KEY_WIRE or r[4][1] == v)
+        for g, k, v in native_ttl_rx.TEST_TELEMETRY_FRAMES
+    )
+    r_msk = _rx_nttl_p2400(0x50, native_ttl_rx.KEY_EFF, native_ttl_rx.TEST_PREFLASH_MASK)
+    r_mis = _rx_nttl_p2400(0x0B, native_ttl_rx.KEY_EFF, 0x58)
+    nttl_e5_ok = (
+        r_msk == (0, 0x22, 0x33, 5, bytes([0, 0, native_ttl_rx.TEST_PREFLASH_MASK, 0]))
+        and r_mis == (0, 0x22, 0x33, 5, bytes(4))
+        and all(
+            _rx_nttl_p2400(0x0A, native_ttl_rx.KEY_EFF, eff) == (0, 0x22, 0x33, 5, bytes([0, 0, 0, eff]))
+            and _rx_nttl_p2400(0x0F, native_ttl_rx.KEY_EFF, eff) == (0, 0x22, 0x33, 5, bytes([0, 0, 0, eff]))
+            for eff in native_ttl_rx.TEST_EFF_B0S
+        )
+    )
+    # 回归测试：原厂 0xC0 品牌键 & 0xBC 手动功率键 100% 正常，且 0xB9 仍走原厂未知键路径
+    r_c0 = _rx_nttl_p2400(0x0A, native_ttl_rx.KEY_STOCK_BRAND, 2)
+    r_b9 = _rx_nttl_p2400(0x0A, native_ttl_rx.KEY_STOCK_TTL, 0xA0)
+    nttl_reg_ok = (r_c0 == (0, 0x22, 0x33, 2, bytes(4)) and r_b9[0] == 1 and r_b9[4] == bytes(4))
+    results.append((
+        nttl_hdr_ok and nttl_tel_ok and nttl_e5_ok and nttl_reg_ok,
+        f"多品牌 Native TTL RX (0xE0..0xE5 纯手动双通道安全消费 + 原厂回归) Unicorn 实证: "
+        f"6品牌0xE0={nttl_hdr_ok}, 遥测0xE1..0xE4={nttl_tel_ok}, 0xE5掩码/拒收/ChA&ChB记录且零误置错={nttl_e5_ok}, 原厂0xC0/0xB9回归={nttl_reg_ok}",
+    ))
 
     return results
 

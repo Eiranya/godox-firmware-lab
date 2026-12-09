@@ -1,4 +1,4 @@
-package com.godox.x3floatingtrigger
+package io.github.shengmojiaogexing.openflashtrigger
 
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
@@ -24,7 +24,7 @@ import java.util.concurrent.atomic.AtomicInteger
 class X3UsbTransport(private val context: Context) : TriggerTransport {
 
     companion object {
-        const val ACTION_USB_PERMISSION = "com.godox.x3floatingtrigger.USB_PERMISSION"
+        const val ACTION_USB_PERMISSION = "io.github.shengmojiaogexing.openflashtrigger.USB_PERMISSION"
     }
 
     override val mode: DeviceMode = DeviceMode.X3_USB

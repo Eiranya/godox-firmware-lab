@@ -5,7 +5,7 @@
 **全系 122 款神牛闪光灯 / 引闪器开源固件研究、增强与 G1-G3 统一刷机工坊（非官方个人研究项目）：**
 **📱 手机直连操控引闪器去引闪专业闪光灯 · 全系打通 `A–F + 0–9` 16 分组 · `1/1024–1.1/1` 全功率段（支持自选最低/最高功率，10 款主力实验支持 `1/8192`，11 款主力支持可选 `1.3/1` 娱乐超频）· 防扫频爆闪 · 三层防重放爆闪 · X3 Pro 统控智云 / 神牛 / 斯丹德 / 爱图仕 Amaran（含 Pano 60c）四品牌常亮灯并开启闪光模式 · G1/G2/G3 三代合一免导出自动识别直刷！**
 
-双击独立版 `GodoxFlashStudio.exe`、`启动神牛密钥工坊.bat`（Windows）或 `启动神牛密钥工坊.command`（macOS 原生启动器 + `tools/macflash`，详见 [`docs/MACOS.md`](docs/MACOS.md)），一次设定密钥与功率配置后即可自动识别接入设备并内存中一键直刷；
+双击独立版 `OpenFlashStudio.exe`、`启动神牛密钥工坊.bat`（Windows）或 `启动神牛密钥工坊.command`（macOS 原生启动器 + `tools/macflash`，详见 [`docs/MACOS.md`](docs/MACOS.md)），一次设定密钥与功率配置后即可自动识别接入设备并内存中一键直刷；
 原位补丁、独立菜单零占用原厂功能、容器打包与 Unicorn 2.1.4 离线验证全部在本地完成，原厂固件不改动、支持一键恢复原厂。
 
 [![License](https://img.shields.io/github/license/shengmojiaogexing/godox-firmware-lab?color=blue&cacheSeconds=300)](LICENSE)
@@ -33,14 +33,14 @@
 > [!IMPORTANT]
 > **知识产权权利人 / Rights Holders**
 > 本项目为**个人、非官方、非商业**的互操作研究项目，与神牛（Godox）**无任何隶属或授权关系**。
-> 若您认为本项目侵犯了您的权益，请见 **[LEGAL.md](LEGAL.md)**，或直接联系 **2243511192@qq.com**。
+> 若您认为本项目侵犯了您的权益，请见 **[LEGAL.md](LEGAL.md)**，或通过 [GitHub Issues](https://github.com/shengmojiaogexing/godox-firmware-lab/issues) / `54169606+shengmojiaogexing@users.noreply.github.com` 联络。
 > 我们承诺在 **72 小时内**配合删除或修改，**无需律师函或正式法律文书**。
-> If you believe this project infringes your rights, please contact **2243511192@qq.com** —
+> If you believe this project infringes your rights, please open a [GitHub Issue](https://github.com/shengmojiaogexing/godox-firmware-lab/issues) or reach out via [LEGAL.md](LEGAL.md) —
 > we will remove or modify the content within **72 hours**, no formal legal notice required.
 
 ---
 
-## 🤝 社区赞助 / 友情推荐
+## 🤝 社区友情链接 / 免费工具推荐
 
 <table>
   <tr>
@@ -130,7 +130,7 @@ KEY = AR   →  KEY ^ ID + 12B SPECK-64/128 滚动码 + MAC    # 三层纵深抗
 | 🚫 **独立关闭光控（NO-OPT）** | 热靴机顶闪专属 C.Fn `NO-OPT / 关闭光控` 开关 | 模式切换一键跳过/隐藏 S1/S2 光敏与光学主从，防止现场他人闪光误触发 |
 | 🔤 **术语与版本现代化** | 全系点阵/彩屏 `MASTER → TX`、`SLAVE → RX`，统一显示版本号 `V9.1.2`（段码 `9.1`） | 界面直观现代，刷入后开机/菜单一眼确认改版状态 |
 | 💡 **智云 / 神牛 / 斯丹德 / 爱图仕 Amaran 四品牌常亮灯联控 + 闪光模式** | X3 Pro / Studio / Android 统控四品牌常亮灯（含 **Amaran Pano 60c** Telink BLE SIG Mesh 2300–10000K / G-M / HSI & `amaran.db` 密钥一键导入）与 HYBRID 闪光同步；AD Pro II / V100 等支持造型灯闪光模式 | 一台 X3 Pro 或电脑/手机同时控闪光灯与**智云 / 神牛 / 斯丹德 / 爱图仕 Amaran** 常亮灯，开启闪光模式后空闲自动压至 0% 不晃眼省电、快门瞬间恢复目标亮度同步曝光 |
-| 🖥️ **Aurora 极光版四工作区一体化中控** | 集成 **「固件定制」「G1-G3 刷机」「协同中控」「设备清单」** 四大工作区，支持统一配置最低/最高功率、USB 自动侦测与免导出内存连刷；提供独立打包的 `GodoxFlashStudio.exe` / macOS `.app` | 告别安装官方 G1/G2/G3 三套升级软件及手动导出文件，122 款设备秒级响应，跨代协议防误刷拦截 + 同代多机确认防变砖 |
+| 🖥️ **Aurora 极光版四工作区一体化中控** | 集成 **「固件定制」「G1-G3 刷机」「协同中控」「设备清单」** 四大工作区，支持统一配置最低/最高功率、USB 自动侦测与免导出内存连刷；提供独立打包的 `OpenFlashStudio.exe` / macOS `.app` | 告别安装官方 G1/G2/G3 三套升级软件及手动导出文件，122 款设备秒级响应，跨代协议防误刷拦截 + 同代多机确认防变砖 |
 | 🔬 **真机级离线安全验证** | Unicorn 2.1.4 真实机器码仿真 + 静态字节/CRC32/MD5 校验（无 Unicorn 环境自动降级静态验证不报错）+ 全系 ARM **叶函数 `BL` 零缺陷审计** | 杜绝叶函数覆写 `LR` 导致的真机黑屏死机风险，全系 **122 / 122**（含多选项变体）严格自检 100% PASS |
 
 ### 与神牛官方原厂固件核心差异对比
@@ -255,7 +255,7 @@ V9.1.2 AR 安全 12B 帧 (640~768 us > 403.2 us ESP32-S3 IQ 缓冲硬上限):
 
 ### 2. 一键启动神牛密钥工坊 / G1-G3 统一刷机台
 
-- **Windows 一键启动（推荐）**：直接双击根目录的 **`启动神牛密钥工坊.bat`**（或双击打包好的独立单文件 `dist/GodoxFlashStudio.exe`，免环境直达 G1-G3 免导出刷机台）。
+- **Windows 一键启动（推荐）**：直接双击根目录的 **`启动神牛密钥工坊.bat`**（或双击打包好的独立单文件 `dist/OpenFlashStudio.exe`，免环境直达 G1-G3 免导出刷机台）。
 - **自行打包独立桌面版（Windows `.exe` / macOS `.app` & `.dmg`）**：
   ```bash
   python3 scripts/build_flasher_exe.py
@@ -494,7 +494,7 @@ CI 会在每次推送时自动执行语法检查、设备注册、抗重放内�
 
 | | |
 |---|---|
-| 📧 **联络邮箱** | **[2243511192@qq.com](mailto:2243511192@qq.com)** |
+| 📧 **联络通道** | **[GitHub Issues](https://github.com/shengmojiaogexing/godox-firmware-lab/issues)** · `54169606+shengmojiaogexing@users.noreply.github.com` |
 | ⏱ **下架承诺** | 收到通知后 **72 小时内**删除或修改 |
 | 📄 **所需材料** | 一封说明情况的普通邮件即可，**无需律师函或 DMCA 正式通知** |
 | 🤝 **态度** | 愿意以对话方式解决，不争辩、优先配合 |
@@ -508,14 +508,16 @@ CI 会在每次推送时自动执行语法检查、设备注册、抗重放内�
 ### v9.1.2（2026-12-08 ~ 2026-12-09 · 当前版本）
 
 - **全系 122 款机型统一 `V9.1.2`**：统一全部 122 款固件与 Studio 版本号显示至 `V9.1.2`，升级 X2T 开机启动画面，优化 XPro II 代码洞空间并修复仿真器单测。
-- **防砖刷机台底层重写（`GodoxFlashStudio.exe`）**：针对识别冲突刷砖问题重写防砖联锁 —— 严格校验设备 ID 阻断子串碰撞、擦除前实时复检拦截降级或换机误刷、硬件上报 ID 永不回退队列兜底、拦截 G2 布局越界与只读 Bootloader 扇区；修复 G2 `STTub30` 的 `IOCTL_GET_CONFIG_DESC` / 字符串语言序 / 超时问题。
+- **防砖刷机台底层重写（`OpenFlashStudio.exe`）**：针对识别冲突刷砖问题重写防砖联锁 —— 严格校验设备 ID 阻断子串碰撞、擦除前实时复检拦截降级或换机误刷、硬件上报 ID 永不回退队列兜底、拦截 G2 布局越界与只读 Bootloader 扇区；修复 G2 `STTub30` 的 `IOCTL_GET_CONFIG_DESC` / 字符串语言序 / 超时问题。
 - **预设系统跨系列下放与快捷入口**：
   - **X3 Pro（全 5 款）**：下拉快捷菜单新增一键「预设 / Preset」直达入口。
   - **X3（全 6 款）**：移植 8 槽位 A/B 双扇区掉电原子预设（P1..P8 + 下拉快捷胶囊），新增预设页 **12 按钮滚轮编码器焦点组**（支持滚轮旋转切换、原生焦点框与点按确认，Save/Del 重绘后自动重建焦点组）。
   - **X2T（全 6 款）& XPro II（全 5 款）**：完整移植分组预设保存/读取功能，并打通 `1.3/1 ~ 1/8192` 功率扩展对齐。
 - **多品牌 BLE 常亮灯协同**：在 Python / Studio / ESP32-C3 协处理器 / Android 全链路新增 **Amaran Pano 60c（Telink SIG Mesh）** 控制，并将 `ble_bridge` 打包进独立 EXE。
 - **iT32 V1.18 最新基线融合（`it32-v1.18-preset-page` / `75ceac8`）**：同步拉取 T.hiery 最新预设与造型灯待机版（P1–P8 自定义预设分别保存功率/焦距/造型灯、群拍开关冷启动记忆、远控造型灯手势与主控浅睡待机修复），并将工坊代码洞无冲突迁至只读空闲区 `0x08091800..0x08093FFF`（9,984 B 充裕余量）。
-- **X3 全系下拉预设与四页深色设置界面重做**：下拉快捷菜单重排为对称 2×2 `108×108` 大圆钮网格（锁屏 + 预设）；重构 `LED灯` / `KEY模式` / `预设` 三个深色设置页视觉与全页滚轮焦点组，并修复退出自定义页回设置网格时的 Case 0 越界隐患。
+- **全系 94 款引闪器与闪光灯升级精准线性 TTL（Direct EV TTL · `0xE0..0xE5`）**：覆盖 X3×6、X3 Pro×5、XPro2×6、X2T×10、XPro×6、V100×5、V480×5、V1midN、iT30Pro×6、iT32×2、V1×6、V1Pro×5、V860III×5、TT350×6、V350×5 及 15 款外拍/影室灯，彻底修复负 FEC `+3 EV` 下溢爆闪、8-bit `uxtb` 回绕黑片、尼康高 ISO 归零与富士暗部阶跃等缺陷，机内触屏新增「标准原版协议 / 精准线性协议」掉电持久热切换；并修复 X3-C Page 17 按钮因 RAM 与 `lv_indev_data_t` 冲突导致的无法点击问题（迁至 `0x2005FC00` + 异步 `0xA0`）。
+- **X3 全系下拉预设与四页深色设置界面重做**：下拉快捷菜单重排为对称 2×2 `108×108` 大圆钮网格（锁屏 + 预设）；重构 `LED灯` / `KEY模式` / `预设` / `TTL协议` 四个深色设置页视觉与全页滚轮焦点组，并修复退出自定义页回设置网格时的 Case 0 越界隐患。
+- **合规治理与历史清洗**：清除历史反编译产物、官方上位机 QML 与预编译 APK，统一清理反编译器符号与商标越界命名，完成 Git 历史残留清洗。
 - **社区 PR 正式合入主线**：合并 PR #5（Eiranya，AD100Pro II 完整菜单项 #14 / `1/1024` / `1.1/1` / 顶栏徽章）与 PR #6（Eiranya，macOS 原生启动层 / 脚本 / HID 刷写器）。
 - **真机问题集中修复**：
   - **iT30Pro（全 6 款）& iT32 / iT32_WZ**：修复 `lv_obj_add_flag_va` 与 `lv_obj_clear_flag_va` 地址颠倒导致的 16 分组 `A-C`/`A-D` 不可点及隐藏光控反向（附机器码静态守卫）；接入 `lv_obj_is_valid` 并拆分 `cave_sbar_wrap` / `cave_sbar_wrap_tx` 彻底消除切换本地闪光时的悬空指针 UAF 死机；TX 分组卡片升级 24px 全十六进制字库并调用 `lv_obj_align_to` 重新居中，顶栏 `A-C`/`A-D` 升级深青绿圆角胶囊按钮并扩大点击热区。

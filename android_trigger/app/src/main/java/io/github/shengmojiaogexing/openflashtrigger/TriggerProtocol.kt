@@ -1,4 +1,4 @@
-package com.godox.x3floatingtrigger
+package io.github.shengmojiaogexing.openflashtrigger
 
 import java.nio.charset.StandardCharsets
 import java.util.UUID

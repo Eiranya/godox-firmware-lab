@@ -448,6 +448,27 @@ def make_device_dict(spec: X3Spec) -> dict:
     if spec.has_ext_ui:
         opts.append(dict(ext_8192.X3_MIN_POWER_OPTION))
         opts.append(dict(ext_8192.OVERDRIVE_LEVEL_OPTION))
+    if spec.device_id in ("x3s", "x3n", "x3f", "x3o", "x3l"):
+        mount_lbl = {
+            "x3s": "索尼卡口",
+            "x3n": "尼康卡口",
+            "x3f": "富士卡口",
+            "x3o": "M4/3 卡口",
+            "x3l": "徕卡卡口",
+        }[spec.device_id]
+        opts.append({
+            "id": "native_ttl",
+            "label": "精准线性 TTL 引擎 · Direct EV TTL（%s，机内双协议热切）" % mount_lbl,
+            "description": (
+                "默认启用：基于热靴通信实测与通用 APEX-8 线性曝光模型，为 %s 双 MCU（AT32F435 主控 + STM32F0 热靴去重双洞 94B）升级精准线性 TTL 引擎，"
+                "根除下溢爆闪/8位回绕黑片/高感归零/阶跃跳变缺陷，新增 2.4G RF Direct EV 扩展帧 (0xE0..0xE5) 与线性 1/1..1/8192 TCM；"
+                "机内设置「TTL协议」页可随时在「标准原版协议」与「精准线性协议」间无损切换，掉电记忆且向下 100%% 兼容未改机灯具"
+                % mount_lbl
+            ),
+            "type": "bool",
+            "default": True,
+            "filename_tag": {False: "stockttl"},
+        })
     return {
         "id": spec.device_id,
         "name": spec.name,
@@ -2132,15 +2153,25 @@ def _load_x3c_canon_ttl():
     return x3c_canon_ttl
 
 
+def _load_x3_brand_ttl():
+    import x3_brand_ttl  # noqa: E402
+    return x3_brand_ttl
+
+
 def _detect_canon_ttl_info(spec: X3Spec, patched: bytes) -> tuple[bool, int, int]:
-    """若镜像包含 X3-C Canon Native E-TTL II 补丁，返回 (True, build_page_va, font_va)，否则 (False, 0, 0)。"""
-    if getattr(spec, "device_id", "") != "x3c":
-        return False, 0, 0
-    mod = _load_x3c_canon_ttl()
-    if not mod.detect_canon_ttl_from_image(spec, patched):
-        return False, 0, 0
-    _, mlo = mod.build_main_canon_ttl_injection(spec)
-    return True, mlo["build_canon_ttl_page"], mlo["font_cttl_cn"]
+    """若镜像包含 X3-C Canon 或 X3-S/N/F/O/L 原厂 TTL 补丁，返回 (True, build_page_va, font_va)，否则 (False, 0, 0)。"""
+    did = getattr(spec, "device_id", "")
+    if did == "x3c":
+        mod = _load_x3c_canon_ttl()
+        if not mod.detect_canon_ttl_from_image(spec, patched):
+            return False, 0, 0
+        _, mlo = mod.build_main_canon_ttl_injection(spec)
+        return True, mlo["build_canon_ttl_page"], mlo["font_cttl_cn"]
+    mod = _load_x3_brand_ttl()
+    if mod.has_brand_ttl(spec) and mod.detect_brand_ttl_from_image(spec, patched):
+        _, mlo = mod.build_main_brand_ttl_injection(spec)
+        return True, mlo["build_brand_ttl_page"], mlo["font_bttl_cn"]
+    return False, 0, 0
 
 
 def build_led_injection(spec: X3Spec, touch_ui: bool = True, led_mgr: bool = True,
@@ -3850,12 +3881,15 @@ def _patched_regions(spec: X3Spec, key: int,
                      usb_trigger: bool = True,
                      overdrive_en: bool = True,
                      min_stops: int = 4,
-                     preset: bool = True) -> list[tuple[int, bytes, bytes, str]]:
+                     preset: bool = True,
+                     native_ttl: bool = True) -> list[tuple[int, bytes, bytes, str]]:
     use_ui = bool(touch_ui and spec.has_touch_ui)
     use_led = bool(led_mgr and spec.has_led_mgr)
     use_ar = bool(anti_replay and spec.has_anti_replay)
     x3_preset = _load_x3_preset()
     use_preset = bool(preset and x3_preset.has_preset(spec))
+    x3_bttl = _load_x3_brand_ttl()
+    use_bttl = bool(native_ttl and x3_bttl.has_brand_ttl(spec))
     flag_ram = spec.persisted_key_ram if use_ui else spec.legacy_key_on_flag_ram
     ar_send_addr = 0
     ar_font_addr = 0
@@ -3888,10 +3922,18 @@ def _patched_regions(spec: X3Spec, key: int,
         preset_page_addr = pr_layout["build_preset_page"]
         preset_font_addr = pr_layout["font_preset_cn"]
         regions.extend(x3_preset.preset_patched_regions(spec, preset_page_id=preset_page_id))
-    if use_led or use_ui or use_preset:
+    bttl_page_addr = 0
+    bttl_font_addr = 0
+    if use_bttl:
+        _bt_code, bt_layout = x3_bttl.build_main_brand_ttl_injection(spec)
+        bttl_page_addr = bt_layout["build_brand_ttl_page"]
+        bttl_font_addr = bt_layout["font_bttl_cn"]
+        regions.extend(x3_bttl.brand_ttl_patched_regions(spec))
+    if use_led or use_ui or use_preset or use_bttl:
         regions.extend(_led_patched_regions(
             spec, touch_ui=use_ui, led_mgr=use_led, key_page_addr=key_page_addr,
-            preset_page_addr=preset_page_addr, preset_font_addr=preset_font_addr))
+            preset_page_addr=preset_page_addr, preset_font_addr=preset_font_addr,
+            canon_ttl_page_addr=bttl_page_addr, canon_ttl_font_addr=bttl_font_addr))
     if spec.has_ext_ui:
         regions.extend(_ext_ui_patched_regions(
             spec, flag_ram=flag_ram,
@@ -3917,6 +3959,7 @@ def apply(spec: X3Spec, data: bytes, key: int,
     anti_replay = bool(norm.get("anti_replay", True))
     tx_id = int(norm.get("tx_id", 0)) & 0x03
     usb_trigger = bool(norm.get("usb_trigger", True))
+    native_ttl = bool(norm.get("native_ttl", True))
     min_power = str(norm.get("min_power", "1024"))
     if min_power not in ext_8192.X3_MIN_POWER_STOPS:
         min_power = "1024"
@@ -3944,7 +3987,8 @@ def apply(spec: X3Spec, data: bytes, key: int,
     for addr, before, after, desc in _patched_regions(
             spec, key, touch_ui=touch_ui, led_mgr=led_mgr,
             anti_replay=anti_replay, tx_id=tx_id, usb_trigger=usb_trigger,
-            overdrive_en=overdrive_en, min_stops=min(4, n_stops)):
+            overdrive_en=overdrive_en, min_stops=min(4, n_stops),
+            native_ttl=native_ttl):
         o = _off(spec, addr)
         got = bytes(buf[o:o + len(before)])
         if got != before:
@@ -4049,12 +4093,14 @@ def _unpatch(spec: X3Spec, patched: bytes, key: int,
              usb_trigger: bool = True,
              overdrive_en: bool = True,
              min_stops: int = 4,
-             preset: bool = True) -> bytes:
+             preset: bool = True,
+             native_ttl: bool = True) -> bytes:
     buf = bytearray(patched)
     for addr, before, _after, _desc in _patched_regions(
             spec, key, touch_ui=touch_ui, led_mgr=led_mgr,
             anti_replay=anti_replay, tx_id=tx_id, usb_trigger=usb_trigger,
-            overdrive_en=overdrive_en, min_stops=min_stops, preset=preset):
+            overdrive_en=overdrive_en, min_stops=min_stops, preset=preset,
+            native_ttl=native_ttl):
         o = _off(spec, addr)
         buf[o:o + len(before)] = before
     _restore_boot_clamp_minpwr(buf, spec)
@@ -6192,7 +6238,8 @@ def verify(spec: X3Spec, patched: bytes, key: int,
     # 3) 还原原厂镜像并校验 sha256 与精确差异集合
     orig = _unpatch(spec, patched, key, touch_ui=touch_ui, led_mgr=led_mgr,
                     anti_replay=anti_replay, tx_id=tx_id, usb_trigger=usb_trigger,
-                    overdrive_en=overdrive_en, min_stops=min(4, n_stops), preset=has_pr)
+                    overdrive_en=overdrive_en, min_stops=min(4, n_stops), preset=has_pr,
+                    native_ttl=has_cttl)
     if use_ext8192:
         orig_buf = bytearray(orig)
         o_ext = _off(spec, spec.ext_inj_base)
@@ -6204,7 +6251,8 @@ def verify(spec: X3Spec, patched: bytes, key: int,
     if not use_ext8192 and bc_imm == 0x3B and overdrive_lv != "1.3":
         regions = _patched_regions(spec, key, touch_ui=touch_ui, led_mgr=led_mgr,
                                    anti_replay=anti_replay, tx_id=tx_id, usb_trigger=usb_trigger,
-                                   overdrive_en=overdrive_en, min_stops=min(4, n_stops), preset=has_pr)
+                                   overdrive_en=overdrive_en, min_stops=min(4, n_stops), preset=has_pr,
+                                   native_ttl=has_cttl)
         expected = _expected_diff_offsets(spec, regions)
         diffs = {i for i in range(len(patched)) if orig[i] != patched[i]}
         results.append((diffs == expected,
@@ -6415,6 +6463,12 @@ def verify(spec: X3Spec, patched: bytes, key: int,
     if has_pr:
         pr_pg_id = LED_PAGE_ID + int(led_mgr) + int(touch_ui)
         results.extend(x3_preset.verify_preset_suite(spec, patched, preset_page_id=pr_pg_id))
+
+    # 5n-4) 五大品牌原厂级 TTL 协议（Sony/Nikon/Fuji/OM/Leica）双 MCU Unicorn 验证
+    if has_cttl and spec.device_id != "x3c":
+        x3_bttl = _load_x3_brand_ttl()
+        ttl_pg_id = LED_PAGE_ID + int(led_mgr) + int(touch_ui) + int(has_pr)
+        results.extend(x3_bttl.verify_brand_ttl_suite(spec, patched, ttl_page_id=ttl_pg_id))
 
     # 5o) 设备信息页版本标识 v9.1.2 验证
     if spec.has_version_brand:

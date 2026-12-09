@@ -3,8 +3,7 @@
 """
 神牛 (Godox) BLE Mesh 常亮灯 & 非 Mesh 引闪器协议库（零外部依赖纯 Python）
 ==========================================================================
-整合圆桌专家 4 实证逆向成果（来源：Godox Light 4.1.0 APK、LK8620/8720/8728B 蓝牙固件、
-63 款 MCU 固件反汇编、UL60Bi 7 条真实加密 Proxy PDU 抓包及 Godox Flash 1.3.3）：
+基于实机蓝牙空口抓包（UL60Bi Proxy PDU）与 Bluetooth SIG Mesh 互操作协议规范实现：
 
 1. 完整 FIPS-197 AES-128 ECB / RFC-4493 AES-CMAC / RFC-3610 AES-CCM（纯 Python 零依赖）
 2. Bluetooth SIG Mesh 密码学与组网层：

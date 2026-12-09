@@ -21,7 +21,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 DIST_DIR = REPO / "dist"
 BUILD_TMP = REPO / "build_exe_tmp"
-EXE_NAME = "GodoxFlashStudio"
+EXE_NAME = "OpenFlashStudio"
 
 
 def _draw_icon_image(sz: int):
@@ -202,7 +202,7 @@ def main() -> int:
         "--hidden-import", "sqlite3",
     ]
     if is_mac:
-        cmd += ["--osx-bundle-identifier", "online.zezero.godoxflashstudio"]
+        cmd += ["--osx-bundle-identifier", "online.zezero.openflashstudio"]
         for opt_mod in ("hid", "usb", "usb.core", "usb.util", "usb.backend.libusb1"):
             try:
                 __import__(opt_mod)

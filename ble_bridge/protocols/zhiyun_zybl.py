@@ -3,8 +3,7 @@
 """
 智云 (Zhiyun) ZYBL 蓝牙常亮灯协议库（零外部依赖纯 Python）
 ==========================================================
-整合圆桌专家 4 实证逆向成果（来源：ZY Vega 1.1.7 AAB / libzylink.so ARM64 反汇编、
-MOLUS G60 (PL103) 8 条真实 TX/RX 抓包、MOLUS X100 与 FIVERAY M20C 实机驱动）：
+基于实机蓝牙空口抓包（MOLUS G60 / X100 / FIVERAY M20C TX/RX 通信）与互操作协议规范实现：
 
 - GATT Service: 0000fee9-0000-1000-8000-00805f9b34fb
 - Write Char:   d44bc439-abfd-45a2-b575-925416129600

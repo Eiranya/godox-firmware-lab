@@ -66,6 +66,8 @@ if _KEYPATCH_DIR not in sys.path:
 import antireplay  # noqa: E402
 import common  # noqa: E402
 import container  # noqa: E402
+import native_ttl_rx as nttl_rx  # noqa: E402
+import speedlite_cm4_native_ttl as sl_nttl  # noqa: E402
 
 BASE = 0x08008000
 ORIG_S1_10 = bytes.fromhex("4cf26830611cb0fbf1f4")   # movw r0,#0xC368; adds r1,r4,#1; udiv r4,r0,r1
@@ -95,6 +97,24 @@ AR_OFF_CAND_CTR = 0xE0       # 4 x u32 (16B): KeeLoq 双帧重同步候选 cand_
 AR_OFF_RX_BUF = 0xF0         # 12B: CC2500 RX FIFO 原始 12 字节帧缓存
 AR_OFF_TX_BUF = 0x100        # 12B: CC2500 TX FIFO 打包 12 字节安全帧缓存
 AR_OFF_XY = 0x10C            # 8B: SPECK-64/128 {x, y} 原地运算区
+NTTL_OFF_STATE = 0x114       # 4B: 多品牌 Native TTL 2.4G RF v1 状态 [hdr, wire, mask, eff]
+NTTL_SUB_ORIG4 = bytes.fromhex("a1f1b000")  # sub.w r0, r1, #0xb0
+
+# 全 12 款 CM4_V100 经 Capstone 逐条反汇编核实的 2.4G rx_dispatch 与 case 0xB9/0xC0 精确地址表
+NATIVE_TTL_RX_SPECS: dict[str, dict[str, int]] = {
+    "v100c":     {"fn": 0x08016D5C, "sub": 0x08016D6A, "b9": 0x08017212, "done": 0x080172AE, "rx_s": 0x2000038C, "cur_g": 0x20000553, "ttl_arr": 0x20000563, "brand": 0x2000059A},
+    "v100n":     {"fn": 0x08017074, "sub": 0x08017082, "b9": 0x08017510, "done": 0x080175AC, "rx_s": 0x2000034C, "cur_g": 0x20000513, "ttl_arr": 0x20000523, "brand": 0x2000055A},
+    "v100s":     {"fn": 0x08017880, "sub": 0x0801788E, "b9": 0x08017D1C, "done": 0x08017DB8, "rx_s": 0x2000038C, "cur_g": 0x20000555, "ttl_arr": 0x20000565, "brand": 0x2000059C},
+    "v100f":     {"fn": 0x08017C80, "sub": 0x08017C8E, "b9": 0x0801811C, "done": 0x080181B8, "rx_s": 0x2000033C, "cur_g": 0x20000503, "ttl_arr": 0x20000513, "brand": 0x2000054C},
+    "v100o":     {"fn": 0x08017184, "sub": 0x08017192, "b9": 0x08017620, "done": 0x080176BC, "rx_s": 0x2000038C, "cur_g": 0x2000054D, "ttl_arr": 0x2000055D, "brand": 0x20000597},
+    "v480c":     {"fn": 0x0801711C, "sub": 0x0801712A, "b9": 0x080175E4, "done": 0x08017680, "rx_s": 0x200003A0, "cur_g": 0x200005AF, "ttl_arr": 0x200005BF, "brand": 0x200005F6},
+    "v480n":     {"fn": 0x08017268, "sub": 0x08017276, "b9": 0x0801770C, "done": 0x080177A8, "rx_s": 0x20000360, "cur_g": 0x2000056B, "ttl_arr": 0x2000057B, "brand": 0x200005B2},
+    "v480s":     {"fn": 0x080179A4, "sub": 0x080179B2, "b9": 0x08017E48, "done": 0x08017EE4, "rx_s": 0x200003A0, "cur_g": 0x200005AD, "ttl_arr": 0x200005BD, "brand": 0x200005F4},
+    "v480f":     {"fn": 0x08017DFC, "sub": 0x08017E0A, "b9": 0x080182A0, "done": 0x0801833C, "rx_s": 0x20000350, "cur_g": 0x2000055B, "ttl_arr": 0x2000056B, "brand": 0x200005A4},
+    "v480o":     {"fn": 0x080172EC, "sub": 0x080172FA, "b9": 0x08017790, "done": 0x0801782C, "rx_s": 0x200003A0, "cur_g": 0x200005A5, "ttl_arr": 0x200005B5, "brand": 0x200005EE},
+    "v1midn":    {"fn": 0x08016FFC, "sub": 0x0801700A, "b9": 0x080174A0, "done": 0x0801753C, "rx_s": 0x20000360, "cur_g": 0x2000056B, "ttl_arr": 0x2000057B, "brand": 0x200005B2},
+    "luxmaster": {"fn": 0x0800DC34, "sub": 0x0800DC42, "b9": 0x0800DFFA, "done": 0x0800E0C2, "rx_s": 0x200000CE, "cur_g": 0x20000177, "ttl_arr": 0x200001CF, "brand": 0x2000016D},
+}
 
 # Lux Master 1/1024..1/256-0.1 安全单调扩展脉宽段（20 项，最低安全下限 20us / 24us，零升压）
 LM_EXT_LOW20_M1 = (
@@ -191,7 +211,7 @@ OPT_LED_FLASH_MODE = {
 
 
 def make_speedlight_options() -> list[dict]:
-    """返回 11 台内置 LED 触屏机顶灯（V100×5 / V480×5 / V1mid N）的标准 6 选项列表。"""
+    """返回 11 台内置 LED 触屏机顶灯（V100×5 / V480×5 / V1mid N）的标准 7 选项列表。"""
     return [
         dict(OPT_UNLOCK_1024),
         dict(OPT_OVERDRIVE_11),
@@ -199,6 +219,7 @@ def make_speedlight_options() -> list[dict]:
         dict(OPT_TOUCH_UI),
         dict(OPT_LED_FLASH_MODE),
         dict(antireplay.ANTI_REPLAY_OPTION),
+        dict(sl_nttl.OPT_NATIVE_TTL),
     ]
 
 
@@ -1265,6 +1286,7 @@ def _emit_ext_ensure_init(
     a.str_i(1, 0, 8)
     a.str_i(1, 0, 12)
     a.strb_i(1, 0, 0x12)
+    a.str_w_i(1, 0, NTTL_OFF_STATE)
     if clear_menu_ptrs:
         for off_p in range(0x14, 0x30, 4):
             a.str_i(1, 0, off_p)
@@ -1295,6 +1317,62 @@ def _emit_ext_ensure_init(
     a.strb_i(1, 0, 0x13)
     a.label("ext_init_done")
     a.pop([0, 1], pc=True)
+
+
+def _emit_native_ttl_rx(a: T2Asm, ext_sram: int, nttl: dict[str, int]) -> None:
+    """在扩展代码洞中发射多品牌原厂 TTL 2.4G RF v1 (0xE0..0xE5) 统一接收钩子。
+
+    钩子挂在 ``rx_dispatch`` 组过滤之后的 ``sub.w r0, r1, #0xb0`` (4 B)：
+    入口 ``r0 = group``（已匹配 ``0x50`` 或本灯 16 组），``r1 = key``，``r2 = val``，``r4 = rx_struct``（严格保留）。
+    * ``0xE0`` (group=0x50): 记录品牌会话头 ``hdr`` 至 ``ext_sram + NTTL_OFF_STATE + 0``，干净跳 ``done``；
+    * ``0xE1`` (group=0x50): 记录同步/预闪线码至 ``+1``，干净跳 ``done``；
+    * ``0xE2..0xE4``: 遥测字节，干净跳 ``done``；
+    * ``0xE5``:
+      - ``group == 0x50``: 预闪组掩码记录至 ``+2``，不覆盖功率，干净跳 ``done``；
+      - ``group != 0x50``: 记录 ``eff_b0`` 至 ``+3``，置 ``brand_ram = 1`` (8 units/EV 解码)，
+        直接路由至原厂 ``case 0xB9`` 无截断写入 ``ttl_arr[cur_grp]``（支持 0x00..0xFF 至 1/8192）；
+    * 其余键（含原厂 ``0xB9``）：执行原 ``sub.w r0, r1, #0xb0`` 并跳回 ``sub + 4``，100% 零回归。
+    """
+    a.label("cave_nttl_rx")
+    a.cmp_i(1, nttl_rx.KEY_MIN)
+    a.bcond("lo", "nttl_stock")
+    a.cmp_i(1, nttl_rx.KEY_MAX)
+    a.bcond("hi", "nttl_stock")
+
+    a.ldr_lit(3, ext_sram)
+    a.cmp_i(1, nttl_rx.KEY_HDR)
+    a.bcond("ne", "nttl_chk_e1")
+    a.strb_w_i(2, 3, NTTL_OFF_STATE + nttl_rx.NTTL_OFF_HDR)
+    a.bw_abs(nttl["done"])
+
+    a.label("nttl_chk_e1")
+    a.cmp_i(1, nttl_rx.KEY_WIRE)
+    a.bcond("ne", "nttl_chk_e5")
+    a.strb_w_i(2, 3, NTTL_OFF_STATE + nttl_rx.NTTL_OFF_WIRE)
+    a.bw_abs(nttl["done"])
+
+    a.label("nttl_chk_e5")
+    a.cmp_i(1, nttl_rx.KEY_EFF)
+    a.bcond("ne", "nttl_done")
+    a.cmp_i(0, nttl_rx.GRP_ALL)
+    a.bcond("ne", "nttl_e5_pwr")
+    a.strb_w_i(2, 3, NTTL_OFF_STATE + nttl_rx.NTTL_OFF_MASK)
+    a.bw_abs(nttl["done"])
+
+    a.label("nttl_e5_pwr")
+    a.strb_w_i(2, 3, NTTL_OFF_STATE + nttl_rx.NTTL_OFF_EFF)
+    a.ldr_lit(0, nttl["brand"])
+    a.movs_i(1, nttl_rx.STOCK_BRAND_8EV)
+    a.strb_i(1, 0, 0)
+    a.bw_abs(nttl["b9"])
+
+    a.label("nttl_done")
+    a.bw_abs(nttl["done"])
+
+    a.label("nttl_stock")
+    a.emit(NTTL_SUB_ORIG4)              # sub.w r0, r1, #0xb0
+    a.bw_abs(nttl["sub"] + 4)
+    a.flush_pool()
 
 
 def _emit_ar_core(
@@ -3322,6 +3400,10 @@ def _build_speedlight_ext(
 
     a.flush_pool()
 
+    # 8b) 多品牌原厂 TTL 2.4G RF v1 (0xE0..0xE5) 统一接收引擎
+    nttl_spec = NATIVE_TTL_RX_SPECS[spec.device_id]
+    _emit_native_ttl_rx(a, ext.ext_sram, nttl_spec)
+
     # ------------------------------------------------------------------
     # 9) 16 组拓展（A..F=0x0A..0x0F, 0..9=0x00..0x09，4x4 网格 + 零豆腐块字库）
     # ------------------------------------------------------------------
@@ -3787,6 +3869,12 @@ def _build_speedlight_ext(
         ext.rf_rx_m_orig4,
         _t_bw(ext.rf_rx_m_va, labels["cave_rf_rx_m"]),
         "2.4G 0xA9 从灯接收 M 功率钩子：支持 1/1024(0x64)..1/1(0x00) 与 1.1/1(0xFE) 并强刷屏幕",
+    ))
+    patches.append((
+        nttl_spec["sub"],
+        NTTL_SUB_ORIG4,
+        _t_bw(nttl_spec["sub"], labels["cave_nttl_rx"]),
+        "2.4G 0xA9 多品牌 Native TTL v1 (0xE0..0xE5) 接收引擎：消费 0xE0..0xE4 / 0xE5(0x50) 掩码，路由 0xE5(eff_b0) -> 0xB9",
     ))
     if od11:
         patches.append((
@@ -4941,6 +5029,10 @@ def _build_luxmaster_ext(
 
     a.flush_pool()
 
+    # 8b) 多品牌原厂 TTL 2.4G RF v1 (0xE0..0xE5) 统一接收引擎
+    nttl_spec = NATIVE_TTL_RX_SPECS[spec.device_id]
+    _emit_native_ttl_rx(a, ext.ext_sram, nttl_spec)
+
     # ------------------------------------------------------------------
     # 9) Lux Master 16 组拓展（A..F, 0..9 + 主屏字库 0x0804DA78 零豆腐块）
     # ------------------------------------------------------------------
@@ -5065,6 +5157,12 @@ def _build_luxmaster_ext(
         ext.rf_rx_m_orig4,
         _t_bw(ext.rf_rx_m_va, labels["cave_lm_rf_rx_m"]),
         "LM 2.4G 0xA9 接收 M 功率钩子：支持 1/1024(0x64)..1/1(0x00) 与 1.1/1(0xFE) 并置 UI 重绘",
+    ))
+    patches.append((
+        nttl_spec["sub"],
+        NTTL_SUB_ORIG4,
+        _t_bw(nttl_spec["sub"], labels["cave_nttl_rx"]),
+        "LM 2.4G 0xA9 多品牌 Native TTL v1 (0xE0..0xE5) 接收引擎：消费 0xE0..0xE4 / 0xE5(0x50) 掩码，路由 0xE5(eff_b0) -> 0xB9",
     ))
     # 16 组补丁
     # 0x0803C810..0x0803C817: bne +4 (0xD102) + bl cave_lm_grp_str_r5 + b +6 (0xE003)
@@ -5322,6 +5420,12 @@ def _patch_entries(
             ext_blob,
             "扩展代码洞 %d B @ 0x%08X（%s）" % (len(ext_blob), ext_va, tag_desc),
         ))
+
+    # 7) 机顶原厂热靴 TTL 协议修复与 Master 0xE0/0xE5 双兼容发射（独立高地址 0xFF 洞，零重叠）
+    if eff_opts.get("native_ttl", False) and sl_nttl.is_supported(spec.device_id):
+        nttl_entries, nttl_labels = sl_nttl.plan_patches(spec.device_id, BASE)
+        entries.extend(nttl_entries)
+        ext_labels.update(nttl_labels)
 
     return entries, ext_labels
 
@@ -7730,4 +7834,108 @@ def verify_spec(
     elif spec.ext_lm is not None:
         _verify_luxmaster_ext(spec, payload, key, norm_opts, ext_labels, check)
 
+    # 5e) 多品牌原厂 TTL 2.4G RF v1 (0xE0..0xE5) 与 0xB9 回归 Unicorn 机器码验证
+    _verify_native_ttl_rx(spec, payload, check)
+
+    # 5f) 机顶原厂热靴 TTL 缺陷修复与 Master 0xE0/0xB9/0xE5 发射 Unicorn 验证
+    if sl_nttl.is_supported(spec.device_id):
+        sl_nttl.verify_unicorn(
+            spec.device_id, payload, BASE, check,
+            enabled=bool(norm_opts.get("native_ttl", False)),
+        )
+
     return results
+
+
+def _verify_native_ttl_rx(
+    spec: FamilySpec,
+    payload: bytes,
+    check,
+) -> None:
+    """从 rx_dispatch 入口全路径执行 ARM Thumb-2 机器码，实证 0xE0..0xE5 多品牌解码与 0xB9 回归。"""
+    from unicorn.arm_const import (
+        UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_SP, UC_ARM_REG_LR,
+    )
+
+    nttl = NATIVE_TTL_RX_SPECS[spec.device_id]
+    ext = spec.ext_sl if spec.ext_sl is not None else spec.ext_lm
+    assert ext is not None
+    state_va = ext.ext_sram + NTTL_OFF_STATE
+    my_grp_wire = 0x0A   # Group A
+    my_cur_idx = 1
+
+    def call_rx(uc, grp: int, key_b: int, val: int) -> None:
+        uc.reg_write(UC_ARM_REG_SP, UC_STACK)
+        uc.reg_write(UC_ARM_REG_LR, UC_SENTINEL | 1)
+        uc.reg_write(UC_ARM_REG_R0, grp & 0xFF)
+        uc.reg_write(UC_ARM_REG_R1, key_b & 0xFF)
+        uc.reg_write(UC_ARM_REG_R2, val & 0xFF)
+        uc.emu_start(nttl["fn"] | 1, UC_SENTINEL, 0, 2000)
+
+    def make_uc(init_ttl: int = 0x77, init_brand: int = 3):
+        uc = _uc_create(spec, payload)
+        uc.mem_write(nttl["rx_s"], bytes([0, 0, my_grp_wire, 0, 0, 0]))
+        uc.mem_write(nttl["cur_g"], bytes([my_cur_idx]))
+        uc.mem_write(nttl["ttl_arr"] + my_cur_idx, bytes([init_ttl]))
+        uc.mem_write(nttl["brand"], bytes([init_brand]))
+        uc.mem_write(state_va, b"\x00\x00\x00\x00")
+        return uc
+
+    # (a) 6 大品牌 0xE0 (0x10..0x60 + HSS 0x11..0x61) 与 0xE1..0xE4 遥测帧干净消费
+    hdr_ok = True
+    for hdr in nttl_rx.TEST_BRAND_HDRS + nttl_rx.TEST_BRAND_HDRS_HSS:
+        uc = make_uc(init_ttl=0x77, init_brand=3)
+        call_rx(uc, nttl_rx.GRP_ALL, nttl_rx.KEY_HDR, hdr)
+        got_hdr = uc.mem_read(state_va + nttl_rx.NTTL_OFF_HDR, 1)[0]
+        got_err = uc.mem_read(nttl["rx_s"] + 5, 1)[0]
+        got_ttl = uc.mem_read(nttl["ttl_arr"] + my_cur_idx, 1)[0]
+        if got_hdr != hdr or got_err != 0 or got_ttl != 0x77:
+            hdr_ok = False
+    uc_tel = make_uc(init_ttl=0x77, init_brand=3)
+    for grp_t, key_t, val_t in nttl_rx.TEST_TELEMETRY_FRAMES:
+        call_rx(uc_tel, grp_t, key_t, val_t)
+    tel_ok = (
+        uc_tel.mem_read(state_va + nttl_rx.NTTL_OFF_WIRE, 1)[0] == 0x25
+        and uc_tel.mem_read(nttl["rx_s"] + 5, 1)[0] == 0
+        and uc_tel.mem_read(nttl["ttl_arr"] + my_cur_idx, 1)[0] == 0x77
+    )
+    check(hdr_ok and tel_ok,
+          "Native TTL 0xE0(6品牌0x10..0x60+HSS)+0xE1..0xE4 遥测干净消费无误错 (hook=0x%08X)"
+          % nttl["sub"])
+
+    # (b) 0xE5: group=0x50 预闪掩码不覆盖功率；group=0x0A 匹配本灯组写入 eff_b0 (0xB8/0x98/0x58) 并置 brand=1；group=0x0B 过滤不覆盖
+    uc_mask = make_uc(init_ttl=0x77, init_brand=3)
+    call_rx(uc_mask, nttl_rx.GRP_ALL, nttl_rx.KEY_EFF, nttl_rx.TEST_PREFLASH_MASK)
+    mask_ok = (
+        uc_mask.mem_read(state_va + nttl_rx.NTTL_OFF_MASK, 1)[0] == nttl_rx.TEST_PREFLASH_MASK
+        and uc_mask.mem_read(nttl["ttl_arr"] + my_cur_idx, 1)[0] == 0x77
+        and uc_mask.mem_read(nttl["brand"], 1)[0] == 3
+        and uc_mask.mem_read(nttl["rx_s"] + 5, 1)[0] == 0
+    )
+    eff_ok = True
+    for eff in nttl_rx.TEST_EFF_B0S:
+        uc_e = make_uc(init_ttl=0x77, init_brand=3)
+        call_rx(uc_e, my_grp_wire, nttl_rx.KEY_EFF, eff)
+        if (uc_e.mem_read(nttl["ttl_arr"] + my_cur_idx, 1)[0] != eff
+                or uc_e.mem_read(state_va + nttl_rx.NTTL_OFF_EFF, 1)[0] != eff
+                or uc_e.mem_read(nttl["brand"], 1)[0] != nttl_rx.STOCK_BRAND_8EV
+                or uc_e.mem_read(nttl["rx_s"] + 5, 1)[0] != 0):
+            eff_ok = False
+    uc_other = make_uc(init_ttl=0x77, init_brand=3)
+    call_rx(uc_other, 0x0B, nttl_rx.KEY_EFF, 0xB8)
+    other_ok = (uc_other.mem_read(nttl["ttl_arr"] + my_cur_idx, 1)[0] == 0x77)
+    check(mask_ok and eff_ok and other_ok,
+          "Native TTL 0xE5(0x0A->0xB8/0x98/0x58直通0xB9+brand=1, 0x50掩码保功率, 0x0B组过滤)")
+
+    # (c) 原厂 0xB9 回归测试（100% 原厂行为，不改动 brand_ram 与 NTTL 状态）
+    b9_ok = True
+    for v_b9 in nttl_rx.TEST_STOCK_B9_VALS:
+        uc_b9 = make_uc(init_ttl=0x11, init_brand=3)
+        call_rx(uc_b9, my_grp_wire, nttl_rx.KEY_STOCK_TTL, v_b9)
+        if (uc_b9.mem_read(nttl["ttl_arr"] + my_cur_idx, 1)[0] != v_b9
+                or uc_b9.mem_read(nttl["brand"], 1)[0] != 3
+                or bytes(uc_b9.mem_read(state_va, 4)) != b"\x00\x00\x00\x00"
+                or uc_b9.mem_read(nttl["rx_s"] + 5, 1)[0] != 0):
+            b9_ok = False
+    check(b9_ok, "原厂 0xB9 回归测试 (0xC0/0xA0/0x80/0x58 -> ttl_arr[0x%08X+grp], brand保持)"
+          % nttl["ttl_arr"])

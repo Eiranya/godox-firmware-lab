@@ -1,13 +1,13 @@
 # -*- coding: utf-8 -*-
-"""GodoxFlashStudio.exe — 神牛 G1/G2/G3 免导出全系一键刷固件独立桌面入口。
+"""OpenFlashStudio.exe — 神牛 G1/G2/G3 免导出全系一键刷固件独立桌面入口。
 
 双击直接运行（无黑框、零 Python/驱动配置依赖）：
-1. 自动探测可写数据目录（优先 .exe 所在目录；若位于只读位置则退至 %LOCALAPPDATA%\\GodoxFlashStudio）；
+1. 自动探测可写数据目录（优先 .exe 所在目录；若位于只读位置则退至 %LOCALAPPDATA%\\OpenFlashStudio）；
 2. 在本机 127.0.0.1 动态监听空闲端口启动 Aurora Studio + G1/G2/G3 刷机引擎；
 3. 优先以 Windows 系统自带 Edge / Chrome 独立 App 窗口（无地址栏）直达「G1-G3 一键直刷」页面，
    无 Chromium 浏览器时自动退回系统默认浏览器；
 4. 自动监听页面心跳：关闭桌面窗口后自动优雅退出（若正在刷写芯片则严格保护，绝不中途终止）；
-5. 也支持直接命令行用法：`GodoxFlashStudio.exe --cli scan|inspect|flash|pack-v2 ...`
+5. 也支持直接命令行用法：`OpenFlashStudio.exe --cli scan|inspect|flash|pack-v2 ...`
 """
 from __future__ import annotations
 
@@ -45,7 +45,7 @@ def _choose_data_dir() -> str:
             for cand in (app_parent, os.path.dirname(app_parent)):
                 if os.path.isdir(os.path.join(cand, "devices")) and os.access(cand, os.W_OK):
                     return cand
-            mac_dir = os.path.expanduser("~/Library/Application Support/GodoxFlashStudio")
+            mac_dir = os.path.expanduser("~/Library/Application Support/OpenFlashStudio")
             os.makedirs(mac_dir, exist_ok=True)
             return mac_dir
 
@@ -64,7 +64,7 @@ def _choose_data_dir() -> str:
             pass
         fallback = os.path.join(
             os.environ.get("LOCALAPPDATA") or os.path.expanduser("~/.local/share") or tempfile.gettempdir(),
-            "GodoxFlashStudio",
+            "OpenFlashStudio",
         )
         os.makedirs(fallback, exist_ok=True)
         return fallback
@@ -108,7 +108,7 @@ def _open_desktop_window(url: str, data_dir: str) -> bool:
     """尝试以独立桌面 App 窗口打开；失败时退回默认浏览器。"""
     browser = _find_chromium_app_browser()
     if browser:
-        profile_dir = os.path.join(tempfile.gettempdir(), "GodoxFlashStudio_EdgeProfile")
+        profile_dir = os.path.join(tempfile.gettempdir(), "OpenFlashStudio_EdgeProfile")
         cmd = [
             browser,
             f"--app={url}",
@@ -142,7 +142,7 @@ def main(argv: list[str] | None = None) -> int:
         if p not in sys.path:
             sys.path.insert(0, p)
 
-    # 支持命令行直调模式（GodoxFlashStudio.exe --cli scan / flash ...）
+    # 支持命令行直调模式（OpenFlashStudio.exe --cli scan / flash ...）
     if args and args[0] == "--cli":
         from flasher.godox_flash import main as cli_main
         return cli_main(args[1:])
@@ -224,7 +224,7 @@ if __name__ == "__main__":
     except SystemExit:
         raise
     except Exception:
-        err_log = os.path.join(tempfile.gettempdir(), "GodoxFlashStudio_error.log")
+        err_log = os.path.join(tempfile.gettempdir(), "OpenFlashStudio_error.log")
         try:
             with open(err_log, "w", encoding="utf-8") as fh:
                 fh.write(traceback.format_exc())
@@ -235,8 +235,8 @@ if __name__ == "__main__":
                 import ctypes
                 ctypes.windll.user32.MessageBoxW(
                     0,
-                    f"GodoxFlashStudio 启动异常，日志已保存至:\n{err_log}",
-                    "GodoxFlashStudio 错误",
+                    f"OpenFlashStudio 启动异常，日志已保存至:\n{err_log}",
+                    "OpenFlashStudio 错误",
                     0x10,
                 )
             except Exception:

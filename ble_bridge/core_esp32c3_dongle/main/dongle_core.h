@@ -46,7 +46,7 @@ extern "C" {
 
 /* 设备与无线热点标识 */
 #define DONGLE_BLE_NAME       "GDBH-C301"          /* 严格 9 字节，匹配 0xF0 0xC1 握手名 */
-#define DONGLE_WIFI_SSID      "Godox-BLE-Bridge"
+#define DONGLE_WIFI_SSID      "OpenFlash-BLE-Bridge"
 #define DONGLE_WIFI_PASS      "12345678"
 #define DONGLE_FW_VERSION     "2.0.0-aurora"
 

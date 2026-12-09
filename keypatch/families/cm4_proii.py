@@ -48,6 +48,8 @@ if _KEYPATCH_DIR not in sys.path:
 import antireplay  # noqa: E402
 import common  # noqa: E402
 import container  # noqa: E402
+import native_ttl_rx as nttl_rx  # noqa: E402
+import speedlite_cm4_native_ttl as sl_nttl  # noqa: E402
 
 BASE = 0x0800C000
 VT_HOOK_ADDR = 0x0800C01C          # Cortex-M4 保留向量槽 vecs[7..10]（16 B 全 0）
@@ -78,6 +80,51 @@ EXT_RAM_AR_LAST_CTR = EXT_RAM_BASE + 0x20   # 16 B: uint32_t last_ctr[4]（4 槽
 EXT_RAM_AR_CAND_CTR = EXT_RAM_BASE + 0x30   # 16 B: uint32_t cand_ctr[4]（KeeLoq 双帧重同步）
 EXT_RAM_AR_RXBUF = EXT_RAM_BASE + 0x40      # 12 B: 12 字节安全帧 RX/TX 缓冲区
 EXT_RAM_AR_TX_CTR = EXT_RAM_BASE + 0x4C     # 4 B: TX 单调递增 24 位计数器（iT30Pro/iT32）
+EXT_RAM_NTTL = EXT_RAM_BASE + 0x50          # 4 B: 多品牌原厂 TTL 2.4G RF v1 (0xE0..0xE5) 状态区 (hdr/wire/mask/eff)
+
+# 多品牌原厂 TTL 2.4G RF v1 (0xE0..0xE5) 各机型已核验精确挂钩规格
+PROII_NTTL_SPECS: dict[str, dict] = {
+    "ad300proii": {
+        "p1_fn": 0x08017388, "p1_hook": 0x080173A0, "p1_orig8": bytes.fromhex("502801d098426dd1"),
+        "p2_fn": 0x08018BCC, "p2_hook": 0x08018BE4, "p2_orig8": bytes.fromhex("502801d098426ed1"),
+        "ttl": 0x200000EB, "brand": 0x2000010F, "grp_s": 0x20000E80, "grp_off": 0x10,
+        "extra_dedup": ((0x08028DD8, 0x08017DCC, 64),),
+    },
+    "ad400proii": {
+        "p1_fn": 0x08018828, "p1_hook": 0x08018840, "p1_orig8": bytes.fromhex("502801d098426fd1"),
+        "p2_fn": 0x0801A088, "p2_hook": 0x0801A0A0, "p2_orig8": bytes.fromhex("502801d0984275d1"),
+        "ttl": 0x2000007D, "brand": 0x20000062, "grp_s": 0x20000E98, "grp_off": 0x10,
+        "extra_dedup": ((0x080295CC, 0x08019024, 64),),
+    },
+    "ad600proii": {
+        "p1_fn": 0x080182C4, "p1_hook": 0x080182DC, "p1_orig8": bytes.fromhex("502801d098426fd1"),
+        "p2_fn": 0x08019AF8, "p2_hook": 0x08019B10, "p2_orig8": bytes.fromhex("502801d0984275d1"),
+        "ttl": 0x200000F3, "brand": 0x20000117, "grp_s": 0x20000EA0, "grp_off": 0x10,
+        "extra_dedup": ((0x08028DAC, 0x08018ACC, 64),),
+    },
+    "ad600bmii": {
+        # AD600BM II 为纯手动灯（无 TTL 模式，原厂 case 0xB9 走 default）；安全消费 0xE0..0xE5 记录状态且绝不改动手动功率
+        "p1_fn": 0x080168EC, "p1_hook": 0x08016908, "p1_orig8": bytes.fromhex("502801d098427ad1"),
+        "p2_fn": 0x08017FF8, "p2_hook": 0x08018014, "p2_orig8": bytes.fromhex("502801d098427ad1"),
+        "ttl": 0, "brand": 0, "grp_s": 0x20000F18, "grp_off": 0x0F,
+        "extra_dedup": ((0x0801EFA8, 0x0801DE34, 28),),
+        # lv_area_get_width 3x10B 重复副本 (0x080283C4..0x080283D8, 20 B) + 1 处字面量指针重定向 -> 0x080283BB
+        "extra_clusters": ((0x080283BA, 3, 10),),
+        "extra_ptrs": ((0x08023214, 0x080283C5, 0x080283BB),),
+    },
+}
+
+IT_NTTL_SPECS: dict[str, dict[str, int]] = {
+    "it30proc": {"fn": 0x0801B918, "sub": 0x0801B926, "b9": 0x0801BDB2, "done": 0x0801BE68, "rx_s": 0x200003D8, "cur_g": 0x200005BF, "ttl": 0x200005CF, "brand": 0x20000607},
+    "it30pron": {"fn": 0x0801B380, "sub": 0x0801B38E, "b9": 0x0801B7F4, "done": 0x0801B8AA, "rx_s": 0x20000394, "cur_g": 0x20000579, "ttl": 0x20000589, "brand": 0x200005C1},
+    "it30pros": {"fn": 0x0801B70C, "sub": 0x0801B71A, "b9": 0x0801BB80, "done": 0x0801BC36, "rx_s": 0x200003D8, "cur_g": 0x200005C1, "ttl": 0x200005D1, "brand": 0x20000609},
+    "it30prof": {"fn": 0x0801BC54, "sub": 0x0801BC62, "b9": 0x0801C0C8, "done": 0x0801C17E, "rx_s": 0x2000038C, "cur_g": 0x20000571, "ttl": 0x20000581, "brand": 0x200005BB},
+    "it30proo": {"fn": 0x0801B92C, "sub": 0x0801B93A, "b9": 0x0801BDA0, "done": 0x0801BE56, "rx_s": 0x200003D8, "cur_g": 0x200005B7, "ttl": 0x200005C7, "brand": 0x20000602},
+    "it30prol": {"fn": 0x0801B7BC, "sub": 0x0801B7CA, "b9": 0x0801BC10, "done": 0x0801BCC6, "rx_s": 0x200003D8, "cur_g": 0x200005C3, "ttl": 0x200005D3, "brand": 0x2000060B},
+    # iT32 叠加 T.hiery PR#3 基线后 16 组 ttl_arr 重定位至 STM32F4 CCM RAM 0x1000FF48
+    "it32":     {"fn": 0x080268FC, "sub": 0x0802690A, "b9": 0x08026D98, "done": 0x08026F04, "rx_s": 0x20000828, "cur_g": 0x20000B3B, "ttl": 0x1000FF48, "brand": 0x20000B87},
+    "it32_wz":  {"fn": 0x08026990, "sub": 0x0802699E, "b9": 0x08026E2C, "done": 0x08026F98, "rx_s": 0x20000828, "cur_g": 0x20000B3B, "ttl": 0x20000B4B, "brand": 0x20000B87},
+}
 
 # iT30 Pro 主控全 16 组 (A..F, 0..9) 独立翻页状态区（位于 EXT_RAM_BASE 下方 160 B，开机随 Reset 清零）
 TX16_RAM_BASE = 0x2001FEA0                  # 0x2001FEA0..0x2001FF3F (160 B)
@@ -167,6 +214,7 @@ IT_OPTIONS = [
         "filename_tag": {False: "notouch"},
         "desc": "主屏状态栏触控循环切换 STD / KEY / AR 抗重放（iT32 联动 X5），点击模式胶囊快捷循环 TTL/M/MULTI",
     },
+    dict(sl_nttl.OPT_NATIVE_TTL),
 ]
 
 
@@ -1885,11 +1933,13 @@ def _plan_proii_ext(
         return orig_data[_off(va):_off(va) + n]
 
     # 规划全部回收代码洞：dedup_fns + extra_dedup_caves + M91 (182B) + LVGL dup_clusters (+544B)
+    nttl = PROII_NTTL_SPECS.get(spec.device_id)
+    all_extra_dedups = list(ext.extra_dedup_caves) + (list(nttl["extra_dedup"]) if nttl is not None else [])
     shared_fn_va, shared_bias = ext.dedup_fns[-1]
     cave_chunks: list[tuple[int, int]] = []
     for fn_va, _bias in ext.dedup_fns[:-1]:
         cave_chunks.append((fn_va + 6, fn_va + ext.dedup_span))
-    for dup_va, keep_va, span in ext.extra_dedup_caves:
+    for dup_va, keep_va, span in all_extra_dedups:
         assert _fn_sem_equal(orig_data, dup_va, keep_va, span), (
             "重复函数 0x%08X 与 0x%08X (%d B) 非语义完全相同" % (dup_va, keep_va, span)
         )
@@ -1906,9 +1956,22 @@ def _plan_proii_ext(
         else:
             cave_chunks.append((ext.font1_orig_va - 0xD8, ext.font1_orig_va + 0x20))
     if ext.dup_clusters and orig_data is not None:
-        dup_redir, dup_caves = _find_dup_cluster_patches(orig_data, ext.dup_clusters)
+        # lv_area_copy 实际有 10 份连续完全相同副本（第 10 份零指针引用，额外释放 +18 B 连续洞）
+        eff_clusters = tuple(
+            (k, 10, st) if (nttl is not None and c == 9 and st == 18) else (k, c, st)
+            for k, c, st in ext.dup_clusters
+        )
+        if nttl is not None and nttl.get("extra_clusters"):
+            eff_clusters = eff_clusters + tuple(nttl["extra_clusters"])
+        dup_redir, dup_caves = _find_dup_cluster_patches(orig_data, eff_clusters)
         patches.extend(dup_redir)
         cave_chunks.extend(dup_caves)
+        if nttl is not None and nttl.get("extra_ptrs"):
+            for pva, pold, pnew in nttl["extra_ptrs"]:
+                patches.append((
+                    _off(pva), struct.pack("<I", pold), struct.pack("<I", pnew),
+                    "去重内联副本函数指针重定向 0x%08X: 0x%08X → 0x%08X" % (pva, pold, pnew),
+                ))
     assert len(cave_chunks) >= 4
 
     units: list[tuple[str, object]] = []
@@ -1943,6 +2006,72 @@ def _plan_proii_ext(
 
     units.append(("boot_init", u_boot))
     units.append(("shared_ttl", u_shared))
+
+    if nttl is not None:
+        def u_nttl_rx(a: _ThumbAsm, _s: dict[str, int]) -> None:
+            # 双路径 RF1/RF2 共享原厂 TTL 2.4G RF v1 (0xE0..0xE5) 组过滤+分发子程序
+            # 入参: r0=group, r1=key, r2=val, r3=my_group_wire
+            # 出参: r3=0 继续原厂 tbb（0xE5 匹配本灯组时同步置 brand=1 并改写 r1=0xB9 直通原厂 case 0xB9）; r3=1 干净退出
+            a.label("nttl_rx_check")
+            a.cmp_i(0, nttl_rx.GRP_ALL)
+            a.bcc16("eq", "nttl_grp_ok")
+            a.cmp_r(0, 3)
+            a.bcc16("ne", "nttl_ret_exit")
+            a.label("nttl_grp_ok")
+            a.mov_r(3, 1)
+            a.subs_i(3, nttl_rx.KEY_MIN)
+            a.cmp_i(3, nttl_rx.KEY_MAX - nttl_rx.KEY_MIN)
+            a.bcc16("hi", "nttl_ret_cont")
+            if nttl["brand"]:
+                a.push([4], lr=False)
+                a.ldr_lit(4, EXT_RAM_NTTL)
+                a.cmp_i(3, 1)
+                a.bcc16("ls", "nttl_st_idx")
+                a.cmp_i(3, nttl_rx.KEY_EFF - nttl_rx.KEY_MIN)
+                a.bcc16("ne", "nttl_pop_exit")
+                a.cmp_i(0, nttl_rx.GRP_ALL)
+                a.bcc16("eq", "nttl_e5_mask")
+                a.strb_i(2, 4, nttl_rx.NTTL_OFF_EFF)
+                a.ldr_lit(4, nttl["brand"])
+                a.movs(3, nttl_rx.STOCK_BRAND_8EV)
+                a.strb_i(3, 4, 0)
+                a.movs(1, nttl_rx.KEY_STOCK_TTL)
+                a.pop([4], pc=False)
+                a.label("nttl_ret_cont")
+                a.movs(3, 0)
+                a.bx_lr()
+                a.label("nttl_e5_mask")
+                a.strb_i(2, 4, nttl_rx.NTTL_OFF_MASK)
+                a.b16("nttl_pop_exit")
+                a.label("nttl_st_idx")
+                a.strb_idx(2, 4, 3)
+                a.label("nttl_pop_exit")
+                a.pop([4], pc=False)
+                a.label("nttl_ret_exit")
+                a.movs(3, 1)
+                a.bx_lr()
+            else:
+                # 纯手动灯 (AD600BM II): r4 在双路径入口与退出前均已压栈且死寄存器，零 push/pop 紧凑 44 B
+                a.ldr_lit(4, EXT_RAM_NTTL)
+                a.cmp_i(3, 1)
+                a.bcc16("ls", "nttl_st_idx")
+                a.cmp_i(3, nttl_rx.KEY_EFF - nttl_rx.KEY_MIN)
+                a.bcc16("ne", "nttl_ret_exit")
+                a.cmp_i(0, nttl_rx.GRP_ALL)
+                a.raw(bytes.fromhex("0cbf"))  # ite eq
+                a.strb_i(2, 4, nttl_rx.NTTL_OFF_MASK)
+                a.strb_i(2, 4, nttl_rx.NTTL_OFF_EFF)
+                a.b16("nttl_ret_exit")
+                a.label("nttl_st_idx")
+                a.strb_idx(2, 4, 3)
+                a.label("nttl_ret_exit")
+                a.movs(3, 1)
+                a.bx_lr()
+                a.label("nttl_ret_cont")
+                a.movs(3, 0)
+                a.bx_lr()
+
+        units.append(("nttl_rx", u_nttl_rx))
 
     # --- A) 核心 RF1/RF2 即时生效轮询（含抗重放模式切档联动重配 CC2500） ---
     def u_rf2_poll(a: _ThumbAsm, _s: dict[str, int]) -> None:
@@ -3252,6 +3381,30 @@ def _plan_proii_ext(
                     pick_score = slack
                     pick_idx = idx
             if pick_idx < 0:
+                # 确定性单单元腾挪回退：将某洞内一个已装单元迁至其余有余量的洞，为当前单元腾出连续空间
+                relocated = False
+                for bi in range(len(cave_chunks)):
+                    c_si, c_ei = cave_chunks[bi]
+                    for u_idx in range(len(cand_bins[bi])):
+                        moved = cand_bins[bi][u_idx]
+                        trial_i = cand_bins[bi][:u_idx] + cand_bins[bi][u_idx + 1:] + [(nm, fn)]
+                        if _trial_size(c_si, c_ei, trial_i) is None:
+                            continue
+                        for bj in range(len(cave_chunks)):
+                            if bj == bi:
+                                continue
+                            c_sj, c_ej = cave_chunks[bj]
+                            if _trial_size(c_sj, c_ej, cand_bins[bj] + [moved]) is not None:
+                                cand_bins[bi] = trial_i
+                                cand_bins[bj].append(moved)
+                                relocated = True
+                                break
+                        if relocated:
+                            break
+                    if relocated:
+                        break
+                if relocated:
+                    continue
                 last_err = "%s 增强代码洞总容量不足：单元 %s (%d B) 无法装入 %d 个洞" % (
                     spec.device_id, nm, _sz, len(cave_chunks)
                 )
@@ -3299,11 +3452,21 @@ def _plan_proii_ext(
             _off(fn_va), orig_at(fn_va, 6), stub,
             "脉冲函数 0x%08X 去重桩 (bias=0x%02X → shared_entry 0x%08X)" % (fn_va, bias, syms["shared_entry"]),
         ))
-    for dup_va, keep_va, span in ext.extra_dedup_caves:
+    for dup_va, keep_va, span in all_extra_dedups:
         patches.append((
             _off(dup_va), orig_at(dup_va, 4), t32_bw(dup_va, keep_va),
             "完全相同重复函数 0x%08X 去重跳转 → 0x%08X (释放 %d B 洞)" % (dup_va, keep_va, span - 4),
         ))
+    if nttl is not None:
+        for p_lbl, hva, orig8 in (
+            ("RF1", nttl["p1_hook"], nttl["p1_orig8"]),
+            ("RF2", nttl["p2_hook"], nttl["p2_orig8"]),
+        ):
+            hook8 = t32_bl(hva, syms["nttl_rx_check"]) + b"\x00\x2b" + orig8[6:8]
+            patches.append((
+                _off(hva), orig8, hook8,
+                "多品牌原厂 TTL 2.4G RF v1 (0xE0..0xE5) %s 接收挂钩 @ 0x%08X" % (p_lbl, hva),
+            ))
     # 共享主体内 TTL bias 挂钩
     ttl_hook = t32_bl(ext.dedup_ttl_cmp_va, syms["ttl_bias_helper"]) + _nop_pad(4)
     patches.append((
@@ -5904,6 +6067,44 @@ def _plan_it_ext(
         for ch in "ABCDEF0123456789":
             a.raw(ch.encode("ascii") + b"\x00")
 
+    # 多品牌原厂 TTL 2.4G RF v1 (0xE0..0xE5) 统一接收钩子（复用主 0xFF 洞，零触碰热靴区）
+    it_nttl = IT_NTTL_SPECS.get(spec.device_id)
+    if it_nttl is not None:
+        a.align(2)
+        a.label("cave_nttl_rx")
+        a.cmp_i(1, nttl_rx.KEY_MIN)
+        a.bcc16("lo", "nttl_stock")
+        a.cmp_i(1, nttl_rx.KEY_MAX)
+        a.bcc16("hi", "nttl_stock")
+        a.ldr_lit(3, EXT_RAM_NTTL)
+        a.cmp_i(1, nttl_rx.KEY_HDR)
+        a.bcc16("ne", "nttl_chk_e1")
+        a.strb_i(2, 3, nttl_rx.NTTL_OFF_HDR)
+        a.b(it_nttl["done"])
+        a.label("nttl_chk_e1")
+        a.cmp_i(1, nttl_rx.KEY_WIRE)
+        a.bcc16("ne", "nttl_chk_e5")
+        a.strb_i(2, 3, nttl_rx.NTTL_OFF_WIRE)
+        a.b(it_nttl["done"])
+        a.label("nttl_chk_e5")
+        a.cmp_i(1, nttl_rx.KEY_EFF)
+        a.bcc16("ne", "nttl_done")
+        a.cmp_i(0, nttl_rx.GRP_ALL)
+        a.bcc16("ne", "nttl_e5_pwr")
+        a.strb_i(2, 3, nttl_rx.NTTL_OFF_MASK)
+        a.b(it_nttl["done"])
+        a.label("nttl_e5_pwr")
+        a.strb_i(2, 3, nttl_rx.NTTL_OFF_EFF)
+        a.ldr_lit(0, it_nttl["brand"])
+        a.movs(1, nttl_rx.STOCK_BRAND_8EV)
+        a.strb_i(1, 0, 0)
+        a.b(it_nttl["b9"])
+        a.label("nttl_done")
+        a.b(it_nttl["done"])
+        a.label("nttl_stock")
+        a.raw(bytes.fromhex("a1f1b000"))  # sub.w r0, r1, #0xb0
+        a.b(it_nttl["sub"] + 4)
+
     ext_blob, syms = a.build()
     if lv_is_valid_va:
         syms["lv_is_valid_va"] = lv_is_valid_va
@@ -5954,6 +6155,12 @@ def _plan_it_ext(
         _off(ext.ext_cave_va), b"\xff" * len(ext_blob), ext_blob,
         "空闲 0xFF 代码洞 0x%08X 写入全功能增强机器码 %d B" % (ext.ext_cave_va, len(ext_blob)),
     ))
+    if it_nttl is not None:
+        patches.append((
+            _off(it_nttl["sub"]), bytes.fromhex("a1f1b000"),
+            t32_bw(it_nttl["sub"], syms["cave_nttl_rx"]),
+            "多品牌原厂 TTL 2.4G RF v1 (0xE0..0xE5) 统一接收钩子 @ 0x%08X" % it_nttl["sub"],
+        ))
     # Reset_Handler 启动清零 (96 B)
     patches.append((
         _off(ext.reset_main_lit_va),
@@ -6472,6 +6679,13 @@ def _plan_it(
         ))
 
     patches.extend(ext_patches)
+
+    if (opts or {}).get("native_ttl", False) and sl_nttl.is_supported(spec.device_id):
+        nttl_entries, nttl_labels = sl_nttl.plan_patches(spec.device_id, BASE)
+        for va, orig, new, desc in nttl_entries:
+            patches.append((_off(va), orig, new, desc))
+        addrs.update(nttl_labels)
+
     return patches, addrs
 
 
@@ -7402,7 +7616,65 @@ def _verify_proii_ext(
             % (spwm_got[0], want_spwm, supp_after, tgt_after),
         )
 
-    # 4) 安全禁改锚点检查
+    # 4) 多品牌原厂 TTL 2.4G RF v1 (0xE0..0xE5) 双路径 RF1/RF2 真机器码验证
+    nttl = PROII_NTTL_SPECS.get(spec.device_id)
+    if nttl is not None:
+        def run_proii_rx(fn_va: int, grp: int, key_b: int, val_b: int, init_ttl: int = 0x77, init_brand: int = 2) -> tuple[int, int, bytes]:
+            u, sent, _ = _make_uc(payload, flash_size=0x00080000)
+            u.mem_write(nttl["grp_s"] + nttl["grp_off"], b"\x00")  # 本灯 Group A (idx 0 -> wire 0x0A)
+            if nttl["ttl"]:
+                u.mem_write(nttl["ttl"], bytes([init_ttl]))
+            if nttl["brand"]:
+                u.mem_write(nttl["brand"], bytes([init_brand]))
+            u.reg_write(UC_ARM_REG_R0, grp)
+            u.reg_write(UC_ARM_REG_R1, key_b)
+            u.reg_write(UC_ARM_REG_R2, val_b)
+            u.emu_start(fn_va | 1, sent, count=400)
+            ttl_v = u.mem_read(nttl["ttl"], 1)[0] if nttl["ttl"] else 0
+            br_v = u.mem_read(nttl["brand"], 1)[0] if nttl["brand"] else 0
+            return ttl_v, br_v, bytes(u.mem_read(EXT_RAM_NTTL, 4))
+
+        nttl_ok = True
+        for p_fn in (nttl["p1_fn"], nttl["p2_fn"]):
+            # (a) 0xE0 6 品牌 + HSS 会话头
+            for hdr in nttl_rx.TEST_BRAND_HDRS + nttl_rx.TEST_BRAND_HDRS_HSS:
+                tv, bv, st = run_proii_rx(p_fn, nttl_rx.GRP_ALL, nttl_rx.KEY_HDR, hdr)
+                if st[0] != hdr or (nttl["ttl"] and tv != 0x77) or (nttl["brand"] and bv != 2):
+                    nttl_ok = False
+            # (b) 0xE1..0xE4 线码/遥测安全消费
+            for g_b, k_b, v_b in nttl_rx.TEST_TELEMETRY_FRAMES:
+                tv, bv, st = run_proii_rx(p_fn, g_b, k_b, v_b)
+                if (k_b == nttl_rx.KEY_WIRE and st[1] != v_b) or (nttl["ttl"] and tv != 0x77) or (nttl["brand"] and bv != 2):
+                    nttl_ok = False
+            # (c) 0xE5 group=0x50 预闪掩码不覆写功率
+            tv, bv, st = run_proii_rx(p_fn, nttl_rx.GRP_ALL, nttl_rx.KEY_EFF, nttl_rx.TEST_PREFLASH_MASK)
+            if st[2] != nttl_rx.TEST_PREFLASH_MASK or st[3] != 0 or (nttl["ttl"] and tv != 0x77) or (nttl["brand"] and bv != 2):
+                nttl_ok = False
+            # (d) 0xE5 组不匹配 (Group B = 0x0B) 拦截不写入
+            tv, bv, st = run_proii_rx(p_fn, 0x0B, nttl_rx.KEY_EFF, 0xB8)
+            if st != b"\x00\x00\x00\x00" or (nttl["ttl"] and tv != 0x77) or (nttl["brand"] and bv != 2):
+                nttl_ok = False
+            # (e) 0xE5 匹配本灯组 (Group A = 0x0A) 有效能量写入（含 0x58=1/8192 无截断）
+            for eff in nttl_rx.TEST_EFF_B0S:
+                tv, bv, st = run_proii_rx(p_fn, 0x0A, nttl_rx.KEY_EFF, eff)
+                if st[3] != eff:
+                    nttl_ok = False
+                if nttl["ttl"] and (tv != eff or bv != nttl_rx.STOCK_BRAND_8EV):
+                    nttl_ok = False
+            # (f) 原厂 0xB9 回归兼容（保持原 brand 与 NTTL 状态不动）
+            for b9v in nttl_rx.TEST_STOCK_B9_VALS:
+                tv, bv, st = run_proii_rx(p_fn, 0x0A, nttl_rx.KEY_STOCK_TTL, b9v, init_brand=2)
+                if st != b"\x00\x00\x00\x00":
+                    nttl_ok = False
+                if nttl["ttl"] and (tv != b9v or bv != 2):
+                    nttl_ok = False
+        check(
+            nttl_ok,
+            "Unicorn 多品牌原厂 TTL 2.4G RF v1 (0xE0..0xE5) RF1/RF2 双路径: 6品牌+HSS/遥测/掩码/0xE5(0xB8,0x98,0x58)/0xB9回归全通过%s"
+            % ("" if nttl["ttl"] else "（纯手动灯安全消费）"),
+        )
+
+    # 5) 安全禁改锚点检查
     for ava, aorig, adesc in ext.untouched_anchors:
         check(
             payload[_off(ava):_off(ava) + len(aorig)] == aorig,
@@ -8652,6 +8924,57 @@ def _verify_it_ext(
             % (rx_mul_ok, rx_m_ok, rx_grp_ok),
         )
 
+    # 9) 多品牌原厂 TTL 2.4G RF v1 (0xE0..0xE5) 真机器码验证
+    it_nttl = IT_NTTL_SPECS.get(spec.device_id)
+    if it_nttl is not None:
+        def run_it_rx(grp: int, key_b: int, val_b: int, init_ttl: int = 0x77, init_brand: int = 2) -> tuple[int, int, int, bytes]:
+            u, sent, _ = _make_uc(payload, flash_size=0x00100000)
+            if 0x10000000 <= it_nttl["ttl"] < 0x10010000:
+                u.mem_map(0x10000000, 0x00010000)         # STM32F4 CCM RAM (iT32 PR#3 16组表)
+            u.mem_write(it_nttl["rx_s"] + 2, b"\x0a")     # 本灯组 wire = 0x0A (Group A)
+            u.mem_write(it_nttl["rx_s"] + 7, b"\x00")     # unknown-cmd 告警标志清零
+            u.mem_write(it_nttl["cur_g"], b"\x00")        # cur_grp = 0
+            u.mem_write(it_nttl["ttl"], bytes([init_ttl]))
+            u.mem_write(it_nttl["brand"], bytes([init_brand]))
+            u.reg_write(UC_ARM_REG_R0, grp)
+            u.reg_write(UC_ARM_REG_R1, key_b)
+            u.reg_write(UC_ARM_REG_R2, val_b)
+            u.emu_start(it_nttl["fn"] | 1, sent, count=400)
+            return (
+                u.mem_read(it_nttl["ttl"], 1)[0],
+                u.mem_read(it_nttl["brand"], 1)[0],
+                u.mem_read(it_nttl["rx_s"] + 7, 1)[0],
+                bytes(u.mem_read(EXT_RAM_NTTL, 4)),
+            )
+
+        nttl_ok = True
+        for hdr in nttl_rx.TEST_BRAND_HDRS + nttl_rx.TEST_BRAND_HDRS_HSS:
+            tv, bv, errf, st = run_it_rx(nttl_rx.GRP_ALL, nttl_rx.KEY_HDR, hdr)
+            if st[0] != hdr or tv != 0x77 or bv != 2 or errf != 0:
+                nttl_ok = False
+        for g_b, k_b, v_b in nttl_rx.TEST_TELEMETRY_FRAMES:
+            tv, bv, errf, st = run_it_rx(g_b, k_b, v_b)
+            if (k_b == nttl_rx.KEY_WIRE and st[1] != v_b) or tv != 0x77 or bv != 2 or errf != 0:
+                nttl_ok = False
+        tv, bv, errf, st = run_it_rx(nttl_rx.GRP_ALL, nttl_rx.KEY_EFF, nttl_rx.TEST_PREFLASH_MASK)
+        if st[2] != nttl_rx.TEST_PREFLASH_MASK or st[3] != 0 or tv != 0x77 or bv != 2 or errf != 0:
+            nttl_ok = False
+        tv, bv, errf, st = run_it_rx(0x0B, nttl_rx.KEY_EFF, 0xB8)
+        if st != b"\x00\x00\x00\x00" or tv != 0x77 or bv != 2 or errf != 0:
+            nttl_ok = False
+        for eff in nttl_rx.TEST_EFF_B0S:
+            tv, bv, errf, st = run_it_rx(0x0A, nttl_rx.KEY_EFF, eff)
+            if st[3] != eff or tv != eff or bv != nttl_rx.STOCK_BRAND_8EV or errf != 0:
+                nttl_ok = False
+        for b9v in nttl_rx.TEST_STOCK_B9_VALS:
+            tv, bv, errf, st = run_it_rx(0x0A, nttl_rx.KEY_STOCK_TTL, b9v, init_brand=2)
+            if st != b"\x00\x00\x00\x00" or tv != b9v or bv != 2 or errf != 0:
+                nttl_ok = False
+        check(
+            nttl_ok,
+            "Unicorn 多品牌原厂 TTL 2.4G RF v1 (0xE0..0xE5): 6品牌+HSS/遥测零错标/掩码/0xE5(0xB8,0x98,0x58)/0xB9回归全通过",
+        )
+
 
 def verify_spec(
     spec: ProIIStudioSpec | IT30ProSpec,
@@ -8696,7 +9019,15 @@ def verify_spec(
         allowed.update(range(foff, foff + len(new)))
     check(all_bytes_ok, "全部 %d 处补丁点静态字节精确匹配（共 %d B 区间）" % (len(patches), len(allowed)))
 
-    # 2) 与本地原厂镜像逐字节 diff 检查
+    # 2) 还原原厂镜像 SHA-256 闭环自证 + 本地原厂镜像逐字节 diff 检查
+    unpatched = bytearray(payload)
+    for foff, orig, _new, _desc in patches:
+        unpatched[foff:foff + len(orig)] = orig
+    want_pl_sha = spec.file_sha256 if isinstance(spec, ProIIStudioSpec) else spec.payload_sha256
+    check(
+        hashlib.sha256(unpatched).hexdigest() == want_pl_sha,
+        "还原补丁区后与原厂 payload sha256 完全一致（100%% 可逆无越界改动）",
+    )
     if orig_file is None:
         check(True, "提示: 本地未放置原厂固件 %s，跳过逐字节 diff 校验" % device_info["image"])
     else:
@@ -8844,4 +9175,11 @@ def verify_spec(
         )
 
     _verify_it_ext(payload, spec, key, norm_opts, syms, check)
+
+    if sl_nttl.is_supported(spec.device_id):
+        sl_nttl.verify_unicorn(
+            spec.device_id, payload, BASE, check,
+            enabled=bool(norm_opts.get("native_ttl", False)),
+        )
+
     return res

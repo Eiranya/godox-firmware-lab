@@ -1,4 +1,4 @@
-package com.godox.x3floatingtrigger
+package io.github.shengmojiaogexing.openflashtrigger
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals

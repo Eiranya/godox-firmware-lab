@@ -8,9 +8,9 @@
 1. CRC-8/MAXIM-DOW（Dallas/Maxim 1-Wire CRC-8）
    - 参数：poly=0x31（反射 0x8C），init=0x00，refin=True，refout=True，xorout=0x00
    - 用途：
-     * 神牛 X3 Pro USART2 0xF0 帧（原厂 STM32U5 Flash 0x080B2074 @ C_v1.22 256B 查表实证）
-     * 神牛 BLE Mesh 常亮灯 V2/V3 应用层帧（Godox Light 4.x / Telink 0x0211:0x0000）
-     * 神牛引闪器非 Mesh BLE GATT 0xFEC0 控制帧（Godox Flash 1.3.3）
+     * 神牛 X3 Pro USART2 0xF0 帧（通信协议实测校验）
+     * 兼容 BLE Mesh 常亮灯 V2/V3 应用层帧（Telink 0x0211:0x0000）
+     * 兼容引闪器非 Mesh BLE GATT 0xFEC0 控制帧
    - 标准向量：crc8_maxim(b"123456789") == 0xA1
 
 2. CRC-16/XMODEM

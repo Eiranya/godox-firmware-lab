@@ -1,4 +1,4 @@
-package com.godox.x3floatingtrigger
+package io.github.shengmojiaogexing.openflashtrigger
 
 import android.annotation.SuppressLint
 import android.app.AlertDialog
@@ -34,7 +34,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * 幻梦 AI 修图工作台 v2.1.0（100% Android 原生 Kotlin · 零 H5 / 零 WebView · 完整复刻幻梦主界面与主逻辑）
+ * 幻梦 AI 修图工作台 v2.1.0（100% Android 原生 Kotlin · 零 H5 / 零 WebView · 合并自作者自有项目模块）
  * - 左侧固定导航栏（生成 / 画廊 / 记录 / 设置 / 引闪 / 返回）
  * - 主工作区完全沿用幻梦 AI 卡片顺序与交互：
  *   画布舞台（长按原图对比）-> 渲染 + 张数(1~4) -> 提示词 + 分组/预设(完整 yushe.json + 自定义保存/删除)
@@ -269,7 +269,7 @@ class AiRetouchActivity : AppCompatActivity() {
     }
 
     // =========================================================================
-    // TAB 1: 生成（完整复刻幻梦 #img2img 卡片顺序与交互）
+    // TAB 1: 生成（幻梦 #img2img 卡片顺序与交互）
     // =========================================================================
     @SuppressLint("ClickableViewAccessibility")
     private fun buildImg2ImgTab(): View {
@@ -1363,7 +1363,7 @@ class AiRetouchActivity : AppCompatActivity() {
         worker.execute {
             val ok = AiRetouchClient.saveBitmapToGallery(this, bmp)
             runOnUiThread {
-                Toast.makeText(this, if (ok) "已保存到 Pictures/GodoxAI" else "保存失败", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, if (ok) "已保存到 Pictures/OpenFlashAI" else "保存失败", Toast.LENGTH_SHORT).show()
             }
         }
     }

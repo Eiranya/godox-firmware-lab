@@ -1,14 +1,16 @@
 # -*- coding: utf-8 -*-
-"""Godox X3 Pro-C（Canon 热靴）引闪器 V1.22 —— 私有密钥 + 独立 KEY Mode + 抗重放 + 常亮灯专业引擎补丁模块。
+"""Godox X3 Pro-C（Canon 卡口）引闪器 V1.22 —— 私有密钥 + 独立 KEY Mode + 抗重放 + 常亮灯专业引擎 + 精准线性 TTL 双 MCU 补丁模块。
 
-基于 `keypatch/families/x3pro_family.py`：
+基于 `keypatch/families/x3pro_family.py` 与 `keypatch/x3pro_native_ttl.py`：
 - 100% 保留原厂「引闪距离 / Trigger Dist」（0-30m / 1-100m 与原厂 PA 功率控制）；
-- 设置页新增独立第 15 项「锁频模式 / KEY Mode」（cid=17, y=1422, spacer=1514），
-  页面内提供 KEY ON / KEY OFF 与独立「抗重放:关/开 (Anti-Replay: OFF/ON)」开关，
-  持久化存于 0x20000D38 224B 环形区尾部 0x20000E14..0x20000E17，并与长按 PA6 ≈1.5s 实时同步；
+- 设置页新增独立第 15 项「锁频模式 / KEY Mode」（cid=17, y=1422）与独立第 16 项「TTL协议 / TTL Protocol」（cid=18, y=1522, spacer=1614），
+  KEY 页提供 KEY ON / KEY OFF 与独立「抗重放:关/开 (Anti-Replay: OFF/ON)」开关（持久化存于 0x20000E14..0x20000E17），
+  TTL 页提供「标准原版协议 / 精准线性协议 (Stock TTL / Direct EV TTL)」实时切换（持久化存于 0x20000E11 并异步热推 0xA0）；
 - 开启抗重放后发射 12B SPECK-64/128 滚动码 + 32-bit MAC + CC2500 硬件白化 + 密钥频偏 + 严格纯单发；
-- 机内版本号升级为 `v9.1.2`，1/1024 与 10.1 动态切换 Font[16] 彻底消除越界裁切；
-- 注入区 `0x081C0000..0x081C6000` 严格 < `0x081D0000`，与 `x3pro_led_prog` 四合一引擎 0 字节重叠。
+- 机内版本号升级为 `v9.1.2`，1/1024..1/8192 与 1.1/1..1.3/1 动态切换 Font[16] 彻底消除越界裁切；
+- 内存严格分区零重叠：keypatch `0x081C0000..0x081C5FFF`、led_prog `0x081D0000..0x081E7FFF`、
+  native_ttl 主控引擎 `0x081E8000..0x081EBFFF`、Shadow Flash 保护区 `0x081EC000..0x081F3FFF`（0 差异）、
+  内嵌热靴 STM32F0 `0x081F4000+`（开机自动 IAP 同步热靴）。
 """
 from __future__ import annotations
 

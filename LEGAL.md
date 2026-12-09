@@ -83,9 +83,10 @@
 
 ## 6. 联系方式与下架流程
 
-### 联络邮箱
+### 联络方式
 
-**[2243511192@qq.com](mailto:2243511192@qq.com)**
+- **GitHub Issue / 权利人通知入口**：[提交 Rights Holder Notice Issue](https://github.com/shengmojiaogexing/godox-firmware-lab/issues/new)
+- **维护者 GitHub 邮箱**：`54169606+shengmojiaogexing@users.noreply.github.com`
 
 ### 我们承诺的响应时效
 

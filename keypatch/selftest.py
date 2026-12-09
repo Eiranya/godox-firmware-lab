@@ -48,7 +48,8 @@ def lead_cross_check(device_id: str, patched: bytes, key: int) -> list[tuple[boo
       * x3c v2/v3：双发语义，由 devices/x3c.py 的 verify 覆盖，这里跳过。
   * x3pros：ID=99 双发语义，由 devices/x3pros.py 的 verify 覆盖，这里跳过。
     """
-    sys.path.insert(0, os.path.join(HERE, "dev", "lead"))
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)
     try:
         from call_harness import DEVICES, run
     except Exception as e:  # noqa: BLE001

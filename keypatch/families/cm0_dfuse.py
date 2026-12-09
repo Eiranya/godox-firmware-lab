@@ -48,6 +48,7 @@ if _KEYPATCH_DIR not in sys.path:
     sys.path.insert(0, _KEYPATCH_DIR)
 
 import antireplay as ar_mod  # noqa: E402
+import cm0_dfuse_native_ttl as native_ttl_mod  # noqa: E402
 import common  # noqa: E402
 import dfuse   # noqa: E402
 
@@ -1463,6 +1464,11 @@ def collect_regions(spec: ModelSpec, key: int, norm_opts: dict) -> list[tuple[in
     if spec.extra_patches_fn is not None:
         regions.extend(spec.extra_patches_fn(spec, norm_opts))
 
+    # 6) 17 款单 MCU 原厂品牌 TTL 协议升级（XPro×5 + TT350×5 + V350×5，默认开启）
+    dev_id = spec.device.get("id", "")
+    if dev_id in native_ttl_mod.SUPPORTED_MODELS and bool(norm_opts.get("native_ttl", True)):
+        regions.extend(native_ttl_mod.build_native_ttl_patches(dev_id, norm_opts))
+
     return regions
 
 
@@ -1806,6 +1812,12 @@ def verify_model(spec: ModelSpec, patched: bytes, key: int,
         return results
 
     payload = info["payload"]
+    dev_id = spec.device.get("id", "")
+    if (
+        dev_id in native_ttl_mod.SUPPORTED_MODELS
+        and (options is None or "native_ttl" not in options)
+    ):
+        norm_opts["native_ttl"] = native_ttl_mod.detect_native_ttl(dev_id, payload)
     regions = collect_regions(spec, key, norm_opts)
 
     # 2) 逐区域静态字节比对 + 边界 + 字面量池校验
@@ -1991,6 +2003,11 @@ def verify_model(spec: ModelSpec, patched: bytes, key: int,
     if spec.extra_verify_fn is not None:
         results.extend(spec.extra_verify_fn(spec, payload, restored_pay_bytes, key, norm_opts))
 
+    # 4i) 原厂品牌 TTL 协议升级 Unicorn A/B 与 0xE0..0xE5 收发实测（支持 True/False 双模式）
+    dev_id = spec.device.get("id", "")
+    if dev_id in native_ttl_mod.SUPPORTED_MODELS:
+        results.extend(native_ttl_mod.verify_native_ttl(dev_id, payload, restored_pay_bytes, norm_opts))
+
     return results
 
 
@@ -2173,6 +2190,7 @@ TT350_OPTIONS = [
     },
     ar_mod.ANTI_REPLAY_OPTION,
     TX_ID_ENUM_OPTION,
+    native_ttl_mod.NATIVE_TTL_OPTION,
 ]
 
 
@@ -4237,6 +4255,7 @@ XPRO_OPTIONS = [
         "description": "在 1/1 (0x00) 之上新增独立 1.1/1 (0xFE) 档位（严格 1/2+0.9 <-> 1/1 <-> 1.1/1），每组独立存储与 0xA9 发射 RF 0xFE",
         "filename_tag": {False: "no11"},
     },
+    native_ttl_mod.NATIVE_TTL_OPTION,
 ]
 
 

@@ -1,23 +1,23 @@
 # -*- coding: utf-8 -*-
-"""Godox X3-C 佳能原厂级 E-TTL II 协议重写引擎（双 MCU：AT32F435 主控 + STM32F0 热靴协处理器）。
+"""X3-C 精准线性 TTL 协议引擎（双 MCU：AT32F435 主控 + STM32F0 热靴协处理器）。
 
 规范文档见 docs/CANON_NATIVE_TTL_PROTOCOL.md。
 
 核心特性（机内「设置 -> TTL协议 / TTL Proto」可实时切换，掉电持久记忆）：
-1. **双协议零侵入切换（Godox 原版协议 vs Canon 佳能原厂协议）**：
+1. **双协议零侵入切换（标准原版协议 vs 精准线性协议）**：
    - 持久化状态字节：`save_shadow_ram + 0x6F` = ``0x20000DF3``（原厂 0 引用，随 ``save_wrap()`` 写入原生 Flash ``0x080F7800``）；
-   - ``0``（及未写态 ``0xFF``）= **神牛原版协议**：热靴 MCU 与主控 100% 走原厂 ``0xB6`` / ``0xB9`` / 原厂 TCM，完全兼容未改机神牛灯；
-   - ``1`` = **佳能原厂协议**：热靴与主控同步切换至全新 Canon E-TTL II Native 引擎，并通过 ``0xD0``/``0xA0`` 空闲字节 8 实时同步至热靴 RAM ``0x2000011F``。
+   - ``0``（及未写态 ``0xFF``）= **标准原版协议**：热靴 MCU 与主控 100% 走默认 ``0xB6`` / ``0xB9`` / 默认 TCM，完全兼容未改机灯具；
+   - ``1`` = **精准线性协议**：热靴与主控同步切换至 8 units/EV Direct EV TTL 引擎，并通过 ``0xD0``/``0xA0`` 空闲字节 8 实时同步至热靴 RAM ``0x2000011F``。
 2. **热靴 MCU（STM32F0 Cortex-M0，内嵌于主固件 ``0x080F8000`` / 文件偏移 ``0x0F3800``）**：
    - 仅占热靴尾部 128 B 原生空白区 ``0x08007D9C..0x08007E1B``（文件总长 ``1,021,468 B`` 严格不变）；
-   - 佳能模式下彻底绕过全部神牛机身 ID 偏置魔改（``0x09/-0x0B``, ``0x1B/-8``, ``0x11/0x21/-5``, ``0x39/+2``, ``0x36+HSS/-0x0D``）与 8-bit 下溢回绕爆闪缺陷，将完整 23 字节原始佳能热靴物理量（``cam_fec_applied`` / ``mode_sync`` / 5 组模式 / 5 组 APEX-8 FEC / ``b4_state`` / 5 组原始 ``raw_b0`` / 5 组 ``pre_ref``）封装为 25 字节 SPI1 ``0xBA`` 遥测帧直推主控；
+   - 精准线性模式下绕过非必要机身 ID 经验偏置与 8-bit 下溢回绕缺陷，将完整 23 字节热靴通信物理量（``cam_fec_applied`` / ``mode_sync`` / 5 组模式 / 5 组 APEX-8 FEC / ``b4_state`` / 5 组原始 ``raw_b0`` / 5 组 ``pre_ref``）封装为 25 字节 SPI1 ``0xBA`` 遥测帧直推主控；
    - 主控开机自动校验 ``0x080F8000..0x080FFFFF`` 累加和并自动升级物理热靴 MCU，无需额外刷写工具。
 3. **主控 MCU（AT32F435 Cortex-M4F，代码洞 ``0x080ED000..0x080EDFFF``，4 KiB 原生全 0xFF 0 引用）**：
-   - **佳能原厂级 2.4G RF 私有协议 v1（``0xE0..0xE5``）**：全部经 ``send_property`` 发送，天然继承 ``KEY ^ eff_id`` 双发与 12B SPECK 抗重放加密；
-   - **32-bit 有符号饱和 E-TTL II 方程**：``eff_b0 = clamp(raw_b0 + (0xA0 - pre_ref) - (cam_fec ? 0 : sx8(fec)), 0, 255)``，彻底消除低档负 FEC 下溢爆闪与高档正 FEC 上溢黑屏；
-   - **修复原厂 HSS 预闪 OOB 越界缺陷**：``0xB1`` 预闪处理先剥离 bit 7（HSS 标志）再判组号，支持全部 A..E 多组独立顺序预闪与 Gr 混合模式；
-   - **精确线性 TCM 转换（``1/1..1/8192``）**：绕过原厂经验灯头偏移表与 ``1/256`` 截断，按 8 units/EV -> 10 units/EV 精确换算并支持 0.1 EV / 0.3 EV 步进；
-   - **机内 AMOLED 切换页（Page 17，「TTL协议 / TTL Proto」）**：内嵌 7 个 4bpp 抗锯齿缺失中文字形（佳/协/原/牛/神/能/议，fallback -> 原厂 ``font_cn``），零豆腐块，点击即时保存并热推 ``0xA0`` 生效。
+   - **Direct EV 2.4G RF 扩展帧 v1（``0xE0..0xE5``）**：全部经 ``send_property`` 发送，天然继承 ``KEY ^ eff_id`` 双发与 12B SPECK 抗重放加密；
+   - **32-bit 有符号饱和 APEX-8 线性方程**：``eff_b0 = clamp(raw_b0 + (0xA0 - pre_ref) - (cam_fec ? 0 : sx8(fec)), 0, 255)``，彻底消除低档负 FEC 下溢爆闪与高档正 FEC 上溢黑屏；
+   - **修复 HSS 预闪 OOB 越界缺陷**：``0xB1`` 预闪处理先剥离 bit 7（HSS 标志）再判组号，支持全部 A..E 多组独立顺序预闪与 Gr 混合模式；
+   - **精确线性 TCM 转换（``1/1..1/8192``）**：绕过经验灯头偏移表与 ``1/256`` 截断，按 8 units/EV -> 10 units/EV 精确换算并支持 0.1 EV / 0.3 EV 步进；
+   - **机内 AMOLED 切换页（Page 17，「TTL协议 / TTL Proto」）**：内嵌 7 个 4bpp 抗锯齿缺失中文字形（准/协/原/性/标/精/议，fallback -> 原厂 ``font_cn``），零豆腐块，点击即时保存并异步热推 ``0xA0`` 生效。
 """
 from __future__ import annotations
 
@@ -31,23 +31,26 @@ import zlib
 MAIN_BASE = 0x08004800
 CTTL_INJ_BASE = 0x080ED000
 CTTL_INJ_SIZE = 0x1000              # 4 KiB 原生全 0xFF、0 引用代码洞
+CTTL_FONT_BASE = 0x080F0780
+CTTL_FONT_SIZE = 0x0880             # 2,176 B (0x080F0780..0x080F0FFF 原生全 0xFF 0 引用，紧随预设字库 0x080F0000..0x080F077F)
 
 # 持久化开关字节：save_shadow_ram(0x20000D84) + 0x6F = 0x20000DF3
 SAVE_SHADOW_CTTL_OFFSET = 0x6F
-CTTL_PROTO_RAM = 0x20000DF3         # 0 = Godox 原版协议 (默认), 1 = Canon 佳能原厂协议
+CTTL_PROTO_RAM = 0x20000DF3         # 0 = 标准原版协议 (默认), 1 = 精准线性协议 (Direct EV TTL)
 
-# 易失 RAM 状态区（0x20001150..0x2000117F，48 B，原厂 0 引用，位于 x3_preset 之后）
-CTTL_STATE_RAM = 0x20001150
-# Layout inside CTTL_STATE_RAM (48 B):
+# 易失 RAM 状态区（0x2005FC00..0x2005FC7F，128 B，位于 __scatterload ZI 与 lv_mem 堆 0x20047800..0x2005FBFF 之上，
+# 严格低于 384 KB SRAM 边界 0x20060000，彻底避开 0x20001148..0x2000115B LVGL lv_indev_data_t 覆盖冲突）
+CTTL_STATE_RAM = 0x2005FC00
+# Layout inside CTTL_STATE_RAM (128 B):
 #   +0x00: btn_back (u32)
 #   +0x04: btn_godox (u32)
 #   +0x08: btn_canon (u32)
 #   +0x0C: lbl_status (u32)
-#   +0x10: last_hdr (u8), +0x11: last_b4 (u8), +0x12: last_ttl_mask (u8), +0x13: last_hss (u8)
-#   +0x14..0x18: last_raw_b0[5]
-#   +0x19..0x1D: last_pre_ref[5]
-#   +0x1E..0x22: last_fec[5]
-#   +0x23..0x27: last_eff_b0[5]
+#   +0x10: dot_godox (u32)
+#   +0x14: dot_canon (u32)
+#   +0x18: lbl_godox (u32)
+#   +0x1C: lbl_canon (u32)
+#   +0x20..+0x3F: 遥测快照 (hdr/b4/mask/hss/raw_b0/pre_ref/fec/eff_b0)
 
 # Main MCU 钩子点（全部 4 字节，零重叠）
 MAIN_D0_SYNC_HOOK = 0x08012B6A
@@ -56,7 +59,8 @@ MAIN_A0_SYNC1_HOOK = 0x080144F0
 MAIN_A0_SYNC1_ORIG = bytes.fromhex("d8711c72")      # strb r0, [r3, #7]; strb r4, [r3, #8]
 MAIN_A0_SYNC2_HOOK = 0x080146B4
 MAIN_A0_SYNC2_ORIG = bytes.fromhex("d8711d72")      # strb r0, [r3, #7]; strb r5, [r3, #8]
-MAIN_A0_PUSH_FN = 0x08014634                        # 立即构建并推送 0xA0 同步帧给热靴 MCU
+MAIN_A0_PUSH_FN = 0x08014634                        # 同步构建并推送 0xA0 同步帧给热靴 MCU
+MAIN_A0_ASYNC_FLAG_RAM = 0x200000AB                 # 主循环异步 0xA0 推送标志（0x0803431A -> 0x0801445C -> 0x080144F0）
 
 MAIN_SPI_HDR_HOOK = 0x08012E28
 MAIN_SPI_HDR_ORIG = bytes.fromhex("c42859d1")       # cmp r0, #0xc4; bne 0x08012ee0
@@ -82,7 +86,7 @@ MAIN_GR_PEND_RAM = 0x20000110                       # 置 1 使 0xB7 补发 0x21
 # Hotshoe MCU（STM32F0 Cortex-M0，内嵌于主固件 0x080F8000 = 文件偏移 0x0F3800）
 HS_MAIN_VA_BASE = 0x080F8000                        # 映射至主固件 VA（file_off = 0x0F3800）
 HS_MCU_BASE = 0x08002000                            # 热靴自身链接基址
-HS_HOOK_VA = 0x08004C16                             # FUN_08004BC0 内部入口（cam/179 之前）
+HS_HOOK_VA = 0x08004C16                             # hotshoe_ttl_dispatch(0x08004BC0) 内部入口
 HS_HOOK_ORIG = bytes.fromhex("5a485a49")            # ldr r0,[pc,#0x168]; ldr r1,[pc,#0x168]
 HS_CAVE_VA = 0x08007D9C                             # 热靴尾部原生全 0x00 空白区
 HS_CAVE_SIZE = 0x80                                 # 128 B (0x08007D9C..0x08007E1B)
@@ -109,45 +113,44 @@ CTTL_HDR_MAGIC = b"CT\x01\xBA"
 CTTL_STR_ICON = "TTL"
 CTTL_STR_TILE_CN = "TTL协议"
 CTTL_STR_TILE_EN = "TTL Proto"
-CTTL_STR_GODOX_CN = "神牛原版协议"
-CTTL_STR_GODOX_EN = "Godox Stock TTL"
-CTTL_STR_CANON_CN = "佳能原厂协议"
-CTTL_STR_CANON_EN = "Canon Native E-TTL"
+CTTL_STR_GODOX_CN = "标准原版协议"
+CTTL_STR_GODOX_EN = "Stock TTL"
+CTTL_STR_CANON_CN = "精准线性协议"
+CTTL_STR_CANON_EN = "Direct EV TTL"
 CTTL_STR_STAT_GODOX = "RF: 0xB9 Stock"
-CTTL_STR_STAT_CANON = "RF: 0xE0-E5 Native"
+CTTL_STR_STAT_CANON = "RF: 0xE0-E5 Direct"
 
-# 7 个缺失的 4bpp 抗锯齿中文点阵（佳/协/原/牛/神/能/议，按码点升序，adv=26 oy=-2 对齐原厂 font_cn lh=33 bl=8）
+# 7 个缺失的 4bpp 抗锯齿中文点阵（准/协/原/性/标/精/议，按码点升序，adv=26 oy=-2 对齐原厂 font_cn lh=33 bl=8）
 _CTTL_CN_GLYPHS_ZLIB_B64 = (
-    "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"
+    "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"
 )
 
 # X3-C 专属 Studio / CLI 选项定义
 CANON_TTL_OPTION = {
     "id": "canon_ttl",
-    "label": "佳能原厂级 E-TTL II 协议重写（机内可切 神牛/佳能 协议）",
+    "label": "精准线性 TTL 引擎 · Direct EV TTL（机内双协议热切）",
     "description": (
-        "默认启用：重写 X3-C 双 MCU（主控 AT32F435 + 热靴协处理器 STM32F0）TTL 引擎，"
-        "在设置菜单独立新增「TTL协议 / TTL Proto」切换页（支持神牛原版协议 / 佳能原厂协议掉电记忆实时热切换）。"
-        "切至佳能原厂协议时：彻底移除神牛机身 ID 硬编码偏置与 8-bit 下溢爆闪缺陷，采用纯佳能 8 units/EV 线性 32-bit 饱和运算，"
-        "完整支持多组独立顺序预闪（0xB4 23/63/A3/E3）、Gr 混合模式、HSS 精确标定、1/1..1/8192 无损线性 TCM，"
-        "并通过全新 2.4G 私有协议（0xE0..0xE5）向重写后的闪光灯透传完整原始 Canon E-TTL II 字段；"
-        "切回神牛原版协议则 100% 保持原厂行为，完全兼容所有未改机神牛闪光灯"
+        "默认启用：基于热靴通信实测与通用 APEX-8 线性曝光模型，为 X3-C（佳能卡口）双 MCU 增强 TTL 引擎，"
+        "在设置菜单独立新增「TTL协议 / TTL Proto」切换页（支持「标准原版协议 / Stock TTL」与「精准线性协议 / Direct EV TTL」掉电记忆实时热切）。"
+        "切至精准线性协议时：消除机身经验偏置与 8-bit 下溢爆闪缺陷，采用 32-bit 饱和运算、多组顺序预闪、Gr 混合、HSS 标定与 1/1..1/8192 无损线性 TCM，"
+        "并通过统一 2.4G 扩展帧（0xE0..0xE5）向兼容闪光灯透传线性功率；切回标准原版协议则 100% 保持默认行为"
     ),
     "type": "bool",
     "default": True,
@@ -420,7 +423,7 @@ def _cmp_imm_signed_neg_check(a, rn: int, neg_label: str) -> None:
 
 
 def build_main_canon_ttl_injection(spec) -> tuple[bytes, dict]:
-    """在 0x080ED000..0x080EDFFF（4 KiB）构建主控 Canon Native E-TTL II 引擎 + TCM + Page 17 UI + 字库。"""
+    """在 0x080ED000..0x080EDFFF（4 KiB）构建主控 Direct EV TTL 引擎 + TCM + Page 17 AMOLED UI。"""
     from families import x3_family
     _Asm = x3_family._Asm
     _emit_addr = x3_family._emit_addr
@@ -535,20 +538,12 @@ def build_main_canon_ttl_injection(spec) -> tuple[bytes, dict]:
     a.ands(0, 6)
     a.cmp_imm(0, 0); a.beq_far("b1_done") # 该组非活跃 TTL -> 不发预闪
     a.movs(6, 0x20); a.orrs(6, 0)         # pre_mask = 0x20 | (1 << g)
-    # 映射单组 Canon 0xB4 预闪码：A->0x23, B->0x63, C->0xA3, D/E->0xE3
+    # 映射单组 Canon 0xB4 预闪码：查表 [0x23, 0x63, 0xA3, 0xE3, 0xE3]
     a.cmp_imm(5, 0); a.bne("b1_code_hss")
-    a.cmp_imm(2, 0); a.beq("b1_code_23")
-    a.cmp_imm(2, 1); a.beq("b1_code_63")
-    a.cmp_imm(2, 2); a.beq("b1_code_a3")
-    a.movs(7, 0xE3); a.b_w("b1_emit")
-    a.label("b1_code_a3")
-    a.movs(7, 0xA3); a.b_w("b1_emit")
-    a.label("b1_code_63")
-    a.movs(7, 0x63); a.b_w("b1_emit")
+    a.addr_label(0, "b1_code_tbl"); a.ldrb_reg(7, 0, 2); a.b_w("b1_emit")
     a.label("b1_is_all")
     a.cmp_imm(6, 0); a.beq_far("b1_done") # 没有任何活跃 TTL 组 -> 不发预闪
     a.cmp_imm(5, 0); a.bne("b1_code_hss")
-    a.label("b1_code_23")
     a.movs(7, 0x23); a.b_w("b1_emit")
     a.label("b1_code_hss")
     a.movs(7, 0x05)
@@ -558,14 +553,11 @@ def build_main_canon_ttl_injection(spec) -> tuple[bytes, dict]:
     _emit_addr(a, 0, MAIN_GLOB_FLAGS_RAM)
     a.ldrb(0, 0, 0); a.lsrs_imm(0, 0, 7); a.lsls_imm(0, 0, 1)
     a.movs(2, 0x10); a.orrs(2, 0); a.orrs(2, 5)
-    a.movs(0, 0x50); a.movs(1, 0xE0); a.bl(spec.send_prop)
-    a.movs(0, 0xC8); a.bl(MAIN_DELAY_US_FN)
+    a.movs(0, 0x50); a.movs(1, 0xE0); a.bl("hlp_tx_delay")
     # 2) 0xE1 佳能 0xB4 预闪码
-    a.movs(0, 0x50); a.movs(1, 0xE1); a.mov(2, 7); a.bl(spec.send_prop)
-    a.movs(0, 0xC8); a.bl(MAIN_DELAY_US_FN)
+    a.movs(0, 0x50); a.movs(1, 0xE1); a.mov(2, 7); a.bl("hlp_tx_delay")
     # 3) 0xE5 活跃预闪组掩码
-    a.movs(0, 0x50); a.movs(1, 0xE5); a.mov(2, 6); a.bl(spec.send_prop)
-    a.movs(0, 0xC8); a.bl(MAIN_DELAY_US_FN)
+    a.movs(0, 0x50); a.movs(1, 0xE5); a.mov(2, 6); a.bl("hlp_tx_delay")
     # 4) 0xB4 = 3 触发预闪同步臂
     a.mov(0, 4); a.movs(1, 0xB4); a.movs(2, 3); a.bl(spec.send_prop)
     _strb_w_reg(a, 4, 10, 0x0A)           # [sl, #0xA] = grp
@@ -573,6 +565,13 @@ def build_main_canon_ttl_injection(spec) -> tuple[bytes, dict]:
     a.label("b1_done")
     a.movs(7, 0)                          # 严格还原 r7 = 0 供 0x0801366A 清 rx_idx
     a.b_w(MAIN_SPI_DONE_EXIT)
+
+    # 共用发射+延时 helper: hlp_tx_delay(r0=grp, r1=key, r2=val)
+    a.label("hlp_tx_delay")
+    a.push(0x08, lr=True)                 # push {r3, lr} (8B对齐)
+    a.bl(spec.send_prop)
+    a.movs(0, 0xC8); a.bl(MAIN_DELAY_US_FN)
+    a.pop(0x08, pc=True)
 
     # -------------------------------------------------------------------------
     # 5) canon_rx_ba：佳能原厂模式主闪（接收 25B 0xBA，零魔改 32-bit 饱和计算，发射 0xE0..0xE5 + 更新 TCM）
@@ -621,37 +620,30 @@ def build_main_canon_ttl_injection(spec) -> tuple[bytes, dict]:
     a.movs(0, 0x08); a.orrs(4, 0)         # bit3 = cam_fec_applied
     a.label("ba_hdr_done")
 
-    # 记录遥测快照头到 CTTL_STATE_RAM+0x10..0x13
-    _emit_addr(a, 0, CTTL_STATE_RAM)
-    a.strb_imm(4, 0, 0x10)                # last_hdr
-    a.strb_imm(5, 0, 0x11)                # last_b4
-    a.movs(1, 0); a.strb_imm(1, 0, 0x12)  # last_ttl_mask (循环内累或)
-    a.strb_imm(6, 0, 0x13)                # last_hss
+    # 记录遥测快照头到 CTTL_STATE_RAM+0x20..0x23 (避开 +0x00..+0x1F UI 指针区)
+    _emit_addr(a, 0, CTTL_STATE_RAM + 0x20)
+    a.strb_imm(4, 0, 0x00)                # last_hdr
+    a.strb_imm(5, 0, 0x01)                # last_b4
+    a.strb_imm(6, 0, 0x03)                # last_hss
 
     # 发射全局 Canon Native 会话头：0xE0, 0xE1, 0xB3 (HSS)
-    a.movs(0, 0x50); a.movs(1, 0xE0); a.mov(2, 4); a.bl(spec.send_prop)
-    a.movs(0, 0xC8); a.bl(MAIN_DELAY_US_FN)
-    a.movs(0, 0x50); a.movs(1, 0xE1); a.mov(2, 5); a.bl(spec.send_prop)
-    a.movs(0, 0xC8); a.bl(MAIN_DELAY_US_FN)
-    a.movs(0, 0x50); a.movs(1, 0xB3); a.mov(2, 6); a.bl(spec.send_prop)
+    a.movs(0, 0x50); a.movs(1, 0xE0); a.mov(2, 4); a.bl("hlp_tx_delay")
+    a.movs(0, 0x50); a.movs(1, 0xE1); a.mov(2, 5); a.bl("hlp_tx_delay")
+    a.movs(0, 0x50); a.movs(1, 0xB3); a.mov(2, 6); a.bl("hlp_tx_delay")
     _strb_w_reg(a, 6, 10, 0x0F)           # [sl, #0x0F] = is_hss
-    a.movs(0, 0xC8); a.bl(MAIN_DELAY_US_FN)
 
     # 循环 g = 0..4 (Groups A..E)：32-bit 饱和计算 eff_b0，写入快照 + TCM 缓冲 + 发射 0xE2..0xE5
-    a.sub_sp(16)                          # [sp+0]=g, [sp+4]=raw_b0, [sp+8]=pre_ref, [sp+12]=fec
-    a.movs(0, 0); a.str_sp(0, 0)
+    a.sub_sp(24)                          # [0]=g, [4]=raw_b0, [8]=pre_ref, [12]=fec, [16]=ttl_mask (8B 对齐)
+    a.movs(0, 0); a.str_sp(0, 0); a.str_sp(0, 16)
     a.label("ba_grp_loop")
     a.ldr_sp(4, 0)                        # r4 = g (0..4)
     # 读 raw_b0 = fp[14+g], pre_ref = fp[19+g], fec = fp[8+g]
-    a.adds_imm(0, 4, 7); a.adds_imm(0, 0, 7)  # 14+g
-    _ldrb_w_idx(a, 1, 11, 0)              # r1 = raw_b0
-    a.str_sp(1, 4)
-    a.adds_imm(0, 0, 5)                   # 19+g
-    _ldrb_w_idx(a, 2, 11, 0)              # r2 = pre_ref
-    a.str_sp(2, 8)
-    a.adds_imm(0, 4, 4); a.adds_imm(0, 0, 4)  # 8+g
-    _ldrb_w_idx(a, 3, 11, 0)              # r3 = fec_canon
-    a.str_sp(3, 12)
+    a.adds_imm(0, 4, 7); a.adds_imm(0, 0, 7)
+    _ldrb_w_idx(a, 1, 11, 0); a.str_sp(1, 4)
+    a.adds_imm(0, 0, 5)
+    _ldrb_w_idx(a, 2, 11, 0); a.str_sp(2, 8)
+    a.adds_imm(0, 4, 4); a.adds_imm(0, 0, 4)
+    _ldrb_w_idx(a, 3, 11, 0); a.str_sp(3, 12)
 
     # 32-bit 有符号饱和运算：eff = raw_b0 + (0xA0 - pre_ref) - (cam_fec==0 ? sx8(fec) : 0)
     a.movs(0, 0xA0)
@@ -669,13 +661,13 @@ def build_main_canon_ttl_injection(spec) -> tuple[bytes, dict]:
     a.label("ba_clamp_ok")
     a.mov(5, 0)                           # r5 = eff_b0 (0..255)
 
-    # 写入遥测快照 CTTL_STATE_RAM
-    _emit_addr(a, 3, CTTL_STATE_RAM)
-    a.adds_reg(3, 3, 4)                   # CTTL_STATE_RAM + g
-    a.ldr_sp(1, 4); a.strb_imm(1, 3, 0x14)   # last_raw_b0[g]
-    a.ldr_sp(2, 8); a.strb_imm(2, 3, 0x19)   # last_pre_ref[g]
-    a.ldr_sp(1, 12); a.strb_imm(1, 3, 0x1E)  # last_fec[g]
-    a.strb_imm(5, 3, 0x23)                   # last_eff_b0[g]
+    # 写入遥测快照 CTTL_STATE_RAM+0x20
+    _emit_addr(a, 3, CTTL_STATE_RAM + 0x20)
+    a.adds_reg(3, 3, 4)                   # CTTL_STATE_RAM + 0x20 + g
+    a.strb_imm(1, 3, 0x04)                # last_raw_b0[g]
+    a.strb_imm(2, 3, 0x09)                # last_pre_ref[g]
+    a.ldr_sp(1, 12); a.strb_imm(1, 3, 0x0E)  # last_fec[g]
+    a.strb_imm(5, 3, 0x13)                   # last_eff_b0[g]
 
     # 检查主控 grp_ram[g] 是否为活跃 TTL 组（mode==1 且 flags>>6 == 3）
     _emit_addr(a, 1, spec.grp_ram)
@@ -683,38 +675,34 @@ def build_main_canon_ttl_injection(spec) -> tuple[bytes, dict]:
     a.ldrb(0, 1, 0); a.cmp_imm(0, 1); a.bne_far("ba_grp_next")
     a.ldrb(0, 1, 3); a.lsrs_imm(0, 0, 6); a.cmp_imm(0, 3); a.bne_far("ba_grp_next")
 
-    # 置位 last_ttl_mask |= (1 << g)
-    _emit_addr(a, 3, CTTL_STATE_RAM)
-    a.ldrb(1, 3, 0x12)
+    # 置位 ttl_mask |= (1 << g)
+    a.ldr_sp(1, 16)
     a.movs(0, 1); _lsls_reg_m4(a, 0, 4); a.orrs(1, 0)
-    a.strb_imm(1, 3, 0x12)
+    a.str_sp(1, 16)
 
     # 更新 TCM 能量缓冲 MAIN_TCM_BUF_RAM[g] = (u16)eff_b0
     _emit_addr(a, 1, MAIN_TCM_BUF_RAM)
-    a.lsls_imm(2, 4, 1)
-    a.adds_reg(1, 1, 2)
+    a.lsls_imm(2, 4, 1); a.adds_reg(1, 1, 2)
     a.strh(5, 1, 0)
 
     # 按组发射 0xE2 (pre_ref), 0xE3 (raw_b0), 0xE4 (fec_canon), 0xE5 (eff_b0)
     a.adds_imm(4, 4, 7); a.adds_imm(4, 4, 3)  # r4 = grp_wire = 0x0A + g
-    a.mov(0, 4); a.movs(1, 0xE2); a.ldr_sp(2, 8); a.bl(spec.send_prop)
-    a.movs(0, 0xC8); a.bl(MAIN_DELAY_US_FN)
-    a.mov(0, 4); a.movs(1, 0xE3); a.ldr_sp(2, 4); a.bl(spec.send_prop)
-    a.movs(0, 0xC8); a.bl(MAIN_DELAY_US_FN)
-    a.mov(0, 4); a.movs(1, 0xE4); a.ldr_sp(2, 12); a.bl(spec.send_prop)
-    a.movs(0, 0xC8); a.bl(MAIN_DELAY_US_FN)
-    a.mov(0, 4); a.movs(1, 0xE5); a.mov(2, 5); a.bl(spec.send_prop)
-    a.movs(0, 0xC8); a.bl(MAIN_DELAY_US_FN)
+    a.mov(0, 4); a.movs(1, 0xE2); a.ldr_sp(2, 8); a.bl("hlp_tx_delay")
+    a.mov(0, 4); a.movs(1, 0xE3); a.ldr_sp(2, 4); a.bl("hlp_tx_delay")
+    a.mov(0, 4); a.movs(1, 0xE4); a.ldr_sp(2, 12); a.bl("hlp_tx_delay")
+    a.mov(0, 4); a.movs(1, 0xE5); a.mov(2, 5); a.bl("hlp_tx_delay")
 
     a.label("ba_grp_next")
     a.ldr_sp(4, 0)
     a.adds_imm(4, 4, 1); a.str_sp(4, 0)
     a.cmp_imm(4, 5); a.blo_far("ba_grp_loop")
-    a.add_sp(16)
+    a.ldr_sp(1, 16)
+    _emit_addr(a, 3, CTTL_STATE_RAM + 0x20)
+    a.strb_imm(1, 3, 0x02)                # last_ttl_mask
+    a.add_sp(24)
 
     # 发射主闪同步臂 0xB4 = 2，若 HSS 则预装热靴高速同步触发
-    a.movs(0, 0x50); a.movs(1, 0xB4); a.movs(2, 2); a.bl(spec.send_prop)
-    a.movs(0, 0xC8); a.bl(MAIN_DELAY_US_FN)
+    a.movs(0, 0x50); a.movs(1, 0xB4); a.movs(2, 2); a.bl("hlp_tx_delay")
     a.cmp_imm(6, 1); a.bne("ba_exit")
     _emit_addr(a, 1, spec.prearm_flag_ram)
     a.movs(0, 0x28); a.strb_imm(0, 1, 0)
@@ -759,21 +747,11 @@ def build_main_canon_ttl_injection(spec) -> tuple[bytes, dict]:
     a.cmp_imm(3, 1); a.bne("tcm_ret")
     a.movs(3, 10)
     a.udiv(1, 0, 3)                       # r1 = q = m_01 // 10
-    a.mov(3, 1); a.movs(1, 10); a.muls(1, 3)  # r1 = q*10, r3 = q
+    a.mov(3, 1); a.movs(1, 10); a.muls(1, 3)  # r1 = q*10
     a.subs_reg(0, 0, 1)                   # r0 = rem (0..9)
-    a.cmp_imm(0, 1); a.bls("tcm_r0")
-    a.cmp_imm(0, 4); a.bls("tcm_r3")
-    a.cmp_imm(0, 8); a.bls("tcm_r7")
-    a.adds_imm(1, 1, 7); a.adds_imm(1, 1, 3)  # rem==9 -> (q+1)*10
-    a.b_w("tcm_r_done")
-    a.label("tcm_r0")
-    a.b_w("tcm_r_done")
-    a.label("tcm_r3")
-    a.adds_imm(1, 1, 3); a.b_w("tcm_r_done")
-    a.label("tcm_r7")
-    a.adds_imm(1, 1, 7)
-    a.label("tcm_r_done")
-    a.mov(0, 1)
+    a.addr_label(3, "tcm_rem_tbl")
+    a.ldrb_reg(0, 3, 0)
+    a.adds_reg(0, 1, 0)
     a.cmp_reg(0, 2); a.bls("tcm_ret")
     a.mov(0, 2)
     a.b_w("tcm_ret")
@@ -783,16 +761,36 @@ def build_main_canon_ttl_injection(spec) -> tuple[bytes, dict]:
     a.bx_lr()
 
     # -------------------------------------------------------------------------
-    # 7) Page 17 机内 AMOLED「TTL协议 / TTL Proto」切换页
+    # 7) Page 17 机内 AMOLED「TTL协议 / TTL Proto」高质感单选卡片页（紧凑编码，<=4KB）
     # -------------------------------------------------------------------------
+    # hlp_cttl_pal(r0=pal_idx) -> r0 = lv_color_rgb(tbl[idx]) (尾调用节省指令)
+    a.label("hlp_cttl_pal")
+    a.addr_label(3, "cttl_pal_tbl")
+    a.lsls_imm(1, 0, 1); a.adds_reg(1, 1, 0); a.adds_reg(3, 3, 1)
+    a.ldrb(0, 3, 0); a.ldrb(1, 3, 1); a.ldrb(2, 3, 2)
+    a.b_w(spec.lv_color_rgb)
+
+    # hlp_cttl_style(r0=obj, r1=bg_col, r2=bdr_col, r3=bdr_w)
+    a.label("hlp_cttl_style")
+    a.push(0xF8, lr=True)
+    a.mov(4, 0); a.mov(5, 1); a.mov(6, 2); a.mov(7, 3)
+    a.cmp_imm(4, 0); a.beq("cs_ret")
+    a.mov(0, 4); a.mov(1, 5); a.movs(2, 0); a.bl(spec.lv_obj_set_bg_color)
+    a.mov(0, 4); a.movs(1, 0xFF); a.movs(2, 0); a.bl(spec.lv_obj_set_bg_opa)
+    a.mov(0, 4); a.mov(1, 7); a.movs(2, 0); a.bl(spec.lv_obj_set_border_width)
+    a.mov(0, 4); a.mov(1, 6); a.movs(2, 0); a.bl(spec.lv_obj_set_border_color)
+    a.mov(0, 4); a.movs(1, 0xFF); a.movs(2, 0); a.bl(spec.lv_obj_set_border_opa)
+    a.label("cs_ret")
+    a.pop(0xF8, pc=True)
+
     # items: (x, y, w, h, st_off, flags, en_lbl, cn_lbl)
-    # flags: bit0=attach_cb, bit1=save_lbl_only, bit2=dark(#1C1C1C), bit4=CN font_cttl_cn
+    # flags: bit0=attach_cb, bit1=save_lbl_only
     ui_items = [
-        (9,   44,  68, 50, 0x00, 0x01, "s_cttl_back",   "s_cttl_back"),
-        (83,  44, 276, 50, 0xFF, 0x14, "s_cttl_en",     "s_cttl_cn"),
-        (9,  118, 350, 96, 0x04, 0x11, "s_godox_en",    "s_godox_cn"),
-        (9,  230, 350, 96, 0x08, 0x11, "s_canon_en",    "s_canon_cn"),
-        (9,  342, 350, 76, 0x0C, 0x06, "s_stat_godox",  "s_stat_godox"),
+        (14,  12,  46,  46, 0x00, 0x01, "s_cttl_back",   "s_cttl_back"),   # 0: 圆形返回
+        (72,  12, 224,  46, 0xFF, 0x00, "s_cttl_en",     "s_cttl_cn"),     # 1: 悬浮无底框标题
+        (14,  84, 340, 118, 0x04, 0x01, "s_godox_en",    "s_godox_cn"),    # 2: 神牛原版单选卡
+        (14, 218, 340, 118, 0x08, 0x01, "s_canon_en",    "s_canon_cn"),    # 3: 佳能原厂单选卡
+        (14, 354, 340,  64, 0x0C, 0x02, "s_stat_godox",  "s_stat_godox"),  # 4: 底部技术状态条
     ]
 
     a.label("build_canon_ttl_page")
@@ -800,46 +798,95 @@ def build_main_canon_ttl_injection(spec) -> tuple[bytes, dict]:
     a.sub_sp(16)                          # total 40B, 8B 对齐
     a.mov(4, 0)                           # r4 = win
     _emit_addr(a, 5, CTTL_STATE_RAM)
-    # 若首次刷机 CTTL_PROTO_RAM 为 0xFF，归零规范化
     _emit_addr(a, 0, CTTL_PROTO_RAM)
     a.ldrb(1, 0, 0); a.cmp_imm(1, 1); a.bls("bcp_norm_ok")
     a.movs(1, 0); a.strb_imm(1, 0, 0)
     a.label("bcp_norm_ok")
 
+    # 顶部细分割线 (20, 66, 328, 1)
+    a.movw(0, 328); a.str_sp(0, 0); a.movs(0, 1); a.str_sp(0, 4)
+    a.mov(0, 4); a.movs(1, 1); a.movs(2, 20); a.movs(3, 66)
+    a.bl(spec.obj_rect_fn); a.str_sp(0, 12)
+    a.movs(1, 2); a.bl(spec.lv_obj_clear_flag)
+    a.movs(0, 6); a.bl("hlp_cttl_pal")    # #26262C
+    a.mov(1, 0); a.ldr_sp(0, 12); a.movs(2, 0); a.bl(spec.lv_obj_set_bg_color)
+    a.ldr_sp(0, 12); a.movs(1, 0xFF); a.movs(2, 0); a.bl(spec.lv_obj_set_bg_opa)
+
     a.movs(6, 0)
     a.label("bcp_loop")
     a.addr_label(0, "cttl_ui_table")
     a.movs(1, 20); a.mov(7, 6); a.muls(7, 1); a.adds_reg(7, 7, 0)
-    a.ldrh(0, 7, 4); a.str_sp(0, 0)       # w
-    a.ldrh(0, 7, 6); a.str_sp(0, 4)       # h
-    a.ldrh(2, 7, 0); a.sxth(2, 2)         # x
-    a.ldrh(3, 7, 2); a.sxth(3, 3)         # y
+    a.ldrh(0, 7, 4); a.str_sp(0, 0)
+    a.ldrh(0, 7, 6); a.str_sp(0, 4)
+    a.ldrh(2, 7, 0); a.ldrh(3, 7, 2)
     a.mov(0, 4); a.movs(1, 1); a.bl(spec.obj_card_fn); a.str_sp(0, 12)
-    a.movs(1, 0x0F); a.movs(2, 0); a.bl(spec.lv_obj_set_radius)
-    a.ldrb(1, 7, 9); a.movs(2, 4); a.ands(1, 2); a.cmp_imm(1, 0); a.bne("bcp_dark")
-    a.movs(0, 0x27); a.movs(1, 0x27); a.movs(2, 0x27); a.b_w("bcp_bg")
-    a.label("bcp_dark")
-    a.movs(0, 0x1C); a.movs(1, 0x1C); a.movs(2, 0x1C)
-    a.label("bcp_bg")
-    a.bl(spec.lv_color_rgb); a.mov(1, 0); a.ldr_sp(0, 12); a.movs(2, 0); a.bl(spec.lv_obj_set_bg_color)
-    a.ldr_sp(0, 12); a.movs(1, 0xFF); a.movs(2, 0); a.bl(spec.lv_obj_set_bg_opa)
 
-    # 字体与中英文文本
-    a.ldrb(1, 7, 9); a.movs(2, 0x10); a.ands(1, 2); a.cmp_imm(1, 0); a.beq("bcp_f_en")
+    # 圆角表: [23, 0, 20, 20, 16]
+    a.addr_label(2, "cttl_rad_tbl"); a.ldrb_reg(1, 2, 6)
+    a.ldr_sp(0, 12); a.movs(2, 0); a.bl(spec.lv_obj_set_radius)
+
+    # 静态项样式（idx=0 返回圆钮 #1C1C1E, idx=4 底状态条 #111113, 均带 1px #2E2E34 细边框）
+    a.cmp_imm(6, 0); a.beq("bcp_st0")
+    a.cmp_imm(6, 4); a.bne("bcp_f_sel")
+    a.movs(0, 8); a.b_w("bcp_st_go")
+    a.label("bcp_st0")
+    a.movs(0, 7)
+    a.label("bcp_st_go")
+    a.bl("hlp_cttl_pal"); a.str_sp(0, 8)
+    a.movs(0, 9); a.bl("hlp_cttl_pal"); a.mov(2, 0)
+    a.ldr_sp(0, 12); a.ldr_sp(1, 8); a.movs(3, 1); a.bl("hlp_cttl_style")
+
+    # 字体与中英文文本（idx=4: font_16, idx=0: font_en, idx=1/2/3: CN->font_cttl_cn / EN->font_en）
+    a.label("bcp_f_sel")
+    a.cmp_imm(6, 4); a.bne("bcp_f_c0")
+    _emit_addr(a, 0, spec.font_16_addr); a.str_sp(0, 0)
+    a.ldr(0, 7, 12); a.str_sp(0, 8); a.b_w("bcp_f_mk")
+    a.label("bcp_f_c0")
+    a.cmp_imm(6, 0); a.beq("bcp_f_en")
     _emit_addr(a, 0, spec.ui_busy_ram); a.ldrb(0, 0, 3); a.cmp_imm(0, 0); a.bne("bcp_f_en")
-    a.addr_label(0, "font_cttl_cn"); a.str_sp(0, 0)
+    _emit_addr(a, 0, CTTL_FONT_BASE); a.str_sp(0, 0)
     a.ldr(0, 7, 16); a.str_sp(0, 8); a.b_w("bcp_f_mk")
     a.label("bcp_f_en")
     _emit_addr(a, 0, spec.font_en_addr); a.str_sp(0, 0)
     a.ldr(0, 7, 12); a.str_sp(0, 8)
     a.label("bcp_f_mk")
     a.bl(spec.lv_color_white); a.str_sp(0, 4)
-    a.ldr_sp(0, 12); a.movs(1, 9); a.movs(2, 0); a.movs(3, 0); a.bl(spec.lbl_create_fn)
+    a.ldr_sp(0, 12)
+    a.cmp_imm(6, 2); a.beq("bcp_tl")
+    a.cmp_imm(6, 3); a.beq("bcp_tl")
+    a.movs(1, 9); a.movs(2, 0); a.movs(3, 0); a.b_w("bcp_mk_l")
+    a.label("bcp_tl")
+    a.movs(1, 1); a.movs(2, 22); a.movs(3, 22)
+    a.label("bcp_mk_l")
+    a.bl(spec.lbl_create_fn)
 
-    # 保存对象句柄（card 或 lbl）
+    # 单选卡 idx=2/3：保存 lbl、副标题 (font_16 #8E8E93) 与右侧 26×26 圆形指示灯
+    a.cmp_imm(6, 2); a.beq("bcp_radio")
+    a.cmp_imm(6, 3); a.bne("bcp_st_obj")
+    a.label("bcp_radio")
+    a.subs_imm(3, 6, 2); a.lsls_imm(3, 3, 2); a.adds_reg(3, 5, 3)
+    a.str(0, 3, 0x18)                     # lbl_godox(+0x18) / lbl_canon(+0x1C)
+    a.cmp_imm(6, 2); a.bne("bcp_r_c")
+    a.addr_label(1, "s_sub_godox"); a.b_w("bcp_r_sub")
+    a.label("bcp_r_c")
+    a.addr_label(1, "s_sub_canon")
+    a.label("bcp_r_sub")
+    a.str_sp(1, 8)
+    a.movs(0, 10); a.bl("hlp_cttl_pal"); a.str_sp(0, 4)  # #8E8E93
+    _emit_addr(a, 0, spec.font_16_addr); a.str_sp(0, 0)
+    a.ldr_sp(0, 12); a.movs(1, 1); a.movs(2, 22); a.movs(3, 74); a.bl(spec.lbl_create_fn)
+    a.movs(0, 26); a.str_sp(0, 0); a.str_sp(0, 4)
+    a.ldr_sp(0, 12); a.movs(1, 1); a.movw(2, 292); a.movs(3, 46)
+    a.bl(spec.obj_rect_fn); a.str_sp(0, 8)
+    a.movs(1, 2); a.bl(spec.lv_obj_clear_flag)
+    a.ldr_sp(0, 8); a.movs(1, 13); a.movs(2, 0); a.bl(spec.lv_obj_set_radius)
+    a.subs_imm(3, 6, 2); a.lsls_imm(3, 3, 2); a.adds_reg(3, 5, 3)
+    a.ldr_sp(0, 8); a.str(0, 3, 0x10)     # dot_godox(+0x10) / dot_canon(+0x14)
+
+    a.label("bcp_st_obj")
     a.ldrb(1, 7, 8); a.cmp_imm(1, 0xFF); a.beq("bcp_chk_cb")
     a.ldrb(2, 7, 9); a.movs(3, 2); a.ands(2, 3); a.cmp_imm(2, 0); a.bne("bcp_store")
-    a.ldr_sp(0, 12)                       # 保存 card 句柄
+    a.ldr_sp(0, 12)
     a.label("bcp_store")
     a.str_reg(0, 5, 1)
 
@@ -862,45 +909,55 @@ def build_main_canon_ttl_injection(spec) -> tuple[bytes, dict]:
     a.add_sp(16)
     a.pop(0xF8, pc=True)
 
-    # 刷新高亮色与状态栏文字
+    # 紧凑循环刷新两张单选卡（i=0: Godox, i=1: Canon）+ 底部状态条
     a.label("hlp_refresh_cttl_ui")
     a.push(0xF8, lr=True)
+    a.sub_sp(24)                          # [0]=amber, [4]=act_bg, [8]=inact_bg, [12]=bdr, [16]=ring, [20]=white
     _emit_addr(a, 5, CTTL_STATE_RAM)
-    _emit_addr(a, 0, CTTL_PROTO_RAM); a.ldrb(4, 0, 0)  # r4 = mode (1=Canon, else Godox)
-    a.movs(0, 0x27); a.movs(1, 0x27); a.movs(2, 0x27); a.bl(spec.lv_color_rgb); a.mov(6, 0)
-    a.movs(0, 0xFD); a.movs(1, 0x9F); a.movs(2, 0x0A); a.bl(spec.lv_color_rgb); a.mov(7, 0)
+    _emit_addr(a, 0, CTTL_PROTO_RAM); a.ldrb(4, 0, 0)
+    a.cmp_imm(4, 1); a.beq("rf_m_ok")
+    a.movs(4, 0)
+    a.label("rf_m_ok")
+    a.movs(6, 0)
+    a.label("rf_pal_lp")
+    a.mov(0, 6); a.bl("hlp_cttl_pal")
+    a.lsls_imm(1, 6, 2); a.mov(2, 13); a.str_reg(0, 2, 1)
+    a.adds_imm(6, 6, 1); a.cmp_imm(6, 6); a.blo("rf_pal_lp")
 
-    # btn_godox ([state+4])：mode != 1 高亮橙色
-    a.ldr(0, 5, 4); a.cmp_imm(0, 0); a.beq("rf_cttl_canon")
-    a.mov(1, 7); a.cmp_imm(4, 1); a.bne("rf_g_col")
-    a.mov(1, 6)
-    a.label("rf_g_col")
-    a.movs(2, 0); a.bl(spec.lv_obj_set_bg_color)
+    a.movs(6, 0)                          # r6 = 0 (Godox), 1 (Canon)
+    a.label("rf_card_lp")
+    a.lsls_imm(7, 6, 2); a.adds_reg(7, 5, 7)
+    a.ldr(0, 7, 4)
+    a.cmp_reg(6, 4); a.bne("rf_inact")
+    a.ldr_sp(1, 4); a.ldr_sp(2, 0); a.movs(3, 2); a.bl("hlp_cttl_style")
+    a.ldr(0, 7, 0x10); a.ldr_sp(1, 0); a.ldr_sp(2, 0); a.movs(3, 2); a.bl("hlp_cttl_style")
+    a.ldr(0, 7, 0x18); a.ldr_sp(1, 0); a.b_w("rf_txtc")
+    a.label("rf_inact")
+    a.ldr_sp(1, 8); a.ldr_sp(2, 12); a.movs(3, 1); a.bl("hlp_cttl_style")
+    a.ldr(0, 7, 0x10); a.ldr_sp(1, 8); a.ldr_sp(2, 16); a.movs(3, 2); a.bl("hlp_cttl_style")
+    a.ldr(0, 7, 0x18); a.ldr_sp(1, 20)
+    a.label("rf_txtc")
+    a.cmp_imm(0, 0); a.beq("rf_card_nx")
+    a.movs(2, 0); a.bl(spec.lv_obj_set_text_color)
+    a.label("rf_card_nx")
+    a.adds_imm(6, 6, 1); a.cmp_imm(6, 2); a.blo("rf_card_lp")
 
-    # btn_canon ([state+8])：mode == 1 高亮橙色
-    a.label("rf_cttl_canon")
-    a.ldr(0, 5, 8); a.cmp_imm(0, 0); a.beq("rf_cttl_stat")
-    a.mov(1, 7); a.cmp_imm(4, 1); a.beq("rf_c_col")
-    a.mov(1, 6)
-    a.label("rf_c_col")
-    a.movs(2, 0); a.bl(spec.lv_obj_set_bg_color)
-
-    # lbl_status ([state+12])
-    a.label("rf_cttl_stat")
-    a.ldr(0, 5, 12); a.cmp_imm(0, 0); a.beq("rf_cttl_done")
+    a.ldr(6, 5, 0x0C); a.cmp_imm(6, 0); a.beq("rf_cttl_done")
     a.cmp_imm(4, 1); a.beq("rf_s_canon")
-    a.addr_label(1, "s_stat_godox"); a.b_w("rf_s_set")
+    a.ldr_sp(1, 16); a.addr_label(7, "s_stat_godox"); a.b_w("rf_s_set")
     a.label("rf_s_canon")
-    a.addr_label(1, "s_stat_canon")
+    a.ldr_sp(1, 0); a.addr_label(7, "s_stat_canon")
     a.label("rf_s_set")
-    a.bl(spec.lv_label_set_text)
+    a.mov(0, 6); a.movs(2, 0); a.bl(spec.lv_obj_set_text_color)
+    a.mov(0, 6); a.mov(1, 7); a.bl(spec.lv_label_set_text)
     a.label("rf_cttl_done")
+    a.add_sp(24)
     a.pop(0xF8, pc=True)
 
     # 触摸回调 cttl_page_cb(lv_event_t *e)
     a.label("cttl_page_cb")
     a.push(0xF8, lr=True)
-    a.ldrb(1, 0, 8); a.cmp_imm(1, 4); a.bne("ccb_ret")  # LV_EVENT_CLICKED == 4
+    a.ldrb(1, 0, 8); a.cmp_imm(1, 4); a.bne("ccb_ret")  # LV_EVENT_SHORT_CLICKED == 4
     _emit_addr(a, 1, spec.ui_busy_ram); a.ldrb(1, 1, 0xB); a.cmp_imm(1, 0); a.bne("ccb_ret")
     a.ldr(4, 0, 4); a.cmp_imm(4, 0); a.beq("ccb_ret")
     _emit_addr(a, 5, CTTL_STATE_RAM)
@@ -927,7 +984,8 @@ def build_main_canon_ttl_injection(spec) -> tuple[bytes, dict]:
     a.bl("hlp_refresh_cttl_ui")
     a.cmp_reg(7, 6); a.beq("ccb_ret")
     a.bl(spec.save_wrap)                  # 掉电持久化写入原生设置 Flash 0x080F7800
-    a.bl(MAIN_A0_PUSH_FN)                 # 实时向热靴 MCU 推送 0xA0（更新 HS 0x2000011F）
+    _emit_addr(a, 1, MAIN_A0_ASYNC_FLAG_RAM)
+    a.movs(0, 1); a.strb_imm(0, 1, 0)     # 异步触发主循环 0xA0 热推热靴，绝不阻塞触摸回调
 
     a.label("ccb_ret")
     a.pop(0xF8, pc=True)
@@ -935,6 +993,20 @@ def build_main_canon_ttl_injection(spec) -> tuple[bytes, dict]:
     # -------------------------------------------------------------------------
     # 8) 字符串表 + UI 控件表 + 7 字 4bpp 抗锯齿中文 fallback 字库
     # -------------------------------------------------------------------------
+    a.label("b1_code_tbl")
+    a.emit(bytes([0x23, 0x63, 0xA3, 0xE3, 0xE3]))
+    a.label("tcm_rem_tbl")
+    a.emit(bytes([0, 0, 3, 3, 3, 7, 7, 7, 7, 10]))
+    a.label("cttl_rad_tbl")
+    a.emit(bytes([23, 0, 20, 20, 16]))
+    a.label("cttl_pal_tbl")
+    # 0:amber, 1:act_bg, 2:inact_bg, 3:bdr, 4:ring, 5:white, 6:div, 7:back_bg, 8:stat_bg, 9:stat_bdr, 10:muted
+    a.emit(bytes([
+        0xFD, 0x9F, 0x0A, 0x28, 0x1D, 0x0A, 0x16, 0x16, 0x18,
+        0x2C, 0x2C, 0x32, 0x58, 0x58, 0x60, 0xFF, 0xFF, 0xFF,
+        0x26, 0x26, 0x2C, 0x1C, 0x1C, 0x1E, 0x11, 0x11, 0x13,
+        0x2E, 0x2E, 0x34, 0x8E, 0x8E, 0x93,
+    ]))
     a.cstr("s_cttl_back", "<")
     a.cstr("s_cttl_cn", CTTL_STR_TILE_CN)
     a.cstr("s_cttl_en", CTTL_STR_TILE_EN)
@@ -942,6 +1014,8 @@ def build_main_canon_ttl_injection(spec) -> tuple[bytes, dict]:
     a.cstr("s_godox_en", CTTL_STR_GODOX_EN)
     a.cstr("s_canon_cn", CTTL_STR_CANON_CN)
     a.cstr("s_canon_en", CTTL_STR_CANON_EN)
+    a.cstr("s_sub_godox", "RF 0xB9 Stock")
+    a.cstr("s_sub_canon", "RF 0xE0-E5 Canon E-TTL II")
     a.cstr("s_stat_godox", CTTL_STR_STAT_GODOX)
     a.cstr("s_stat_canon", CTTL_STR_STAT_CANON)
 
@@ -951,15 +1025,37 @@ def build_main_canon_ttl_injection(spec) -> tuple[bytes, dict]:
         a.emit(struct.pack("<HHHHBBH", x, y, w, h, st_off, flags, 0))
         a.word_label(en_lbl)
         a.word_label(cn_lbl)
+    a.align(4)
 
-    # LVGL v8 只读扩展字库 font_cttl_cn（佳/协/原/牛/神/能/议，.fallback -> 原厂 font_cn）
+    code = a.build()
+    if len(code) > CTTL_INJ_SIZE:
+        raise ValueError("主控 Canon TTL 注入 %d B 超出 4 KiB 预留区 %d B" % (len(code), CTTL_INJ_SIZE))
+    return code, {
+        "hook_sync_d0_mode": a.labels["hook_sync_d0_mode"],
+        "hook_sync_a0_mode": a.labels["hook_sync_a0_mode"],
+        "hook_spi_rx_hdr": a.labels["hook_spi_rx_hdr"],
+        "hook_spi_rx_dispatch": a.labels["hook_spi_rx_dispatch"],
+        "canon_rx_b1": a.labels["canon_rx_b1"],
+        "canon_rx_ba": a.labels["canon_rx_ba"],
+        "hook_canon_tcm": a.labels["hook_canon_tcm"],
+        "build_canon_ttl_page": a.labels["build_canon_ttl_page"],
+        "hlp_refresh_cttl_ui": a.labels["hlp_refresh_cttl_ui"],
+        "cttl_page_cb": a.labels["cttl_page_cb"],
+        "font_cttl_cn": CTTL_FONT_BASE,
+        "size": len(code),
+    }
+
+
+def build_cttl_font_blob(spec) -> bytes:
+    """构建独立放置于 0x080F0780 的 LVGL v8 7 字 4bpp 抗锯齿中文 fallback 字库（佳/协/原/牛/神/能/议）。"""
+    from families import x3_family
+    a = x3_family._Asm(CTTL_FONT_BASE)
     glyphs = _decode_cttl_cn_glyphs()
     r_start = glyphs[0][0]
     r_end = glyphs[-1][0]
     r_len = (r_end - r_start) + 1
     deltas = [g[0] - r_start for g in glyphs]
 
-    a.align(4)
     a.label("font_cttl_cn")
     a.emit(struct.pack("<IIIII",
                        spec.lv_font_get_dsc_fn,
@@ -995,35 +1091,22 @@ def build_main_canon_ttl_injection(spec) -> tuple[bytes, dict]:
     a.label("cttl_glyph_bmp")
     a.emit(bytes(bmp_blob))
     a.align(4)
-
-    code = a.build()
-    if len(code) > CTTL_INJ_SIZE:
-        raise ValueError("主控 Canon TTL 注入 %d B 超出 4 KiB 预留区 %d B" % (len(code), CTTL_INJ_SIZE))
-    return code, {
-        "hook_sync_d0_mode": a.labels["hook_sync_d0_mode"],
-        "hook_sync_a0_mode": a.labels["hook_sync_a0_mode"],
-        "hook_spi_rx_hdr": a.labels["hook_spi_rx_hdr"],
-        "hook_spi_rx_dispatch": a.labels["hook_spi_rx_dispatch"],
-        "canon_rx_b1": a.labels["canon_rx_b1"],
-        "canon_rx_ba": a.labels["canon_rx_ba"],
-        "hook_canon_tcm": a.labels["hook_canon_tcm"],
-        "build_canon_ttl_page": a.labels["build_canon_ttl_page"],
-        "hlp_refresh_cttl_ui": a.labels["hlp_refresh_cttl_ui"],
-        "cttl_page_cb": a.labels["cttl_page_cb"],
-        "font_cttl_cn": a.labels["font_cttl_cn"],
-        "size": len(code),
-    }
+    blob = a.build()
+    if len(blob) > CTTL_FONT_SIZE:
+        raise ValueError("Canon TTL 字库 %d B 超出 0x080F0780 预留区 %d B" % (len(blob), CTTL_FONT_SIZE))
+    return blob
 
 
 # ===========================================================================
 # 3) 统一补丁清单与检测（同时覆盖主控 MCU + 内嵌热靴子固件）
 # ===========================================================================
 def canon_ttl_patched_regions(spec) -> list[tuple[int, bytes, bytes, str]]:
-    """返回 X3-C 双 MCU Canon Native E-TTL II 全部补丁区（主控 VA 统一寻址）。"""
+    """返回 X3-C 双 MCU Direct EV TTL 全部补丁区（主控 VA 统一寻址）。"""
     from families import x3_family
     _Asm = x3_family._Asm
 
     main_code, mlo = build_main_canon_ttl_injection(spec)
+    font_blob = build_cttl_font_blob(spec)
     hs_code, hlo = build_hs_canon_ttl_injection()
 
     def _bl(src: int, dst: int) -> bytes:
@@ -1037,7 +1120,10 @@ def canon_ttl_patched_regions(spec) -> list[tuple[int, bytes, bytes, str]]:
     return [
         # 主控代码洞 0x080ED000 (4 KiB)
         (CTTL_INJ_BASE, b"\xff" * len(main_code), main_code,
-         "主控 Canon Native E-TTL II 引擎 + TCM + Page 17 UI + 7字4bpp中文字库 (%d B)" % len(main_code)),
+         "主控 Direct EV TTL 引擎 + TCM + Page 17 AMOLED UI (%d B)" % len(main_code)),
+        # 扩展字库 0x080F0780 (2176 B)
+        (CTTL_FONT_BASE, b"\xff" * len(font_blob), font_blob,
+         "主控 0x080F0780 7字4bpp抗锯齿中文字库 font_cttl_cn (%d/%d B)" % (len(font_blob), CTTL_FONT_SIZE)),
         # 主控 -> 热靴协议模式同步 (0xD0 / 0xA0#1 / 0xA0#2)
         (MAIN_D0_SYNC_HOOK, MAIN_D0_SYNC_ORIG, _bl(MAIN_D0_SYNC_HOOK, mlo["hook_sync_d0_mode"]),
          "0xD0 同步帧字节+7: BL -> 注入 TTL_PROTO_MODE(0x20000DF3) 至热靴 0x2000011F"),
@@ -1052,17 +1138,17 @@ def canon_ttl_patched_regions(spec) -> list[tuple[int, bytes, bytes, str]]:
          "SPI1 RX 分发: B.W -> Canon 0xBA/0xB1 私有协议 0xE0..0xE5（神牛模式回原厂 TBB）"),
         # 主控 TCM 精确线性转换
         (MAIN_TCM_HOOK, MAIN_TCM_ORIG, _bw(MAIN_TCM_HOOK, mlo["hook_canon_tcm"]),
-         "TCM FUN_080166CC: B.W -> Canon 8->10 units/EV 线性无损 TCM（支持 1/1..1/8192）"),
+         "TCM tcm_convert_fn(0x080166CC): B.W -> 8->10 units/EV 线性无损 TCM（支持 1/1..1/8192）"),
         # 热靴 MCU 钩子与尾部 128B 代码洞（通过主固件 VA 0x080F8000+ 自动落位，开机自动升级热靴 MCU）
         (_hs_va_to_main_va(HS_HOOK_VA), HS_HOOK_ORIG, hs_bl,
-         "热靴 MCU FUN_08004BC0(0x08004C16): BL -> Canon/Godox 模式分流"),
+         "热靴 MCU hotshoe_ttl_dispatch(0x08004C16): BL -> Direct EV / Stock 模式分流"),
         (_hs_va_to_main_va(HS_CAVE_VA), b"\x00" * len(hs_code), hs_code,
-         "热靴 MCU 尾部空白区(0x08007D9C): 25B 0xBA 佳能原始物理量流式发送器 (%d B)" % len(hs_code)),
+         "热靴 MCU 尾部空白区(0x08007D9C): 25B 0xBA 热靴原始物理量流式发送器 (%d B)" % len(hs_code)),
     ]
 
 
 def detect_canon_ttl_from_image(spec, patched: bytes) -> bool:
-    """从已打补丁的 X3-C 镜像探测是否启用了 Canon Native E-TTL II 重写。"""
+    """从已打补丁的 X3-C 镜像探测是否启用了 Direct EV TTL 引擎。"""
     off = CTTL_INJ_BASE - spec.base
     if off < 0 or off + len(CTTL_HDR_MAGIC) > len(patched):
         return False
@@ -1212,6 +1298,9 @@ def verify_canon_ttl_suite(spec, orig: bytes, patched: bytes, key: int,
             MAIN_DELAY_US_FN, 0x08038400, 0x08038128, 0x080382C8, 0x08038224,
             0x08038216, 0x080380C4, 0x08035C78, 0x080138DC, 0x08013688,
             0x0800BDDC, 0x0800C0CC, 0x08031696, 0x08031594, 0x0802D97A,
+            spec.lv_obj_set_border_color, spec.lv_obj_set_border_opa,
+            spec.lv_obj_set_border_width, spec.lv_obj_set_text_color,
+            spec.lv_obj_add_flag, spec.lv_obj_clear_flag,
         }
 
         def m_hook(_u, addr, _sz, _ud):
@@ -1419,31 +1508,35 @@ def verify_canon_ttl_suite(spec, orig: bytes, patched: bytes, key: int,
                     "[主控 M4] Canon 线性 TCM (0.1EV=%s, 0.3EV=%s, 覆盖 1/1..1/8192) + Godox 原厂 TCM=0x%02X"
                     % (tcm_01_ok, tcm_03_ok, godox_tcm_v)))
 
-    # B8) Page 17 UI 构建 + 触摸切换 (Godox <-> Canon) + 持久化保存 + 热推 0xA0 + 全字库零缺字
+    # B8) Page 17 UI 构建 + 抗 lv_indev_data_t(0x20001148..0x2000115B) 覆写回归 + 触摸切换 + 异步 0xA0 标志
     uc, rec = make_main_uc()
     uc.mem_write(CTTL_PROTO_RAM, b"\xFF")  # 模拟首次刷机擦除态
     uc.mem_write(spec.ui_busy_ram, b"\x00" * 16)
+    uc.mem_write(MAIN_A0_ASYNC_FLAG_RAM, b"\x00")
     call_main(uc, mlo["build_canon_ttl_page"], r0=0x2002F000)
     norm_v = uc.mem_read(CTTL_PROTO_RAM, 1)[0]
     btn_back, btn_g, btn_c, lbl_s = struct.unpack("<IIII", uc.mem_read(CTTL_STATE_RAM, 16))
-    # 模拟点击「佳能原厂协议」卡片
+    # 关键真机回归测试：模拟 lv_indev_read_timer 每 10ms 覆写 0x20001148..0x2000115B，验证 CTTL_STATE_RAM(0x2005FC00) 零受损！
+    uc.mem_write(0x20001148, b"\x55" * 20)
+    # 模拟点击「精准线性协议」卡片
     ev_ptr = 0x20035000
     uc.mem_write(ev_ptr, struct.pack("<IIBB", 0, btn_c, 4, 0))
     call_main(uc, mlo["cttl_page_cb"], r0=ev_ptr)
     v_canon = uc.mem_read(CTTL_PROTO_RAM, 1)[0]
-    sv1, a0_1 = rec["save"], rec["a0_push"]
+    sv1, a0_1 = rec["save"], uc.mem_read(MAIN_A0_ASYNC_FLAG_RAM, 1)[0]
     txt_canon = rec["lv_txt"][-1][1] if rec["lv_txt"] else ""
-    # 模拟点击「神牛原版协议」卡片
+    uc.mem_write(MAIN_A0_ASYNC_FLAG_RAM, b"\x00")
+    # 模拟点击「标准原版协议」卡片
     uc.mem_write(ev_ptr, struct.pack("<IIBB", 0, btn_g, 4, 0))
     call_main(uc, mlo["cttl_page_cb"], r0=ev_ptr)
     v_godox = uc.mem_read(CTTL_PROTO_RAM, 1)[0]
-    sv2, a0_2 = rec["save"], rec["a0_push"]
+    sv2, a0_2 = rec["save"], uc.mem_read(MAIN_A0_ASYNC_FLAG_RAM, 1)[0]
     txt_godox = rec["lv_txt"][-1][1] if rec["lv_txt"] else ""
     ok_ui = (norm_v == 0 and btn_back != 0 and btn_g != 0 and btn_c != 0 and lbl_s != 0
              and v_canon == 1 and sv1 == 1 and a0_1 == 1 and txt_canon == CTTL_STR_STAT_CANON
-             and v_godox == 0 and sv2 == 2 and a0_2 == 2 and txt_godox == CTTL_STR_STAT_GODOX)
+             and v_godox == 0 and sv2 == 2 and a0_2 == 1 and txt_godox == CTTL_STR_STAT_GODOX)
     results.append((ok_ui,
-                    "[主控 M4] Page %d「TTL协议」UI 切换: 0xFF->0->Canon(save=%d,A0=%d,%s)->Godox(save=%d,A0=%d,%s)"
+                    "[主控 M4] Page %d「TTL协议」AMOLED 切换(0x2005FC00 零冲突): 0xFF->0->Canon(save=%d,A0_flg=%d,%s)->Godox(save=%d,A0_flg=%d,%s)"
                     % (canon_ttl_page_id, sv1, a0_1, txt_canon, sv2, a0_2, txt_godox)))
 
     # B9) LVGL 真实字库函数调用校验：验证全部中/英文字形 0 缺字

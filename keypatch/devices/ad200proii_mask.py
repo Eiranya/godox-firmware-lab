@@ -39,6 +39,7 @@ if _KEYPATCH_DIR not in sys.path:
 import antireplay  # noqa: E402
 import common  # noqa: E402
 import ext_8192  # noqa: E402
+import native_ttl_rx as nttl_rx  # noqa: E402
 
 BASE = 0x0800C000
 ORIGINAL_SIZE = 387248
@@ -86,12 +87,15 @@ RAM_MOD_MODE = 0x2000000A
 RAM_M_POWER = 0x20000010
 RAM_MENU_EDIT = 0x20000016
 RAM_MENU_CURSOR = 0x20000017
+RAM_RF_GROUP = 0x20000018
 RAM_RF_CH = 0x2000001B
 RAM_RF_ID = 0x2000001C
 RAM_MOD_PCT = 0x2000001D
+RAM_TTL_PWR = 0x20000039
 RAM_PROP_CACHE = 0x2000003A
 RAM_END_C = 0x2000003C
 RAM_FLASHING = 0x2000003F
+RAM_BRAND = 0x20000070
 RAM_LED_MODE = 0x20000071
 RAM_INTER_CNT = 0x20000072
 OD11_FLAG_ADDR = 0x20000075              # 空闲 .data 字节（位于 1B 0x20000074 与 0x20000078 之间）
@@ -121,6 +125,17 @@ RAM_AR_CAND_CTR = 0x2001D5A8             # +0x20..+0x2F: uint32_t cand_ctr[4] (K
 RAM_AR_RXBUF = 0x2001D5B8                # +0x30..+0x3B: uint8_t ar_rxbuf[12] (12 B 安全帧缓冲)
 RAM_ATK_ALARM = 0x2001D5C4               # +0x3C: uint8_t 重放/验签失败告警标志 (ATK)
 RAM_AR_MODE_SYNCED = 0x2001D5C5          # +0x3D: uint8_t 上次已同步至 CC2500 的 KEY 模式 (0/1/2)
+RAM_NTTL_STATE = 0x2001D5C8              # +0x40..+0x43: 4 B 多品牌原厂 TTL 2.4G RF v1 (0xE0..0xE5) 状态区 (hdr/wire/mask/eff)
+
+# 多品牌原厂 TTL 2.4G RF v1 独立 106 B 重复函数去重洞（与 0x080286BC 逐字节全同，仅 1 处 BL 调用 0x080325EC，零函数指针）
+NTTL_DUP_KEEP_ADDR = 0x080286BC
+NTTL_DUP_CAVE_ADDR = 0x08028726
+NTTL_DUP_CAVE_END = 0x08028790
+NTTL_DUP_CALLER = 0x080325EC
+RF1_RX_FN = 0x08016930
+RF1_RX_HOOK = 0x08016934
+RF2_RX_FN = 0x08017994
+RF2_RX_HOOK = 0x08017998
 
 # 固件内已核验功能与 LVGL API 地址
 FN_GET_T01 = 0x0800FE40
@@ -406,6 +421,10 @@ ORIG_SITES = {
     0x08014F86: bytes.fromhex("0748047010bd"),
     0x0800F3E2: bytes.fromhex("2548007801280ad127f023fd2348817841f001018170214940f6c4100880"),
     0x0801A120: bytes.fromhex("2e48007801280ad11cf084fe2c48817841f0010181702b4940f6c4100880"),
+    # 多品牌原厂 TTL 2.4G RF v1 (0xE0..0xE5) 106 B 去重调用与双路径 RF1/RF2 接收挂钩
+    0x080325EC: bytes.fromhex("f6f79bf8"),
+    0x08016934: bytes.fromhex("502803d0fa4b1b789842"),
+    0x08017998: bytes.fromhex("502803d0fb4b1b789842"),
 }
 
 DEVICE = {
@@ -657,6 +676,10 @@ class _ThumbAsm:
     def ldrb_idx(self, rt: int, rn: int, rm: int) -> None:
         assert 0 <= rt <= 7 and 0 <= rn <= 7 and 0 <= rm <= 7
         self.raw(struct.pack("<H", 0x5C00 | (rm << 6) | (rn << 3) | rt))
+
+    def strb_idx(self, rt: int, rn: int, rm: int) -> None:
+        assert 0 <= rt <= 7 and 0 <= rn <= 7 and 0 <= rm <= 7
+        self.raw(struct.pack("<H", 0x5400 | (rm << 6) | (rn << 3) | rt))
 
     def sub_sp(self, imm: int) -> None:
         assert (imm & 3) == 0 and 4 <= imm <= 508
@@ -1026,11 +1049,11 @@ def _build_all_patches(key: int, opts: dict) -> tuple[list[tuple[int, bytes, str
         build_sync_cave(key),
         "+0x%02X >= %d -> 0x%04X^(ID&0x7F)，否则原厂公式（原厂 Mask 完整保留）" % (MODE_OFFSET, MODE_THRESHOLD, key),
     ))
-    # 扩展 .bss scatterload 清零长度 +64 B（自动清零 0x2001D588..0x2001D5C7 句柄与抗重放状态槽）
+    # 扩展 .bss scatterload 清零长度 +72 B（自动清零 0x2001D588..0x2001D5CF 句柄、抗重放与 Native TTL 状态槽）
     patches.append((
         0x0806A728,
-        struct.pack("<I", 0x0001CEC0),
-        "scatterload zeroinit 长度 0x1CE80 -> 0x1CEC0（启动清零独立 KEY 与抗重放状态槽）",
+        struct.pack("<I", 0x0001CEC8),
+        "scatterload zeroinit 长度 0x1CE80 -> 0x1CEC8（启动清零独立 KEY、抗重放与 Native TTL 状态槽）",
     ))
     # 固件版本号 V9.1.2（设备信息中英文 + 主菜单第 15 项版本行）
     patches.extend([
@@ -2440,6 +2463,69 @@ def _build_all_patches(key: int, opts: dict) -> tuple[list[tuple[int, bytes, str
                  "mtask PROP 查表 r1 限幅保护"),
             ])
 
+    # ------------------------------------------------------------------
+    # 7. 多品牌原厂 TTL 2.4G RF v1 (0xE0..0xE5) 双路径 RF1/RF2 统一接收引擎（106 B 独立去重洞）
+    # ------------------------------------------------------------------
+    na = _ThumbAsm(NTTL_DUP_CAVE_ADDR, NTTL_DUP_CAVE_END)
+    na.label("nttl_rx_check")
+    na.cmp_i(0, nttl_rx.GRP_ALL)
+    na.bcc16("eq", "nttl_grp_ok")
+    na.ldr_lit(3, RAM_RF_GROUP)
+    na.ldrb_i(3, 3, 0)
+    na.cmp_r(0, 3)
+    na.bcc16("ne", "nttl_ret_exit")
+    na.label("nttl_grp_ok")
+    na.mov_r(3, 1)
+    na.subs_i(3, nttl_rx.KEY_MIN)
+    na.cmp_i(3, nttl_rx.KEY_MAX - nttl_rx.KEY_MIN)
+    na.bcc16("hi", "nttl_ret_cont")
+    na.push([4], lr=False)
+    na.ldr_lit(4, RAM_NTTL_STATE)
+    na.cmp_i(3, 1)
+    na.bcc16("ls", "nttl_st_idx")
+    na.cmp_i(3, nttl_rx.KEY_EFF - nttl_rx.KEY_MIN)
+    na.bcc16("ne", "nttl_pop_exit")
+    na.cmp_i(0, nttl_rx.GRP_ALL)
+    na.bcc16("eq", "nttl_e5_mask")
+    na.strb_i(2, 4, nttl_rx.NTTL_OFF_EFF)
+    na.ldr_lit(4, RAM_BRAND)
+    na.movs(3, nttl_rx.STOCK_BRAND_8EV)
+    na.strb_i(3, 4, 0)
+    na.movs(1, nttl_rx.KEY_STOCK_TTL)
+    na.pop([4], pc=False)
+    na.label("nttl_ret_cont")
+    na.movs(3, 0)
+    na.bx_lr()
+    na.label("nttl_e5_mask")
+    na.strb_i(2, 4, nttl_rx.NTTL_OFF_MASK)
+    na.b16("nttl_pop_exit")
+    na.label("nttl_st_idx")
+    na.strb_idx(2, 4, 3)
+    na.label("nttl_pop_exit")
+    na.pop([4], pc=False)
+    na.label("nttl_ret_exit")
+    na.movs(3, 1)
+    na.bx_lr()
+
+    nttl_bytes, nttl_labels = na.build()
+    meta["labels_nttl"] = nttl_labels
+    resolved.append((
+        NTTL_DUP_CALLER,
+        _t_b_w(NTTL_DUP_CALLER, NTTL_DUP_KEEP_ADDR, link=True),
+        "重复函数去重重定向 0x%08X -> 0x%08X（释放 106 B 洞）" % (NTTL_DUP_CALLER, NTTL_DUP_KEEP_ADDR),
+    ))
+    resolved.append((
+        NTTL_DUP_CAVE_ADDR,
+        nttl_bytes,
+        "Native TTL 2.4G RF v1 (0xE0..0xE5) 接收引擎 (%d/%d B)" % (len(nttl_bytes), NTTL_DUP_CAVE_END - NTTL_DUP_CAVE_ADDR),
+    ))
+    for p_lbl, hva in (("RF1", RF1_RX_HOOK), ("RF2", RF2_RX_HOOK)):
+        resolved.append((
+            hva,
+            _t_b_w(hva, nttl_labels["nttl_rx_check"], link=True) + _t_nop_pad(4) + b"\x00\x2b",
+            "多品牌原厂 TTL 2.4G RF v1 (0xE0..0xE5) %s 接收挂钩 @ 0x%08X" % (p_lbl, hva),
+        ))
+
     return resolved, meta
 
 
@@ -2502,6 +2588,10 @@ def _check(data: bytes, patches: list[tuple[int, bytes, str]]) -> None:
                 base_k = _off(AREA_W_KEEP_ADDR + (k + 1) * 12)
                 if data[base_k:base_k + 12] != keep:
                     raise ValueError("lv_area_get_width 重复副本 #%d 与主体非逐字节一致，放弃写入" % k)
+        elif va == NTTL_DUP_CAVE_ADDR:
+            keep = data[_off(NTTL_DUP_KEEP_ADDR):_off(NTTL_DUP_KEEP_ADDR) + 106]
+            if data[_off(NTTL_DUP_CAVE_ADDR):_off(NTTL_DUP_CAVE_ADDR) + 106] != keep:
+                raise ValueError("0x%08X 106 B 重复函数与 0x%08X 非逐字节一致，放弃写入" % (NTTL_DUP_CAVE_ADDR, NTTL_DUP_KEEP_ADDR))
 
 
 def apply(data: bytes, key: int, full: bool = True, options: dict | None = None):
@@ -3766,6 +3856,53 @@ def verify(patched: bytes, key: int, full: bool = True, options: dict | None = N
               % (lf["fire1"], lf["fire2"], want_ccr1))
         check(lf["end"] == (0, 0, 0, 75),
               "闪光结束立即归 0%% 并保留目标亮度 75%%: %r" % (lf["end"],))
+
+    # 6. 多品牌原厂 TTL 2.4G RF v1 (0xE0..0xE5) RF1/RF2 双路径 Unicorn 真机器码验证
+    def _run_nttl_rx(fn_va: int, grp: int, key_b: int, val_b: int, init_ttl: int = 0x77, init_brand: int = 2) -> tuple[int, int, bytes]:
+        from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2
+        uc, sent = _make_uc(patched)
+        uc.mem_write(RAM_RF_GROUP, b"\x0a")           # Group A (wire 0x0A)
+        uc.mem_write(RAM_TTL_PWR, bytes([init_ttl]))
+        uc.mem_write(RAM_BRAND, bytes([init_brand]))
+        uc.mem_write(RAM_NTTL_STATE, b"\x00\x00\x00\x00")
+        uc.reg_write(UC_ARM_REG_R0, grp)
+        uc.reg_write(UC_ARM_REG_R1, key_b)
+        uc.reg_write(UC_ARM_REG_R2, val_b)
+        uc.emu_start(fn_va | 1, sent, count=400)
+        return (
+            uc.mem_read(RAM_TTL_PWR, 1)[0],
+            uc.mem_read(RAM_BRAND, 1)[0],
+            bytes(uc.mem_read(RAM_NTTL_STATE, 4)),
+        )
+
+    nttl_ok = True
+    for p_fn in (RF1_RX_FN, RF2_RX_FN):
+        for hdr in nttl_rx.TEST_BRAND_HDRS + nttl_rx.TEST_BRAND_HDRS_HSS:
+            tv, bv, st = _run_nttl_rx(p_fn, nttl_rx.GRP_ALL, nttl_rx.KEY_HDR, hdr)
+            if st[0] != hdr or tv != 0x77 or bv != 2:
+                nttl_ok = False
+        for g_b, k_b, v_b in nttl_rx.TEST_TELEMETRY_FRAMES:
+            tv, bv, st = _run_nttl_rx(p_fn, g_b, k_b, v_b)
+            if (k_b == nttl_rx.KEY_WIRE and st[1] != v_b) or tv != 0x77 or bv != 2:
+                nttl_ok = False
+        tv, bv, st = _run_nttl_rx(p_fn, nttl_rx.GRP_ALL, nttl_rx.KEY_EFF, nttl_rx.TEST_PREFLASH_MASK)
+        if st[2] != nttl_rx.TEST_PREFLASH_MASK or st[3] != 0 or tv != 0x77 or bv != 2:
+            nttl_ok = False
+        tv, bv, st = _run_nttl_rx(p_fn, 0x0B, nttl_rx.KEY_EFF, 0xB8)
+        if st != b"\x00\x00\x00\x00" or tv != 0x77 or bv != 2:
+            nttl_ok = False
+        for eff in nttl_rx.TEST_EFF_B0S:
+            tv, bv, st = _run_nttl_rx(p_fn, 0x0A, nttl_rx.KEY_EFF, eff)
+            if st[3] != eff or tv != eff or bv != nttl_rx.STOCK_BRAND_8EV:
+                nttl_ok = False
+        for b9v in nttl_rx.TEST_STOCK_B9_VALS:
+            tv, bv, st = _run_nttl_rx(p_fn, 0x0A, nttl_rx.KEY_STOCK_TTL, b9v, init_brand=2)
+            if st != b"\x00\x00\x00\x00" or tv != b9v or bv != 2:
+                nttl_ok = False
+    check(
+        nttl_ok,
+        "Unicorn 多品牌原厂 TTL 2.4G RF v1 (0xE0..0xE5) RF1/RF2 双路径: 6品牌+HSS/遥测/掩码/0xE5(0xB8,0x98,0x58)/0xB9回归全通过",
+    )
 
     return res
 

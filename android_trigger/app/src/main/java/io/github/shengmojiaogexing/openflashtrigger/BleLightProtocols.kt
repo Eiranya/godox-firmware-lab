@@ -1,4 +1,4 @@
-package com.godox.x3floatingtrigger
+package io.github.shengmojiaogexing.openflashtrigger
 
 import java.nio.ByteBuffer
 import java.nio.ByteOrder

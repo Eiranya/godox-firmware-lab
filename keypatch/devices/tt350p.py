@@ -37,6 +37,7 @@ if _KEYPATCH_DIR not in sys.path:
     sys.path.insert(0, _KEYPATCH_DIR)
 
 import antireplay  # noqa: E402
+import cm0_dfuse_native_ttl as native_ttl_mod  # noqa: E402
 from common import normalize_options  # noqa: E402
 from families import cm0_flash  # noqa: E402
 
@@ -106,6 +107,7 @@ DEVICE = {
             "description": "绝不改动电容充电高压，在 1/1 之上新增独立 1.1 档位（1/2+0.7 <-> 1/1 <-> 1.1 绝不跳过 1/1），机顶/S1/S2/无线接收均输出 4800us 满放脉宽并支持 2.4G RF 0xFE 收发",
             "filename_tag": {False: "no11"},
         },
+        native_ttl_mod.NATIVE_TTL_OPTION,
     ],
 }
 
@@ -1284,6 +1286,9 @@ def _build_options_patches(orig_data: bytes, opts: dict) -> list[tuple[int, byte
             ),
         ])
 
+    if bool(opts.get("native_ttl", True)):
+        patches.extend(native_ttl_mod.build_native_ttl_patches("tt350p", opts))
+
     if not (u1024 or od11):
         return patches
 
@@ -1981,6 +1986,16 @@ def _verify_options(patched: bytes, orig_data: bytes | None, opts: dict) -> list
         f"Unicorn EEPROM_Load 校验 (max=0x{max_ui:02X}, 非法退回 0x2A): ({bytes(got_vals).hex()}) ok={ee_ok}",
     ))
 
+    # 13. 原厂品牌 TTL 协议升级（Pentax FEC 丢弃根治 + Slave RX 0xE0..0xE5 + Master TX 0xE0/0xE5/0xB9）
+    ref_orig = orig_data
+    if ref_orig is None:
+        tmp = bytearray(patched)
+        for va, before, _after, _desc in native_ttl_mod.build_native_ttl_patches("tt350p", {"native_ttl": True}):
+            off = va - cm0_flash.BASE
+            tmp[off:off + len(before)] = before
+        ref_orig = bytes(tmp)
+    results.extend(native_ttl_mod.verify_native_ttl("tt350p", patched, ref_orig, norm))
+
     return results
 
 
@@ -2069,4 +2084,7 @@ def apply(data: bytes, key: int, options: dict | None = None) -> tuple[bytes, li
 
 
 def verify(patched: bytes, key: int, options: dict | None = None) -> list[tuple[bool, str]]:
-    return cm0_flash.verify(SPEC, patched, key, options=options)
+    opts = dict(options) if options is not None else {}
+    if "native_ttl" not in opts and len(patched) == SPEC.image_size:
+        opts["native_ttl"] = native_ttl_mod.detect_native_ttl("tt350p", patched)
+    return cm0_flash.verify(SPEC, patched, key, options=opts)

@@ -1,4 +1,4 @@
-package com.godox.x3floatingtrigger
+package io.github.shengmojiaogexing.openflashtrigger
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
