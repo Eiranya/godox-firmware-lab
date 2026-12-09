@@ -1,0 +1,80 @@
+[
+  [
+    "inclusive area intersection",
+    134422196,
+    134422276,
+    "ed32d5c61de9ca19892d034aa3441e0b25b595cb8876dba811504fba65dacec8"
+  ],
+  [
+    "native label and descriptor init",
+    134493596,
+    134495112,
+    "88b590da2618cac0601af5b851faf0059d51874226d573ae70689f1f610d27b3"
+  ],
+  [
+    "SW context constructor and callback literals",
+    134503452,
+    134503592,
+    "7c7fc18da0ea7d42ec0a262dbf40c0cae75cccc09ef0685130894fa09f10fa1c"
+  ],
+  [
+    "native font lookup and metrics",
+    134511046,
+    134511872,
+    "77ebc0f4249a8d72fb9fd603c2ac198178e0da74cbf1194823ecc94a52e00535"
+  ],
+  [
+    "24px group font records, maps, face",
+    134674172,
+    134676460,
+    "73586a56cddc83cf77571ec96cef939073159deb40484e119cfc57103a57593e"
+  ],
+  [
+    "17px slider font records, maps, face",
+    134630060,
+    134631880,
+    "e1822664246e004ec1767fb329b7649a650ded22c5e3aa754d6006502841db1f"
+  ],
+  [
+    "page and back icon metrics",
+    134772548,
+    134773036,
+    "0a5e363a6936136d10c13a0c2417d7cbde18e208c47029c13b33f8f5658ca259"
+  ],
+  [
+    "mixed footer label code, metrics, text",
+    134793632,
+    134794210,
+    "89155a6c209ad8dfc296240d056acd3fd75754e464fbe00cd6c396ad8668ae1d"
+  ],
+  [
+    "supplementary footer face and records",
+    134794240,
+    134795408,
+    "43db554976d49a8b24de7f387834fdfce7d630e64b0db1abbc692c0553723c8d"
+  ],
+  [
+    "stock icon font handle",
+    134589728,
+    134589732,
+    "756ba8cd2d3c0ce2914ab06dd8f0f55e628939031ff94dd93b28e22356f0eeee"
+  ],
+  [
+    "stock icon metrics and face",
+    134839108,
+    134839228,
+    "8453a66fca4b79a72891231aee7285b899ad05350cb5e617a955ec0c132ed256"
+  ],
+  [
+    "group availability predicate",
+    134787160,
+    134787272,
+    "f84709d16d5d1f9865b54d0bf7e7f6c69696dfa10d5f49fea2881579409e86fe"
+  ],
+  [
+    "target mask and visibility",
+    134789156,
+    134789260,
+    "b8a97ba1ea3f394c3797c62a1a8c566f4aec5a93b4d500f563f4519ec6cdc5fc"
+  ]
+]

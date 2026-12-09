@@ -1,0 +1,8 @@
+Previous image reproduced left edge ignored on first page and upward return ignored on expanded page
+PASS consecutive navigation incl. header, inner margins, both outer edges, quick-up and expanded-up, zero RF/Flash. Held: False
+PASS A up/down/right/left; minimum stays ON; one D1 per settled change; diagonal continuation locks vertical; held = False
+PASS consecutive navigation incl. header, inner margins, both outer edges, quick-up and expanded-up, zero RF/Flash. Held: True
+PASS A up/down/right/left; minimum stays ON; one D1 per settled change; diagonal continuation locks vertical; held = True
+PASS UNKNOWN row ignores taps/drags and is skipped by encoder, 55% preserved, zero RF/Flash
+PASS OFF row ignores taps/drags and is skipped by encoder, 55% preserved, zero RF/Flash
+PASS 3 pairs of inset/outer edge starts with vertical jitter, zero RF; start on track and cross edge retains horizontal dimming

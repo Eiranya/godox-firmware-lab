@@ -1,0 +1,5 @@
+3f58e256f2651425ef4ea7809e8ef557ab3a108a576dc9956bf5d687c2dbdacc compatibility.bin
+iT32_V1.18.bin 80 quiet services after cold start / browse / edit: 11496 / 11656 / 14056, 0 FIFO uploads in each window.
+compatibility.bin 80 quiet services after cold start / browse / edit: 11576 / 11576 / 11576, 0 FIFO uploads in each window.
+PASS blocked A level 88, swipe up immediately, D3(A) and D1(A,88) drain once, park, browse again and exit without a send.
+PASS disjoint merge and gesture exit with unfinished radio work 3f58e256f2651425ef4ea7809e8ef557ab3a108a576dc9956bf5d687c2dbdacc
