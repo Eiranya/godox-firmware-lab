@@ -1040,6 +1040,7 @@ class ITSonyGuardSpec:
     rx_grp_chain_orig4: bytes = b""
     rx_grp_chain_orig_tgt: int = 0
     rx_grp_chain_resume: int = 0
+    tx_d1_orig6: bytes = bytes.fromhex("d1208df81700")
     rx_oncam_chain_va: int = 0
     rx_oncam_chain_orig4: bytes = b""
     rx_oncam_chain_orig_tgt: int = 0
@@ -3977,7 +3978,7 @@ def _build_it_sony_guard(
     sg_blob, sg_syms = a.build()
 
     sg_patches.append((
-        _off(sg.tx_d1_va), bytes.fromhex("d1208df81700"),
+        _off(sg.tx_d1_va), sg.tx_d1_orig6,
         t32_bw(sg.tx_d1_va, sg_syms["cave_sony_tx_clamp"]) + _nop_pad(2),
         "索尼 MI 热靴 SPI3 TX 钳位：M/Multi 发包 <= 0x50 (1/256) 防机身死机重启（完整保留 TTL FEC）",
     ))

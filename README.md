@@ -40,6 +40,25 @@
 
 ---
 
+## 🤝 社区赞助 / 友情推荐
+
+<table>
+  <tr>
+    <td align="center" width="120">
+      <a href="https://scrm.s9vc.cn" target="_blank" rel="noopener noreferrer">
+        <img alt="绘星所-免费二摄工具箱" src="docs/images/sponsor_huixingsuo.jpg" width="92" style="border-radius:10px;">
+      </a>
+    </td>
+    <td>
+      <a href="https://scrm.s9vc.cn" target="_blank" rel="noopener noreferrer"><b>绘星所 - 免费二摄工具箱</b></a><br>
+      个人主页托管 · 一键生成接单图 · 面向二次元摄影师的免费实用工具箱<br>
+      🔗 访问地址：<a href="https://scrm.s9vc.cn" target="_blank" rel="noopener noreferrer">https://scrm.s9vc.cn</a>
+    </td>
+  </tr>
+</table>
+
+---
+
 ## 📖 目录
 
 - [八大核心亮点](#八大核心亮点)
@@ -452,7 +471,7 @@ CI 会在每次推送时自动执行语法检查、设备注册、抗重放内�
 - 本项目原创代码与文档：**[GPL-3.0-or-later](LICENSE)**。厂商固件与第三方组件不在许可范围内，详见 LICENSE 末尾的「许可范围说明」。
 - **社区贡献署名**：
   - **Godox AD200 Pro II（`ad200proii_mask`，V1.05 底层同步字代码洞架构）**：由 **Priestess（[@PriestessVFTS](https://github.com/PriestessVFTS)）** 独立逆向、编写补丁模块并完成实机验证（许可：GPL-3.0-or-later，详见 [`devices/ad200proii/README.md`](devices/ad200proii/README.md)）。
-  - **Godox iT32 V1.18（联调优化版下拉「联调」与息屏跟随整机待机、`1/1024` 正式版、五卡口群拍、八槽预设、循环拨轮、16 组逐组变焦与 24 mm 首格修正）**：由 **T.hiery（[@ggssghatsys-beep](https://github.com/ggssghatsys-beep)）**（PR #3 / PR #4 / `it32-v1.18-link-controls`）开发并融合进 Studio。
+  - **Godox iT32 V1.18（预设与造型灯待机版：P1–P8 自定义预设可选储存功率/焦距/造型灯、群拍记忆、远控造型灯手势与主控浅睡待机、下拉「联调」、五卡口群拍、循环拨轮、16 组逐组变焦与 `1/1024`）**：由 **T.hiery（[@ggssghatsys-beep](https://github.com/ggssghatsys-beep)）**（PR #3 / PR #4 / `it32-v1.18-preset-page`）开发并融合进 Studio。
   - **Godox AD100 Pro II 完整支持（V1.07 独立 KEY 菜单项 #14、1/1024、1.1/1 满放与主屏徽章）& macOS 原生启动层 / HID 刷写器（`启动神牛密钥工坊.command` / `scripts/*.sh` / `tools/macflash` / `docs/MACOS.md`）**：由 **[@Eiranya](https://github.com/Eiranya)**（PR #5 / PR #6）开发并合并进主线。
   - **Godox AD100 Pro II 样本与实机二分反馈**：感谢 Issue #2 社区贡献者提供的原厂固件样本与真机排查报告。
 - 相关独立项目：[**Godox-S3-Trigger**](https://github.com/YuchanHu/Godox-S3-Trigger) —— ESP32-S3 引闪器固件（GPL-3.0-or-later），本项目的协议结论与抗重放物理层实测与其净室实现互为交叉验证。
@@ -495,7 +514,8 @@ CI 会在每次推送时自动执行语法检查、设备注册、抗重放内�
   - **X3（全 6 款）**：移植 8 槽位 A/B 双扇区掉电原子预设（P1..P8 + 下拉快捷胶囊），新增预设页 **12 按钮滚轮编码器焦点组**（支持滚轮旋转切换、原生焦点框与点按确认，Save/Del 重绘后自动重建焦点组）。
   - **X2T（全 6 款）& XPro II（全 5 款）**：完整移植分组预设保存/读取功能，并打通 `1.3/1 ~ 1/8192` 功率扩展对齐。
 - **多品牌 BLE 常亮灯协同**：在 Python / Studio / ESP32-C3 协处理器 / Android 全链路新增 **Amaran Pano 60c（Telink SIG Mesh）** 控制，并将 `ble_bridge` 打包进独立 EXE。
-- **iT32 V1.18 联调基线持续融合**：合并 T.hiery `9daa965` 联调功率导航基线。
+- **iT32 V1.18 最新基线融合（`it32-v1.18-preset-page` / `75ceac8`）**：同步拉取 T.hiery 最新预设与造型灯待机版（P1–P8 自定义预设分别保存功率/焦距/造型灯、群拍开关冷启动记忆、远控造型灯手势与主控浅睡待机修复），并将工坊代码洞无冲突迁至只读空闲区 `0x08091800..0x08093FFF`（9,984 B 充裕余量）。
+- **X3 全系下拉预设与四页深色设置界面重做**：下拉快捷菜单重排为对称 2×2 `108×108` 大圆钮网格（锁屏 + 预设）；重构 `LED灯` / `KEY模式` / `预设` 三个深色设置页视觉与全页滚轮焦点组，并修复退出自定义页回设置网格时的 Case 0 越界隐患。
 - **社区 PR 正式合入主线**：合并 PR #5（Eiranya，AD100Pro II 完整菜单项 #14 / `1/1024` / `1.1/1` / 顶栏徽章）与 PR #6（Eiranya，macOS 原生启动层 / 脚本 / HID 刷写器）。
 - **真机问题集中修复**：
   - **iT30Pro（全 6 款）& iT32 / iT32_WZ**：修复 `lv_obj_add_flag_va` 与 `lv_obj_clear_flag_va` 地址颠倒导致的 16 分组 `A-C`/`A-D` 不可点及隐藏光控反向（附机器码静态守卫）；接入 `lv_obj_is_valid` 并拆分 `cave_sbar_wrap` / `cave_sbar_wrap_tx` 彻底消除切换本地闪光时的悬空指针 UAF 死机；TX 分组卡片升级 24px 全十六进制字库并调用 `lv_obj_align_to` 重新居中，顶栏 `A-C`/`A-D` 升级深青绿圆角胶囊按钮并扩大点击热区。

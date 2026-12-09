@@ -45,6 +45,10 @@ LEGACY_KEY_ON_FLAG_RAM = 0x20001080
 LED_STATE_RAM = 0x200010A0
 KEY_UI_STATE_RAM = 0x200010F0
 KEY_BADGE_RAM = 0x2000109C
+# 100% 独立零冲突挥发状态 SRAM（位于 __scatterload ZI 与 lv_mem 堆 0x20047800..0x2005FBFF 之上、384KB 边界之内）
+KEY_UI_EXTRA_RAM = 0x2005FC80
+LED_UI_EXTRA_RAM = 0x2005FCC0
+PRESET_UI_EXTRA_RAM = 0x2005FD00
 SAVE_SHADOW_KEY_OFFSET = 0x89
 SAVE_SHADOW_AR_OFFSET = 0x6E      # save_shadow[0x6E]: 独立持久化抗重放开关(0/1)，经全6卡口反汇编证实0引用
 SAVE_SHADOW_EPOCH_OFFSET = 0x70   # save_shadow[0x70..0x71]: 4B对齐 u16 持久化 Epoch(1..65535)
@@ -333,6 +337,22 @@ class X3Spec:
     @property
     def ar_seq_ram(self) -> int:
         return self.key_ui_state_ram + KEY_UI_AR_SEQ_OFFSET
+
+    @property
+    def lv_obj_set_border_color(self) -> int:
+        return self.lv_obj_set_bg_color + 0x22 if self.lv_obj_set_bg_color else 0
+
+    @property
+    def lv_obj_set_border_opa(self) -> int:
+        return self.lv_obj_set_bg_color + 0x3A if self.lv_obj_set_bg_color else 0
+
+    @property
+    def lv_obj_set_border_width(self) -> int:
+        return self.lv_obj_set_bg_color + 0x44 if self.lv_obj_set_bg_color else 0
+
+    @property
+    def lv_obj_set_text_color(self) -> int:
+        return self.lv_obj_set_bg_color + 0x138 if self.lv_obj_set_bg_color else 0
 
     @property
     def has_anti_replay(self) -> bool:
@@ -1596,20 +1616,20 @@ def build_btn_injection(spec: X3Spec, key: int,
 
 _KEY_UI_ITEMS: list[tuple[int, int, int, int, int, int, str, str]] = [
     # (x,   y,   w,   h, state_off, flags, en_lbl,        cn_lbl)
-    # flags: bit0=attach_cb, bit2=dark_bg(#1C1C1C), bit3=save_card_and_lbl_next,
+    # flags: bit0=attach_cb, bit2=transparent_title, bit3=save_card_and_lbl_next,
     #        bits4..5=font(0:EN,1:CN,2:AR_CN)
-    (9,    44,  68, 50, 0x00, 0x01, "s_key_back", "s_key_back"),
-    (83,   44, 276, 50, 0xFF, 0x14, "s_key_en",   "s_key_cn"),
-    (24,  136, 320, 96, 0x04, 0x01, "s_key_on",   "s_key_on"),
-    (24,  252, 320, 96, 0x08, 0x01, "s_key_off",  "s_key_off"),
+    (14,   12,  46, 46, 0x00, 0x01, "s_key_back", "s_key_back"),
+    (72,   12, 224, 46, 0xFF, 0x14, "s_key_en",   "s_key_cn"),
+    (26,  140, 152, 74, 0x04, 0x01, "s_key_on",   "s_key_on"),
+    (190, 140, 152, 74, 0x08, 0x01, "s_key_off",  "s_key_off"),
 ]
 
 _KEY_UI_ITEMS_AR: list[tuple[int, int, int, int, int, int, str, str]] = [
-    (9,    44,  68, 50, 0x00, 0x01, "s_key_back",  "s_key_back"),
-    (83,   44, 276, 50, 0xFF, 0x14, "s_key_en",    "s_key_cn"),
-    (24,  114, 320, 86, 0x04, 0x01, "s_key_on",    "s_key_on"),
-    (24,  214, 320, 86, 0x08, 0x01, "s_key_off",   "s_key_off"),
-    (24,  314, 320, 86, 0x0C, 0x29, "s_ar_off_en", "s_ar_off_cn"),
+    (14,   12,  46, 46, 0x00, 0x01, "s_key_back",  "s_key_back"),
+    (72,   12, 224, 46, 0xFF, 0x14, "s_key_en",    "s_key_cn"),
+    (26,  140, 152, 74, 0x04, 0x01, "s_key_on",    "s_key_on"),
+    (190, 140, 152, 74, 0x08, 0x01, "s_key_off",   "s_key_off"),
+    (14,  240, 340, 110, 0x0C, 0x29, "s_ar_off_en", "s_ar_off_cn"),
 ]
 
 
@@ -1617,16 +1637,7 @@ def build_ui_injection(spec: X3Spec, key: int,
                        anti_replay: bool = False,
                        ar_font_addr: int = 0,
                        ar_send_addr: int = 0) -> tuple[bytes, dict]:
-    """生成独立触摸屏「KEY模式 / KEY Mode」页面（含内置「抗重放」开关）+ 启动影子字节校验代码（spec.ui_inj_base 起）。
-
-    彻底不占用原厂「引闪距离 / Trigger Dist」(`RAM_DIST` / `dist_cb` / `dist_pa_patch`)：
-    - `hook_boot_key_sanitize`：挂接 `boot_clamp_pop`，将未写态 `0xFF` 的 `shadow+0x89`(KEY) / `shadow+0x6E`(抗重放)
-      安全归一为 `0`，清零易失 `AR_SEQ`，并在开机时自动推进持久化 `AR_EPOCH`（防断电重放）；
-    - `build_key_page(win)`：独立构建 `<` 返回、标题「KEY模式 / KEY Mode」、「KEY ON」、「KEY OFF」、
-      独立「抗重放:关/开 (Anti-Replay: OFF/ON)」开关卡片与左侧原生白色滑动条；
-    - `key_page_cb(ev)`：点击 `KEY ON` 写 `shadow+0x89 = 1`、刷橙色高亮、发 `[D5 00]` 并保存；
-      点击 `KEY OFF` 写 `0`、静默恢复普通同步字并保存；点击「抗重放」翻转 `shadow+0x6E` 并保存。
-    """
+    """生成独立触摸屏「KEY模式 / KEY Mode」原生 AMOLED 风格页面（含抗重放卡片）+ 启动影子字节校验代码。"""
     a = _Asm(spec.ui_inj_base)
     key_ram = spec.persisted_key_ram
     use_ar = bool(anti_replay and spec.has_anti_replay and ar_font_addr and ar_send_addr)
@@ -1649,7 +1660,6 @@ def build_ui_injection(spec: X3Spec, key: int,
         a.movs(2, 0)
         a.strb_imm(2, 0, 0)
         a.label("bar_ok")
-        # 清零易失 SEQ，推进持久化 Epoch (+1, 0/0xFFFF -> 1)
         _emit_addr(a, 0, spec.ar_seq_ram)
         a.movs(1, 0)
         a.strb_imm(1, 0, 0)
@@ -1665,7 +1675,6 @@ def build_ui_injection(spec: X3Spec, key: int,
         a.movs(1, 1)
         a.label("bep_store")
         a.strh(1, 0, 0)
-        # 仅当 AR_ON == 1 时置 save_flag_ram = 1，使新开机 Epoch 落盘
         a.cmp_imm(2, 0); a.beq("bar_done")
         _emit_addr(a, 0, spec.save_flag_ram)
         a.movs(1, 1)
@@ -1673,20 +1682,86 @@ def build_ui_injection(spec: X3Spec, key: int,
         a.label("bar_done")
     a.emit(spec.boot_clamp_pop_orig)  # pop.w {r4, r5, r6, r7, r8, pc}
 
-    # 2) build_key_page(win = r0) -> 独立 KEY 设置页
+    # 辅助子程序：hlp_k_style(r0=obj, r1=bg_col, r2=bdr_col, r3=bdr_w)
+    a.label("hlp_k_style")
+    a.push(0xF8, lr=True)             # push {r3..r7, lr} (24B, 8B对齐)
+    a.mov(4, 0); a.mov(5, 1); a.mov(6, 2); a.mov(7, 3)
+    a.cmp_imm(4, 0); a.beq("ks_ret")
+    a.mov(0, 4); a.mov(1, 5); a.movs(2, 0); a.bl(spec.lv_obj_set_bg_color)
+    a.mov(0, 4); a.movs(1, 0xFF); a.movs(2, 0); a.bl(spec.lv_obj_set_bg_opa)
+    a.mov(0, 4); a.mov(1, 7); a.movs(2, 0); a.bl(spec.lv_obj_set_border_width)
+    a.cmp_imm(7, 0); a.beq("ks_nobdr")
+    a.mov(0, 4); a.mov(1, 6); a.movs(2, 0); a.bl(spec.lv_obj_set_border_color)
+    a.mov(0, 4); a.movs(1, 0xFF); a.movs(2, 0); a.bl(spec.lv_obj_set_border_opa)
+    a.b_w("ks_ret")
+    a.label("ks_nobdr")
+    a.mov(0, 4); a.movs(1, 0); a.movs(2, 0); a.bl(spec.lv_obj_set_border_opa)
+    a.label("ks_ret")
+    a.pop(0xF8, pc=True)
+
+    # 2) build_key_page(win = r0) -> 原生 AMOLED 风格 KEY 设置页
     a.label("build_key_page")
-    a.push(0xF8, lr=True)             # push {r3,r4,r5,r6,r7,lr} (24B)
-    a.sub_sp(16)                      # [sp+0..11]=args, [sp+12]=card_tmp (total 40B, 8B对齐)
+    a.push(0xF8, lr=True)             # push {r3..r7, lr} (24B)
+    a.sub_sp(16)                      # [sp+0..11]=args, [sp+12]=tmp (40B, 8B对齐)
     a.mov(4, 0)                       # r4 = win
     _emit_addr(a, 5, spec.key_ui_state_ram)
-    a.movs(6, 0)                      # r6 = item_idx
 
+    # 2a) 顶部细分割线 (20, 66, 328, 1)
+    a.movw(0, 328); a.str_sp(0, 0); a.movs(0, 1); a.str_sp(0, 4)
+    a.mov(0, 4); a.movs(1, 1); a.movs(2, 20); a.movs(3, 66)
+    a.bl(spec.obj_rect_fn); a.str_sp(0, 12)
+    a.movs(1, 2); a.bl(spec.lv_obj_clear_flag)
+    a.movs(0, 0x26); a.movs(1, 0x26); a.movs(2, 0x2C); a.bl(spec.lv_color_rgb)
+    a.mov(1, 0); a.ldr_sp(0, 12); a.movs(2, 0); a.bl(spec.lv_obj_set_bg_color)
+    a.ldr_sp(0, 12); a.movs(1, 0xFF); a.movs(2, 0); a.bl(spec.lv_obj_set_bg_opa)
+
+    # 2b) Section 1 分段容器外框 (14, 82, 340, 144, r=20, bg=#161618, bdr=1px #2C2C32)
+    a.movw(0, 340); a.str_sp(0, 0); a.movs(0, 144); a.str_sp(0, 4)
+    a.mov(0, 4); a.movs(1, 1); a.movs(2, 14); a.movs(3, 82)
+    a.bl(spec.obj_rect_fn); a.str_sp(0, 12)
+    a.movs(1, 2); a.bl(spec.lv_obj_clear_flag)
+    a.ldr_sp(0, 12); a.movs(1, 20); a.movs(2, 0); a.bl(spec.lv_obj_set_radius)
+    a.movs(0, 0x16); a.movs(1, 0x16); a.movs(2, 0x18); a.bl(spec.lv_color_rgb); a.mov(6, 0)
+    a.movs(0, 0x2C); a.movs(1, 0x2C); a.movs(2, 0x32); a.bl(spec.lv_color_rgb); a.mov(2, 0)
+    a.ldr_sp(0, 12); a.mov(1, 6); a.movs(3, 1); a.bl("hlp_k_style")
+    if spec.font_16_addr:
+        a.movs(0, 0x8E); a.movs(1, 0x8E); a.movs(2, 0x93); a.bl(spec.lv_color_rgb); a.str_sp(0, 4)
+        _emit_addr(a, 0, spec.font_16_addr); a.str_sp(0, 0)
+        a.addr_label(0, "s_key_sec_cap"); a.str_sp(0, 8)
+        a.ldr_sp(0, 12); a.movs(1, 1); a.movs(2, 18); a.movs(3, 16); a.bl(spec.lbl_create_fn)
+    a.movs(0, 64); a.str_sp(0, 0); a.movs(0, 26); a.str_sp(0, 4)
+    a.ldr_sp(0, 12); a.movs(1, 1); a.movw(2, 258); a.movs(3, 12)
+    a.bl(spec.obj_rect_fn); a.mov(6, 0)
+    a.movs(1, 2); a.bl(spec.lv_obj_clear_flag)
+    a.mov(0, 6); a.movs(1, 13); a.movs(2, 0); a.bl(spec.lv_obj_set_radius)
+    a.mov(0, 6); a.movs(1, 0xFF); a.movs(2, 0); a.bl(spec.lv_obj_set_bg_opa)
+    a.bl(spec.lv_color_white); a.str_sp(0, 4)
+    _emit_addr(a, 0, spec.font_16_addr or spec.font_en_addr); a.str_sp(0, 0)
+    a.addr_label(0, "s_badge_off"); a.str_sp(0, 8)
+    a.mov(0, 6); a.movs(1, 9); a.movs(2, 0); a.movs(3, 0); a.bl(spec.lbl_create_fn)
+    _emit_addr(a, 1, KEY_UI_EXTRA_RAM)
+    a.str(6, 1, 8)                    # extra+8  = pill_key_badge
+    a.str(0, 1, 12)                   # extra+12 = lbl_key_badge
+
+    # 2c) 底部信息条 (14, 366, 340, 54, r=16, bg=#111113, bdr=1px #222226)
+    a.movw(0, 340); a.str_sp(0, 0); a.movs(0, 54); a.str_sp(0, 4)
+    a.mov(0, 4); a.movs(1, 1); a.movs(2, 14); a.movw(3, 366)
+    a.bl(spec.obj_rect_fn); a.str_sp(0, 12)
+    a.movs(1, 2); a.bl(spec.lv_obj_clear_flag)
+    a.ldr_sp(0, 12); a.movs(1, 16); a.movs(2, 0); a.bl(spec.lv_obj_set_radius)
+    a.movs(0, 0x11); a.movs(1, 0x11); a.movs(2, 0x13); a.bl(spec.lv_color_rgb); a.mov(6, 0)
+    a.movs(0, 0x22); a.movs(1, 0x22); a.movs(2, 0x26); a.bl(spec.lv_color_rgb); a.mov(2, 0)
+    a.ldr_sp(0, 12); a.mov(1, 6); a.movs(3, 1); a.bl("hlp_k_style")
+    a.movs(0, 0x8E); a.movs(1, 0x8E); a.movs(2, 0x93); a.bl(spec.lv_color_rgb); a.str_sp(0, 4)
+    _emit_addr(a, 0, spec.font_16_addr or spec.font_en_addr); a.str_sp(0, 0)
+    a.addr_label(0, "s_key_info"); a.str_sp(0, 8)
+    a.ldr_sp(0, 12); a.movs(1, 9); a.movs(2, 0); a.movs(3, 0); a.bl(spec.lbl_create_fn)
+
+    # 2d) 交互控件循环（Back / Title / KEY ON / KEY OFF / [Anti-Replay]）
+    a.movs(6, 0)
     a.label("kp_loop")
     a.addr_label(0, "key_ui_table")
-    a.movs(1, 20)
-    a.mov(7, 6)
-    a.muls(7, 1)
-    a.adds_reg(7, 7, 0)               # r7 = &key_ui_table[r6]
+    a.movs(1, 20); a.mov(7, 6); a.muls(7, 1); a.adds_reg(7, 7, 0)
 
     a.ldrh(0, 7, 4); a.str_sp(0, 0)   # w
     a.ldrh(0, 7, 6); a.str_sp(0, 4)   # h
@@ -1696,58 +1771,84 @@ def build_ui_injection(spec: X3Spec, key: int,
     a.bl(spec.obj_card_fn)
     a.str_sp(0, 12)                   # [sp+12] = card
 
-    a.movs(1, 0x14); a.movs(2, 0)
-    a.bl(spec.lv_obj_set_radius)
+    a.cmp_imm(6, 0); a.bne("kp_r_chk4")
+    a.movs(1, 23); a.b_w("kp_r_set")
+    a.label("kp_r_chk4")
+    a.cmp_imm(6, 4); a.bne("kp_r_def")
+    a.movs(1, 20); a.b_w("kp_r_set")
+    a.label("kp_r_def")
+    a.movs(1, 16)
+    a.label("kp_r_set")
+    a.ldr_sp(0, 12); a.movs(2, 0); a.bl(spec.lv_obj_set_radius)
 
     a.ldrb(1, 7, 9)
-    a.movs(2, 4); a.ands(1, 2)
-    a.cmp_imm(1, 0); a.bne("kp_bg_dark")
-    a.movs(0, 0x27); a.movs(1, 0x27); a.movs(2, 0x27)
-    a.b_w("kp_bg_set")
-    a.label("kp_bg_dark")
-    a.movs(0, 0x1C); a.movs(1, 0x1C); a.movs(2, 0x1C)
-    a.label("kp_bg_set")
-    a.bl(spec.lv_color_rgb)
-    a.mov(1, 0); a.ldr_sp(0, 12); a.movs(2, 0)
-    a.bl(spec.lv_obj_set_bg_color)
-    a.ldr_sp(0, 12); a.movs(1, 0xFF); a.movs(2, 0)
-    a.bl(spec.lv_obj_set_bg_opa)
+    a.movs(2, 4); a.ands(1, 2); a.cmp_imm(1, 0); a.beq("kp_bg_card")
+    a.ldr_sp(0, 12); a.movs(1, 0); a.movs(2, 0); a.bl(spec.lv_obj_set_bg_opa)
+    a.b_w("kp_f_sel")
+    a.label("kp_bg_card")
+    a.movs(0, 0x1C); a.movs(1, 0x1C); a.movs(2, 0x1E); a.bl(spec.lv_color_rgb); a.mov(2, 0)
+    a.push(0x0C, lr=False)            # push {r2, r3} (8B对齐)
+    a.movs(0, 0x34); a.movs(1, 0x34); a.movs(2, 0x3A); a.bl(spec.lv_color_rgb); a.mov(2, 0)
+    a.pop(0x0A, pc=False)             # pop {r1, r3} (r1 = #1C1C1E)
+    a.ldr_sp(0, 12); a.movs(3, 1); a.bl("hlp_k_style")
 
-    # 字库与中/英文文本选择（bits 4..5: 0=EN, 1=CN/EN, 2=AR_CN/EN）
-    a.ldrb(1, 7, 9)
-    a.lsrs_imm(1, 1, 4)
+    a.label("kp_f_sel")
+    a.ldrb(1, 7, 9); a.lsrs_imm(1, 1, 4)
     a.cmp_imm(1, 0); a.beq("kp_f_en")
-    _emit_addr(a, 0, spec.ui_busy_ram)
-    a.ldrb(0, 0, 3)
+    _emit_addr(a, 0, spec.ui_busy_ram); a.ldrb(0, 0, 3)
     a.cmp_imm(0, 0); a.bne("kp_f_en")
     if use_ar:
         a.cmp_imm(1, 2); a.beq("kp_f_ar_cn")
     _emit_addr(a, 0, spec.font_cn_addr); a.str_sp(0, 0)
-    a.ldr(0, 7, 16); a.str_sp(0, 8)
-    a.b_w("kp_f_done")
+    a.ldr(0, 7, 16); a.str_sp(0, 8); a.b_w("kp_f_done")
     if use_ar:
         a.label("kp_f_ar_cn")
         _emit_addr(a, 0, ar_font_addr); a.str_sp(0, 0)
-        a.ldr(0, 7, 16); a.str_sp(0, 8)
-        a.b_w("kp_f_done")
+        a.ldr(0, 7, 16); a.str_sp(0, 8); a.b_w("kp_f_done")
     a.label("kp_f_en")
     _emit_addr(a, 0, spec.font_en_addr); a.str_sp(0, 0)
     a.ldr(0, 7, 12); a.str_sp(0, 8)
     a.label("kp_f_done")
     a.bl(spec.lv_color_white); a.str_sp(0, 4)
-    a.ldr_sp(0, 12); a.movs(1, 9); a.movs(2, 0); a.movs(3, 0)
+    a.ldr_sp(0, 12)
+    a.cmp_imm(6, 4); a.bne("kp_lbl_ctr")
+    a.movs(1, 1); a.movs(2, 22); a.movs(3, 18); a.b_w("kp_lbl_go")
+    a.label("kp_lbl_ctr")
+    a.movs(1, 9); a.movs(2, 0); a.movs(3, 0)
+    a.label("kp_lbl_go")
     a.bl(spec.lbl_create_fn)          # r0 = child_lbl
 
+    a.cmp_imm(6, 2); a.bne("kp_chk_loff")
+    _emit_addr(a, 1, KEY_UI_EXTRA_RAM); a.str(0, 1, 0)
+    a.b_w("kp_save_st")
+    a.label("kp_chk_loff")
+    a.cmp_imm(6, 3); a.bne("kp_save_st")
+    _emit_addr(a, 1, KEY_UI_EXTRA_RAM); a.str(0, 1, 4)
+
+    a.label("kp_save_st")
     a.ldrb(1, 7, 8)
-    a.cmp_imm(1, 0xFF); a.beq("kp_chk_cb")
-    a.ldr_sp(2, 12)                   # r2 = card
-    a.str_reg(2, 5, 1)                # state[st_off] = card
+    a.cmp_imm(1, 0xFF); a.beq("kp_chk_ar_dec")
+    a.ldr_sp(2, 12)
+    a.str_reg(2, 5, 1)
     if use_ar:
-        a.ldrb(2, 7, 9)
-        a.movs(3, 8); a.ands(2, 3)
-        a.cmp_imm(2, 0); a.beq("kp_chk_cb")
-        a.adds_imm(1, 1, 4)
-        a.str_reg(0, 5, 1)            # state[st_off + 4] = child_lbl
+        a.ldrb(2, 7, 9); a.movs(3, 8); a.ands(2, 3)
+        a.cmp_imm(2, 0); a.beq("kp_chk_ar_dec")
+        a.adds_imm(1, 1, 4); a.str_reg(0, 5, 1)
+
+    a.label("kp_chk_ar_dec")
+    if use_ar:
+        a.cmp_imm(6, 4); a.bne("kp_chk_cb")
+        if spec.font_16_addr:
+            a.movs(0, 0x8E); a.movs(1, 0x8E); a.movs(2, 0x93); a.bl(spec.lv_color_rgb); a.str_sp(0, 4)
+            _emit_addr(a, 0, spec.font_16_addr); a.str_sp(0, 0)
+            a.addr_label(0, "s_ar_sub"); a.str_sp(0, 8)
+            a.ldr_sp(0, 12); a.movs(1, 1); a.movs(2, 22); a.movs(3, 72); a.bl(spec.lbl_create_fn)
+        a.movs(0, 26); a.str_sp(0, 0); a.str_sp(0, 4)
+        a.ldr_sp(0, 12); a.movs(1, 1); a.movw(2, 292); a.movs(3, 42)
+        a.bl(spec.obj_rect_fn); a.str_sp(0, 8)
+        a.movs(1, 2); a.bl(spec.lv_obj_clear_flag)
+        a.ldr_sp(0, 8); a.movs(1, 13); a.movs(2, 0); a.bl(spec.lv_obj_set_radius)
+        _emit_addr(a, 1, KEY_UI_EXTRA_RAM); a.ldr_sp(0, 8); a.str(0, 1, 16)
 
     a.label("kp_chk_cb")
     a.ldrb(2, 7, 9); a.movs(3, 1); a.ands(2, 3)
@@ -1778,49 +1879,82 @@ def build_ui_injection(spec: X3Spec, key: int,
     a.add_sp(16)
     a.pop(0xF8, pc=True)
 
-    # 3) hlp_refresh_key_ui()：按 persisted_key_ram / persisted_ar_ram 刷新高亮与抗重放文本
+    # 3) hlp_refresh_key_ui()：AMOLED 高对比刷新（橙底黑字 / 深灰白框 / 抗重放状态点与顶胶囊）
     a.label("hlp_refresh_key_ui")
-    a.push(0xF8, lr=True)             # push {r3,r4,r5,r6,r7,lr} (24B)
+    a.push(0xF8, lr=True)             # push {r3..r7, lr} (24B)
+    a.sub_sp(24)                      # [0]=amber, [4]=dark22, [8]=bdr34, [12]=muted8E, [16]=white, [20]=black
     _emit_addr(a, 5, spec.key_ui_state_ram)
-    a.movs(0, 0x27); a.movs(1, 0x27); a.movs(2, 0x27)
-    a.bl(spec.lv_color_rgb); a.mov(6, 0)  # r6 = #272727
-    a.movs(0, 0xFD); a.movs(1, 0x9F); a.movs(2, 0x0A)
-    a.bl(spec.lv_color_rgb); a.mov(7, 0)  # r7 = #FD9F0A
-    _emit_addr(a, 0, key_ram)
-    a.ldrb(4, 0, 0)                   # r4 = key_on (0/1)
+    a.movs(0, 0xFD); a.movs(1, 0x9F); a.movs(2, 0x0A); a.bl(spec.lv_color_rgb); a.str_sp(0, 0)
+    a.movs(0, 0x22); a.movs(1, 0x22); a.movs(2, 0x26); a.bl(spec.lv_color_rgb); a.str_sp(0, 4)
+    a.movs(0, 0x34); a.movs(1, 0x34); a.movs(2, 0x3A); a.bl(spec.lv_color_rgb); a.str_sp(0, 8)
+    a.movs(0, 0x8E); a.movs(1, 0x8E); a.movs(2, 0x93); a.bl(spec.lv_color_rgb); a.str_sp(0, 12)
+    a.bl(spec.lv_color_white); a.str_sp(0, 16)
+    a.movs(0, 0); a.movs(1, 0); a.movs(2, 0); a.bl(spec.lv_color_rgb); a.str_sp(0, 20)
 
-    a.ldr(0, 5, 4)                    # btn_on
-    a.cmp_imm(0, 0); a.beq("rk_off")
-    a.mov(1, 7)
-    a.cmp_imm(4, 0); a.bne("rk_on_s")
-    a.mov(1, 6)
-    a.label("rk_on_s")
-    a.movs(2, 0); a.bl(spec.lv_obj_set_bg_color)
+    _emit_addr(a, 0, key_ram); a.ldrb(4, 0, 0)
+    _emit_addr(a, 6, KEY_UI_EXTRA_RAM)
+
+    a.ldr(0, 5, 4); a.cmp_imm(0, 0); a.beq("rk_off")
+    a.cmp_imm(4, 0); a.beq("rk_on_inact")
+    a.ldr_sp(1, 0); a.movs(2, 0); a.movs(3, 0); a.bl("hlp_k_style")
+    a.ldr(0, 6, 0); a.cmp_imm(0, 0); a.beq("rk_bdg_on")
+    a.ldr_sp(1, 20); a.movs(2, 0); a.bl(spec.lv_obj_set_text_color)
+    a.label("rk_bdg_on")
+    a.ldr(0, 6, 8); a.ldr_sp(1, 0); a.movs(2, 0); a.movs(3, 0); a.bl("hlp_k_style")
+    a.ldr(0, 6, 12); a.cmp_imm(0, 0); a.beq("rk_off")
+    a.ldr_sp(1, 20); a.movs(2, 0); a.bl(spec.lv_obj_set_text_color)
+    a.ldr(0, 6, 12); a.addr_label(1, "s_badge_on"); a.bl(spec.lv_label_set_text)
+    a.b_w("rk_off")
+
+    a.label("rk_on_inact")
+    a.ldr_sp(1, 4); a.ldr_sp(2, 8); a.movs(3, 1); a.bl("hlp_k_style")
+    a.ldr(0, 6, 0); a.cmp_imm(0, 0); a.beq("rk_bdg_off")
+    a.ldr_sp(1, 12); a.movs(2, 0); a.bl(spec.lv_obj_set_text_color)
+    a.label("rk_bdg_off")
+    a.ldr(0, 6, 8); a.ldr_sp(1, 4); a.movs(2, 0); a.movs(3, 0); a.bl("hlp_k_style")
+    a.ldr(0, 6, 12); a.cmp_imm(0, 0); a.beq("rk_off")
+    a.ldr_sp(1, 12); a.movs(2, 0); a.bl(spec.lv_obj_set_text_color)
+    a.ldr(0, 6, 12); a.addr_label(1, "s_badge_off"); a.bl(spec.lv_label_set_text)
 
     a.label("rk_off")
-    a.ldr(0, 5, 8)                    # btn_off
-    a.cmp_imm(0, 0); a.beq("rk_ar")
-    a.mov(1, 7)
-    a.cmp_imm(4, 0); a.beq("rk_off_s")
-    a.mov(1, 6)
-    a.label("rk_off_s")
-    a.movs(2, 0); a.bl(spec.lv_obj_set_bg_color)
+    a.ldr(0, 5, 8); a.cmp_imm(0, 0); a.beq("rk_ar")
+    a.cmp_imm(4, 0); a.bne("rk_off_inact")
+    a.movs(0, 0x2D); a.movs(1, 0x2D); a.movs(2, 0x33); a.bl(spec.lv_color_rgb); a.mov(1, 0)
+    a.ldr(0, 5, 8); a.ldr_sp(2, 16); a.movs(3, 2); a.bl("hlp_k_style")
+    a.ldr(0, 6, 4); a.cmp_imm(0, 0); a.beq("rk_ar")
+    a.ldr_sp(1, 16); a.movs(2, 0); a.bl(spec.lv_obj_set_text_color)
+    a.b_w("rk_ar")
+    a.label("rk_off_inact")
+    a.ldr_sp(1, 4); a.ldr_sp(2, 8); a.movs(3, 1); a.bl("hlp_k_style")
+    a.ldr(0, 6, 4); a.cmp_imm(0, 0); a.beq("rk_ar")
+    a.ldr_sp(1, 12); a.movs(2, 0); a.bl(spec.lv_obj_set_text_color)
 
     a.label("rk_ar")
     if use_ar:
-        _emit_addr(a, 0, spec.persisted_ar_ram)
-        a.ldrb(4, 0, 0)               # r4 = ar_on (0/1)
-        a.ldr(0, 5, 0x0C)             # btn_ar
-        a.cmp_imm(0, 0); a.beq("rk_done")
-        a.mov(1, 7)
-        a.cmp_imm(4, 0); a.bne("rk_ar_bg")
-        a.mov(1, 6)
-        a.label("rk_ar_bg")
-        a.movs(2, 0); a.bl(spec.lv_obj_set_bg_color)
-        a.ldr(0, 5, 0x10)             # lbl_ar
-        a.cmp_imm(0, 0); a.beq("rk_done")
-        _emit_addr(a, 2, spec.ui_busy_ram)
-        a.ldrb(2, 2, 3)               # lang: 0=CN, !=0=EN
+        _emit_addr(a, 0, spec.persisted_ar_ram); a.ldrb(4, 0, 0)
+        a.ldr(0, 5, 0x0C); a.cmp_imm(0, 0); a.beq("rk_done")
+        a.cmp_imm(4, 0); a.beq("rk_ar_off_s")
+        a.movs(0, 0x28); a.movs(1, 0x1D); a.movs(2, 0x0A); a.bl(spec.lv_color_rgb); a.mov(1, 0)
+        a.ldr(0, 5, 0x0C); a.ldr_sp(2, 0); a.movs(3, 2); a.bl("hlp_k_style")
+        a.ldr(0, 5, 0x10); a.cmp_imm(0, 0); a.beq("rk_ar_dot_on")
+        a.ldr_sp(1, 0); a.movs(2, 0); a.bl(spec.lv_obj_set_text_color)
+        a.label("rk_ar_dot_on")
+        a.ldr(0, 6, 16); a.ldr_sp(1, 0); a.ldr_sp(2, 0); a.movs(3, 2); a.bl("hlp_k_style")
+        a.b_w("rk_ar_lbl")
+
+        a.label("rk_ar_off_s")
+        a.movs(0, 0x16); a.movs(1, 0x16); a.movs(2, 0x18); a.bl(spec.lv_color_rgb); a.mov(7, 0)
+        a.movs(0, 0x2C); a.movs(1, 0x2C); a.movs(2, 0x32); a.bl(spec.lv_color_rgb); a.mov(2, 0)
+        a.ldr(0, 5, 0x0C); a.mov(1, 7); a.movs(3, 1); a.bl("hlp_k_style")
+        a.ldr(0, 5, 0x10); a.cmp_imm(0, 0); a.beq("rk_ar_dot_off")
+        a.ldr_sp(1, 16); a.movs(2, 0); a.bl(spec.lv_obj_set_text_color)
+        a.label("rk_ar_dot_off")
+        a.movs(0, 0x58); a.movs(1, 0x58); a.movs(2, 0x60); a.bl(spec.lv_color_rgb); a.mov(2, 0)
+        a.ldr(0, 6, 16); a.mov(1, 7); a.movs(3, 2); a.bl("hlp_k_style")
+
+        a.label("rk_ar_lbl")
+        a.ldr(0, 5, 0x10); a.cmp_imm(0, 0); a.beq("rk_done")
+        _emit_addr(a, 2, spec.ui_busy_ram); a.ldrb(2, 2, 3)
         a.cmp_imm(2, 0); a.bne("rk_ar_en")
         a.cmp_imm(4, 0); a.bne("rk_ar_cn_on")
         a.addr_label(1, "s_ar_off_cn"); a.b_w("rk_ar_txt")
@@ -1834,6 +1968,7 @@ def build_ui_injection(spec: X3Spec, key: int,
         a.label("rk_ar_txt")
         a.bl(spec.lv_label_set_text)
     a.label("rk_done")
+    a.add_sp(24)
     a.pop(0xF8, pc=True)
 
     # 4) key_page_cb(lv_event_t *e)：独立 KEY 设置页触摸回调（含抗重放开关）
@@ -1938,11 +2073,16 @@ def build_ui_injection(spec: X3Spec, key: int,
     a.cstr("s_key_en", KEY_STR_TILE_EN)
     a.cstr("s_key_on", KEY_STR_OPT_ON)
     a.cstr("s_key_off", KEY_STR_OPT_OFF)
+    a.cstr("s_key_sec_cap", "PRIVATE KEY")
+    a.cstr("s_badge_on", "ON")
+    a.cstr("s_badge_off", "OFF")
+    a.cstr("s_key_info", "KEY 0x%04X  |  CH+ID" % key)
     if use_ar:
         a.cstr("s_ar_off_cn", AR_STR_OFF_CN)
         a.cstr("s_ar_on_cn", AR_STR_ON_CN)
         a.cstr("s_ar_off_en", AR_STR_OFF_EN)
         a.cstr("s_ar_on_en", AR_STR_ON_EN)
+        a.cstr("s_ar_sub", "SPECK-64/128  12B")
     a.align(4)
     a.label("key_ui_table")
     for x, y, w, h, st_off, flags, en_lbl, cn_lbl in items:
@@ -1968,22 +2108,22 @@ def build_ui_injection(spec: X3Spec, key: int,
 # ===========================================================================
 _LED_UI_ITEMS: list[tuple[int, int, int, int, int, int, str, str]] = [
     # (x,   y,   w,   h, state_off, flags,   en_lbl,           cn_lbl)
-    # flags: bit0=attach_cb, bit1=save_child_lbl, bit2=dark_bg(#1C1C1C),
+    # flags: bit0=attach_cb, bit1=save_child_lbl, bit2=transparent_bg(opa=0),
     #        bit3=save_card_and_lbl_next, bits4..5=font(0:EN,1:CN,2:BIG45)
-    (9,    44,  68, 50, 0x30, 0x01,         "s_led_back",     "s_led_back"),
-    (83,   44, 276, 50, 0xFF, 0x14,         "s_title_en",     "s_title_cn"),
-    (9,   102,  76, 52, 0x08, 0x01,         "s_led_back",     "s_led_back"),   # < 上一组
-    (91,  102, 186, 52, 0x0C, 0x0D,         "s_grp_init",     "s_grp_init"),   # GRP ALL/A-F/0-9 (点击归ALL)
-    (283, 102,  76, 52, 0x14, 0x01,         "s_led_next",     "s_led_next"),   # > 下一组
-    (9,   164, 170, 58, 0x20, 0x11,         "s_on_en",        "s_on_cn"),
-    (189, 164, 170, 58, 0x24, 0x11,         "s_off_en",       "s_off_cn"),
-    (9,   232,  76, 58, 0x34, 0x21,         "s_minus",        "s_minus"),
-    (91,  232, 186, 58, 0x28, 0x06,         "s_dim_init",     "s_dim_init"),
-    (283, 232,  76, 58, 0x38, 0x21,         "s_plus",         "s_plus"),
-    (9,   300,  76, 58, 0x3C, 0x21,         "s_minus",        "s_minus"),
-    (91,  300, 186, 58, 0x2C, 0x06,         "s_cct_init",     "s_cct_init"),
-    (283, 300,  76, 58, 0x40, 0x21,         "s_plus",         "s_plus"),
-    (9,   368, 350, 52, 0x44, 0x19,         "s_flash_off_en", "s_flash_off_cn"),
+    (14,   10,  44, 44, 0x30, 0x01,         "s_led_back",     "s_led_back"),   # 0: < 圆形返回
+    (70,   10, 228, 44, 0xFF, 0x14,         "s_title_en",     "s_title_cn"),   # 1: 悬浮标题(透明底)
+    (20,   76,  56, 44, 0x08, 0x01,         "s_led_back",     "s_led_back"),   # 2: < 上一组
+    (82,   76, 204, 44, 0x0C, 0x0D,         "s_grp_init",     "s_grp_init"),   # 3: GRP ALL (透明底琥珀字,点击归ALL)
+    (292,  76,  56, 44, 0x14, 0x01,         "s_led_next",     "s_led_next"),   # 4: > 下一组
+    (14,  138, 164, 58, 0x20, 0x11,         "s_on_en",        "s_on_cn"),      # 5: LED开
+    (190, 138, 164, 58, 0x24, 0x11,         "s_off_en",       "s_off_cn"),     # 6: LED关
+    (22,  218,  58, 52, 0x34, 0x21,         "s_minus",        "s_minus"),      # 7: DIM -
+    (86,  218, 196, 52, 0x28, 0x06,         "s_dim_init",     "s_dim_init"),   # 8: DIM 50% (透明底居中)
+    (288, 218,  58, 52, 0x38, 0x21,         "s_plus",         "s_plus"),       # 9: DIM +
+    (22,  302,  58, 52, 0x3C, 0x21,         "s_minus",        "s_minus"),      # 10: CCT -
+    (86,  302, 196, 52, 0x2C, 0x06,         "s_cct_init",     "s_cct_init"),   # 11: CCT 5600K (透明底居中)
+    (288, 302,  58, 52, 0x40, 0x21,         "s_plus",         "s_plus"),       # 12: CCT +
+    (14,  376, 340, 56, 0x44, 0x19,         "s_flash_off_en", "s_flash_off_cn"),  # 13: 闪灯同步
 ]
 
 
@@ -2117,15 +2257,24 @@ def build_led_injection(spec: X3Spec, touch_ui: bool = True, led_mgr: bool = Tru
     a.mov(5, 0)                       # r5 = tile
     a.movs(1, 0x19); a.movs(2, 0)
     a.bl(spec.lv_obj_set_radius)
-    a.movs(0, 0x27); a.movs(1, 0x27); a.movs(2, 0x27)
+    a.movs(0, 0x23); a.movs(1, 0x23); a.movs(2, 0x27)
     a.bl(spec.lv_color_rgb)
     a.mov(1, 0); a.mov(0, 5); a.movs(2, 0)
     a.bl(spec.lv_obj_set_bg_color)
     a.mov(0, 5); a.movs(1, 0xFF); a.movs(2, 0)
     a.bl(spec.lv_obj_set_bg_opa)
+    a.movs(0, 0x38); a.movs(1, 0x38); a.movs(2, 0x3E)
+    a.bl(spec.lv_color_rgb)
+    a.mov(1, 0); a.mov(0, 5); a.movs(2, 0)
+    a.bl(spec.lv_obj_set_border_color)
+    a.mov(0, 5); a.movs(1, 1); a.movs(2, 0)
+    a.bl(spec.lv_obj_set_border_width)
+    a.mov(0, 5); a.movs(1, 0xFF); a.movs(2, 0)
+    a.bl(spec.lv_obj_set_border_opa)
 
-    # 顶部大字图标 ("LED" / "KEY" / "PRE")
-    a.bl(spec.lv_color_white); a.str_sp(0, 4)
+    # 顶部琥珀金大字标识 ("LED" / "KEY" / "PRE" / "TTL")
+    a.movs(0, 0xFD); a.movs(1, 0x9F); a.movs(2, 0x0A)
+    a.bl(spec.lv_color_rgb); a.str_sp(0, 4)
     _emit_addr(a, 0, spec.font_big45_addr); a.str_sp(0, 0)
     a.ldr(0, 7, 0); a.str_sp(0, 8)
     a.mov(0, 5); a.movs(1, 2); a.movs(2, 0); a.movs(3, 0x22)
@@ -2157,35 +2306,77 @@ def build_led_injection(spec: X3Spec, touch_ui: bool = True, led_mgr: bool = Tru
     a.pop(0x38, pc=True)
 
     if led_mgr:
-        # 3) build_led_page(win) -> Page 14 常亮灯灯具管理界面（支持全部 16 组 ALL/A..F/0..9）
+        # 辅助子程序：hlp_l_style(r0=obj, r1=bg_col, r2=bdr_col, r3=bdr_w)
+        a.label("hlp_l_style")
+        a.push(0xF8, lr=True)
+        a.mov(4, 0); a.mov(5, 1); a.mov(6, 2); a.mov(7, 3)
+        a.cmp_imm(4, 0); a.beq("ls_ret")
+        a.mov(0, 4); a.mov(1, 5); a.movs(2, 0); a.bl(spec.lv_obj_set_bg_color)
+        a.mov(0, 4); a.movs(1, 0xFF); a.movs(2, 0); a.bl(spec.lv_obj_set_bg_opa)
+        a.mov(0, 4); a.mov(1, 7); a.movs(2, 0); a.bl(spec.lv_obj_set_border_width)
+        a.cmp_imm(7, 0); a.beq("ls_nobdr")
+        a.mov(0, 4); a.mov(1, 6); a.movs(2, 0); a.bl(spec.lv_obj_set_border_color)
+        a.mov(0, 4); a.movs(1, 0xFF); a.movs(2, 0); a.bl(spec.lv_obj_set_border_opa)
+        a.b_w("ls_ret")
+        a.label("ls_nobdr")
+        a.mov(0, 4); a.movs(1, 0); a.movs(2, 0); a.bl(spec.lv_obj_set_border_opa)
+        a.label("ls_ret")
+        a.pop(0xF8, pc=True)
+
+        # 3) build_led_page(win) -> Page 14 常亮灯灯具管理 AMOLED 重绘界面（全 16 组 ALL/A..F/0..9）
         a.label("build_led_page")
         a.push(0xF8, lr=True)             # push {r3,r4,r5,r6,r7,lr} (24B)
         a.sub_sp(16)                      # [sp+0..11]=参数, [sp+12]=card_tmp (total 40B, 8B对齐)
         a.mov(4, 0)                       # r4 = win
         _emit_addr(a, 5, spec.led_state_ram)
-        a.ldrb(0, 5, 4)                   # inited?
+        a.ldrb(0, 5, 4)
         a.cmp_imm(0, 0)
         a.bne("lp_init_done")
         a.movs(0, 0)
-        a.strb_imm(0, 5, 0)               # grp_idx = 0 (ALL)
-        a.strb_imm(0, 5, 1)               # led_on = 0
-        a.strb_imm(0, 5, 5)               # led_flash_mode = 0
+        a.strb_imm(0, 5, 0)
+        a.strb_imm(0, 5, 1)
+        a.strb_imm(0, 5, 5)
         a.movs(0, 50)
-        a.strb_imm(0, 5, 2)               # dim = 50%
-        a.strb_imm(0, 5, 6)               # saved_dim = 50%
+        a.strb_imm(0, 5, 2)
+        a.strb_imm(0, 5, 6)
         a.movs(0, 56)
-        a.strb_imm(0, 5, 3)               # cct = 56 (5600K)
+        a.strb_imm(0, 5, 3)
         a.movs(0, 1)
-        a.strb_imm(0, 5, 4)               # inited = 1
+        a.strb_imm(0, 5, 4)
         a.label("lp_init_done")
 
-        a.movs(6, 0)                      # r6 = item_idx
+        # 3a) 顶部细分割线 (20, 60, 328, 1) + 3 组卡片容器底板 (GRP/DIM/CCT)
+        a.movw(0, 328); a.str_sp(0, 0); a.movs(0, 1); a.str_sp(0, 4)
+        a.mov(0, 4); a.movs(1, 1); a.movs(2, 20); a.movs(3, 60)
+        a.bl(spec.obj_rect_fn); a.str_sp(0, 12)
+        a.movs(1, 2); a.bl(spec.lv_obj_clear_flag)
+        a.movs(0, 0x26); a.movs(1, 0x26); a.movs(2, 0x2C); a.bl(spec.lv_color_rgb)
+        a.mov(1, 0); a.ldr_sp(0, 12); a.movs(2, 0); a.bl(spec.lv_obj_set_bg_color)
+        a.ldr_sp(0, 12); a.movs(1, 0xFF); a.movs(2, 0); a.bl(spec.lv_obj_set_bg_opa)
+
+        a.movs(6, 0)
+        a.label("lp_box_lp")
+        a.addr_label(0, "led_box_tbl")
+        a.lsls_imm(7, 6, 3); a.adds_reg(7, 7, 0)   # 8 B/项: (y, h, r, 0)
+        a.movw(0, 340); a.str_sp(0, 0)
+        a.ldrh(0, 7, 2); a.str_sp(0, 4)            # h
+        a.ldrh(3, 7, 0); a.sxth(3, 3)              # y
+        a.mov(0, 4); a.movs(1, 1); a.movs(2, 14)
+        a.bl(spec.obj_rect_fn); a.str_sp(0, 12)
+        a.movs(1, 2); a.bl(spec.lv_obj_clear_flag)
+        a.ldr_sp(0, 12); a.ldrh(1, 7, 4); a.movs(2, 0); a.bl(spec.lv_obj_set_radius)
+        a.movs(0, 0x16); a.movs(1, 0x16); a.movs(2, 0x18); a.bl(spec.lv_color_rgb); a.mov(2, 0)
+        a.push(0x0C, lr=False)
+        a.movs(0, 0x2C); a.movs(1, 0x2C); a.movs(2, 0x32); a.bl(spec.lv_color_rgb); a.mov(2, 0)
+        a.pop(0x0A, pc=False)
+        a.ldr_sp(0, 12); a.movs(3, 1); a.bl("hlp_l_style")
+        a.adds_imm(6, 6, 1); a.cmp_imm(6, 3); a.blo("lp_box_lp")
+
+        # 3b) 14 个交互与读数控件循环
+        a.movs(6, 0)
         a.label("lp_loop")
         a.addr_label(0, "led_ui_table")
-        a.movs(1, 20)
-        a.mov(7, 6)
-        a.muls(7, 1)
-        a.adds_reg(7, 7, 0)               # r7 = &led_ui_table[r6]
+        a.movs(1, 20); a.mov(7, 6); a.muls(7, 1); a.adds_reg(7, 7, 0)
 
         a.ldrh(0, 7, 4); a.str_sp(0, 0)   # w
         a.ldrh(0, 7, 6); a.str_sp(0, 4)   # h
@@ -2193,58 +2384,83 @@ def build_led_injection(spec: X3Spec, touch_ui: bool = True, led_mgr: bool = Tru
         a.ldrh(3, 7, 2); a.sxth(3, 3)     # y
         a.mov(0, 4); a.movs(1, 1)
         a.bl(spec.obj_card_fn)
-        a.str_sp(0, 12)                   # [sp+12] = card
+        a.str_sp(0, 12)
 
-        a.movs(1, 0x0F); a.movs(2, 0)
-        a.bl(spec.lv_obj_set_radius)
+        # 圆角：idx==0 返回钮 r=22；idx in (5,6,13) 开关/闪灯 r=18；步进键 r=15
+        a.cmp_imm(6, 0); a.bne("lp_r_chk")
+        a.movs(1, 22); a.b_w("lp_r_set")
+        a.label("lp_r_chk")
+        a.cmp_imm(6, 5); a.beq("lp_r_18")
+        a.cmp_imm(6, 6); a.beq("lp_r_18")
+        a.cmp_imm(6, 13); a.beq("lp_r_18")
+        a.movs(1, 15); a.b_w("lp_r_set")
+        a.label("lp_r_18")
+        a.movs(1, 18)
+        a.label("lp_r_set")
+        a.ldr_sp(0, 12); a.movs(2, 0); a.bl(spec.lv_obj_set_radius)
 
+        # bit2=1 -> 透明悬浮文本 (Title / GRP / DIM / CCT)；其余 -> 精致暗炭按钮 #26262C + 1px #383840
         a.ldrb(1, 7, 9)
-        a.movs(2, 4); a.ands(1, 2)
-        a.cmp_imm(1, 0); a.bne("lp_bg_dark")
-        a.movs(0, 0x27); a.movs(1, 0x27); a.movs(2, 0x27)
-        a.b_w("lp_bg_set")
-        a.label("lp_bg_dark")
-        a.movs(0, 0x1C); a.movs(1, 0x1C); a.movs(2, 0x1C)
-        a.label("lp_bg_set")
-        a.bl(spec.lv_color_rgb)
-        a.mov(1, 0); a.ldr_sp(0, 12); a.movs(2, 0)
-        a.bl(spec.lv_obj_set_bg_color)
-        a.ldr_sp(0, 12); a.movs(1, 0xFF); a.movs(2, 0)
-        a.bl(spec.lv_obj_set_bg_opa)
+        a.movs(2, 4); a.ands(1, 2); a.cmp_imm(1, 0); a.beq("lp_bg_btn")
+        a.ldr_sp(0, 12); a.movs(1, 0); a.movs(2, 0); a.bl(spec.lv_obj_set_bg_opa)
+        a.b_w("lp_f_sel")
+        a.label("lp_bg_btn")
+        a.cmp_imm(6, 0); a.bne("lp_bg_26")
+        a.movs(0, 0x1C); a.movs(1, 0x1C); a.movs(2, 0x1E); a.b_w("lp_bg_go")
+        a.label("lp_bg_26")
+        a.movs(0, 0x26); a.movs(1, 0x26); a.movs(2, 0x2C)
+        a.label("lp_bg_go")
+        a.bl(spec.lv_color_rgb); a.mov(2, 0)
+        a.push(0x0C, lr=False)
+        a.movs(0, 0x38); a.movs(1, 0x38); a.movs(2, 0x40); a.bl(spec.lv_color_rgb); a.mov(2, 0)
+        a.pop(0x0A, pc=False)
+        a.ldr_sp(0, 12); a.movs(3, 1); a.bl("hlp_l_style")
 
         # 选择字库与中/英文文本
-        a.ldrb(1, 7, 9)
-        a.lsrs_imm(1, 1, 4)
-        a.movs(2, 3); a.ands(1, 2)
+        a.label("lp_f_sel")
+        a.ldrb(1, 7, 9); a.lsrs_imm(1, 1, 4); a.movs(2, 3); a.ands(1, 2)
         a.cmp_imm(1, 2); a.beq("lp_f_big")
         a.cmp_imm(1, 1); a.bne("lp_f_en")
-        _emit_addr(a, 0, spec.ui_busy_ram)
-        a.ldrb(0, 0, 3)
+        _emit_addr(a, 0, spec.ui_busy_ram); a.ldrb(0, 0, 3)
         a.cmp_imm(0, 0); a.bne("lp_f_en")
         _emit_addr(a, 0, spec.font_cn_addr); a.str_sp(0, 0)
-        a.ldr(0, 7, 16); a.str_sp(0, 8)
-        a.b_w("lp_f_done")
+        a.ldr(0, 7, 16); a.str_sp(0, 8); a.b_w("lp_f_done")
         a.label("lp_f_big")
         _emit_addr(a, 0, spec.font_big45_addr); a.str_sp(0, 0)
-        a.ldr(0, 7, 12); a.str_sp(0, 8)
-        a.b_w("lp_f_done")
+        a.ldr(0, 7, 12); a.str_sp(0, 8); a.b_w("lp_f_done")
         a.label("lp_f_en")
         _emit_addr(a, 0, spec.font_en_addr); a.str_sp(0, 0)
         a.ldr(0, 7, 12); a.str_sp(0, 8)
         a.label("lp_f_done")
-        a.bl(spec.lv_color_white); a.str_sp(0, 4)
+        # GRP 读数 (idx==3) 默认琥珀金高亮，其余白色
+        a.cmp_imm(6, 3); a.bne("lp_c_wht")
+        a.movs(0, 0xFD); a.movs(1, 0x9F); a.movs(2, 0x0A); a.bl(spec.lv_color_rgb)
+        a.b_w("lp_c_ok")
+        a.label("lp_c_wht")
+        a.bl(spec.lv_color_white)
+        a.label("lp_c_ok")
+        a.str_sp(0, 4)
         a.ldr_sp(0, 12); a.movs(1, 9); a.movs(2, 0); a.movs(3, 0)
         a.bl(spec.lbl_create_fn)          # r0 = lbl
 
-        a.ldrb(1, 7, 8)                   # state_off
+        # 保存 LED ON / OFF 的 lbl 指针至 LED_UI_EXTRA_RAM（用于黑/白/灰高对比切色）
+        a.cmp_imm(6, 5); a.bne("lp_chk_loff")
+        _emit_addr(a, 1, LED_UI_EXTRA_RAM); a.str(0, 1, 0)
+        a.b_w("lp_st_ptr")
+        a.label("lp_chk_loff")
+        a.cmp_imm(6, 6); a.bne("lp_st_ptr")
+        _emit_addr(a, 1, LED_UI_EXTRA_RAM); a.str(0, 1, 4)
+
+        a.label("lp_st_ptr")
+        a.ldrb(1, 7, 8)
         a.cmp_imm(1, 0xFF); a.beq("lp_chk_cb")
         a.ldrb(2, 7, 9); a.movs(3, 8); a.ands(2, 3)
         a.cmp_imm(2, 0); a.beq("lp_chk_lbl_only")
-        a.mov(3, 0)                       # r3 = lbl
-        a.ldr_sp(0, 12)                   # r0 = card
-        a.str_reg(0, 5, 1)                # state[off] = card
+        a.mov(3, 0)
+        a.ldr_sp(0, 12)
+        a.str_reg(0, 5, 1)
         a.adds_imm(1, 1, 4)
-        a.str_reg(3, 5, 1)                # state[off+4] = lbl
+        a.str_reg(3, 5, 1)
         a.b_w("lp_chk_cb")
         a.label("lp_chk_lbl_only")
         a.ldrb(2, 7, 9); a.movs(3, 2); a.ands(2, 3)
@@ -2282,23 +2498,26 @@ def build_led_injection(spec: X3Spec, touch_ui: bool = True, led_mgr: bool = Tru
         a.add_sp(16)
         a.pop(0xF8, pc=True)
 
-        # 4) hlp_refresh_led_ui()：更新全 16 组名称 ("GRP ALL"/"GRP A..F"/"GRP 0..9")、高亮 ON/OFF/Flash 与 DIM/CCT
+        # 4) hlp_refresh_led_ui()：更新全 16 组名称 + 高对比 AMOLED ON/OFF/Flash + DIM/CCT
         a.label("hlp_refresh_led_ui")
-        a.push(0xF8, lr=True)             # push {r3,r4,r5,r6,r7,lr}
+        a.push(0xF8, lr=True)             # push {r3..r7, lr} (24B)
+        a.sub_sp(24)                      # [0]=amber, [4]=dark1A, [8]=bdr2E, [12]=muted8E, [16]=white, [20]=black
         _emit_addr(a, 5, spec.led_state_ram)
-        a.movs(0, 0x27); a.movs(1, 0x27); a.movs(2, 0x27)
-        a.bl(spec.lv_color_rgb); a.mov(6, 0)  # r6 = gray (#272727)
-        a.movs(0, 0xFD); a.movs(1, 0x9F); a.movs(2, 0x0A)
-        a.bl(spec.lv_color_rgb); a.mov(7, 0)  # r7 = accent orange (#FD9F0A)
+        a.movs(0, 0xFD); a.movs(1, 0x9F); a.movs(2, 0x0A); a.bl(spec.lv_color_rgb); a.str_sp(0, 0)
+        a.movs(0, 0x1A); a.movs(1, 0x1A); a.movs(2, 0x1C); a.bl(spec.lv_color_rgb); a.str_sp(0, 4)
+        a.movs(0, 0x2E); a.movs(1, 0x2E); a.movs(2, 0x34); a.bl(spec.lv_color_rgb); a.str_sp(0, 8)
+        a.movs(0, 0x8E); a.movs(1, 0x8E); a.movs(2, 0x93); a.bl(spec.lv_color_rgb); a.str_sp(0, 12)
+        a.bl(spec.lv_color_white); a.str_sp(0, 16)
+        a.movs(0, 0); a.movs(1, 0); a.movs(2, 0); a.bl(spec.lv_color_rgb); a.str_sp(0, 20)
 
         # 格式化组名 "GRP ALL" / "GRP A..F" / "GRP 0..9" 写入 lbl_grp ([state+0x10])
         a.movs(4, 0x4C)
-        a.adds_reg(4, 5, 4)               # r4 = LED_STATE_RAM + 0x4C scratch buf
+        a.adds_reg(4, 5, 4)
         a.movs(0, ord("G")); a.strb_imm(0, 4, 0)
         a.movs(0, ord("R")); a.strb_imm(0, 4, 1)
         a.movs(0, ord("P")); a.strb_imm(0, 4, 2)
         a.movs(0, ord(" ")); a.strb_imm(0, 4, 3)
-        a.ldrb(1, 5, 0)                   # grp_idx (0..16)
+        a.ldrb(1, 5, 0)
         a.cmp_imm(1, 0); a.bne("rf_grp_nz")
         a.movs(0, ord("A")); a.strb_imm(0, 4, 4)
         a.movs(0, ord("L")); a.strb_imm(0, 4, 5)
@@ -2317,58 +2536,61 @@ def build_led_injection(spec: X3Spec, touch_ui: bool = True, led_mgr: bool = Tru
         a.strb_imm(1, 4, 4)
         a.movs(0, 0); a.strb_imm(0, 4, 5)
         a.label("rf_grp_apply")
-        a.ldr(0, 5, 0x10)                 # lbl_grp
+        a.ldr(0, 5, 0x10)
         a.cmp_imm(0, 0); a.beq("rf_chk_on")
         a.mov(1, 4)
         a.bl(spec.lv_label_set_text)
 
-        # ON / OFF 按钮高亮
+        # ON / OFF 分段按钮高对比着色
         a.label("rf_chk_on")
-        a.ldr(0, 5, 0x20)                 # btn_on
-        a.cmp_imm(0, 0); a.beq("rf_chk_off")
-        a.ldrb(1, 5, 1)
-        a.cmp_imm(1, 0); a.beq("rf_on_gray")
-        a.mov(1, 7); a.b_w("rf_on_set")
-        a.label("rf_on_gray")
-        a.mov(1, 6)
-        a.label("rf_on_set")
-        a.movs(2, 0); a.bl(spec.lv_obj_set_bg_color)
+        _emit_addr(a, 7, LED_UI_EXTRA_RAM)
+        a.ldr(0, 5, 0x20); a.cmp_imm(0, 0); a.beq("rf_chk_off")
+        a.ldrb(1, 5, 1); a.cmp_imm(1, 0); a.beq("rf_on_inact")
+        a.ldr_sp(1, 0); a.movs(2, 0); a.movs(3, 0); a.bl("hlp_l_style")
+        a.ldr(0, 7, 0); a.cmp_imm(0, 0); a.beq("rf_chk_off")
+        a.ldr_sp(1, 20); a.movs(2, 0); a.bl(spec.lv_obj_set_text_color)
+        a.b_w("rf_chk_off")
+        a.label("rf_on_inact")
+        a.ldr_sp(1, 4); a.ldr_sp(2, 8); a.movs(3, 1); a.bl("hlp_l_style")
+        a.ldr(0, 7, 0); a.cmp_imm(0, 0); a.beq("rf_chk_off")
+        a.ldr_sp(1, 12); a.movs(2, 0); a.bl(spec.lv_obj_set_text_color)
 
         a.label("rf_chk_off")
-        a.ldr(0, 5, 0x24)                 # btn_off
-        a.cmp_imm(0, 0); a.beq("rf_chk_flash")
-        a.ldrb(1, 5, 1)
-        a.cmp_imm(1, 0); a.bne("rf_off_gray")
-        a.mov(1, 7); a.b_w("rf_off_set")
-        a.label("rf_off_gray")
-        a.mov(1, 6)
-        a.label("rf_off_set")
-        a.movs(2, 0); a.bl(spec.lv_obj_set_bg_color)
+        a.ldr(0, 5, 0x24); a.cmp_imm(0, 0); a.beq("rf_chk_flash")
+        a.ldrb(1, 5, 1); a.cmp_imm(1, 0); a.bne("rf_off_inact")
+        a.movs(0, 0x2D); a.movs(1, 0x2D); a.movs(2, 0x33); a.bl(spec.lv_color_rgb); a.mov(1, 0)
+        a.ldr(0, 5, 0x24); a.ldr_sp(2, 16); a.movs(3, 2); a.bl("hlp_l_style")
+        a.ldr(0, 7, 4); a.cmp_imm(0, 0); a.beq("rf_chk_flash")
+        a.ldr_sp(1, 16); a.movs(2, 0); a.bl(spec.lv_obj_set_text_color)
+        a.b_w("rf_chk_flash")
+        a.label("rf_off_inact")
+        a.ldr_sp(1, 4); a.ldr_sp(2, 8); a.movs(3, 1); a.bl("hlp_l_style")
+        a.ldr(0, 7, 4); a.cmp_imm(0, 0); a.beq("rf_chk_flash")
+        a.ldr_sp(1, 12); a.movs(2, 0); a.bl(spec.lv_obj_set_text_color)
 
-        # Flash Mode (HYBRID) 按钮高亮与中英文状态文字
+        # Flash Mode (HYBRID) 卡片高亮与文字
         a.label("rf_chk_flash")
-        a.ldr(0, 5, 0x44)                 # btn_flash
-        a.cmp_imm(0, 0); a.beq("rf_fmt_dim")
-        a.ldrb(1, 5, 5)
-        a.cmp_imm(1, 0); a.beq("rf_fl_gray")
-        a.mov(1, 7); a.b_w("rf_fl_col")
-        a.label("rf_fl_gray")
-        a.mov(1, 6)
-        a.label("rf_fl_col")
-        a.movs(2, 0); a.bl(spec.lv_obj_set_bg_color)
-        a.ldr(0, 5, 0x48)                 # lbl_flash
-        a.cmp_imm(0, 0); a.beq("rf_fmt_dim")
-        _emit_addr(a, 1, spec.ui_busy_ram)
-        a.ldrb(1, 1, 3)
+        a.ldr(0, 5, 0x44); a.cmp_imm(0, 0); a.beq("rf_fmt_dim")
+        a.ldrb(1, 5, 5); a.cmp_imm(1, 0); a.beq("rf_fl_inact")
+        a.movs(0, 0x28); a.movs(1, 0x1D); a.movs(2, 0x0A); a.bl(spec.lv_color_rgb); a.mov(1, 0)
+        a.ldr(0, 5, 0x44); a.ldr_sp(2, 0); a.movs(3, 2); a.bl("hlp_l_style")
+        a.ldr(0, 5, 0x48); a.cmp_imm(0, 0); a.beq("rf_fmt_dim")
+        a.ldr_sp(1, 0); a.movs(2, 0); a.bl(spec.lv_obj_set_text_color)
+        a.b_w("rf_fl_str")
+        a.label("rf_fl_inact")
+        a.ldr_sp(1, 4); a.ldr_sp(2, 8); a.movs(3, 1); a.bl("hlp_l_style")
+        a.ldr(0, 5, 0x48); a.cmp_imm(0, 0); a.beq("rf_fmt_dim")
+        a.ldr_sp(1, 12); a.movs(2, 0); a.bl(spec.lv_obj_set_text_color)
+        a.label("rf_fl_str")
+        a.ldr(0, 5, 0x48)
+        _emit_addr(a, 1, spec.ui_busy_ram); a.ldrb(1, 1, 3)
         a.cmp_imm(1, 0); a.bne("rf_fl_en")
-        a.ldrb(1, 5, 5)
-        a.cmp_imm(1, 0); a.bne("rf_fl_cn_on")
+        a.ldrb(1, 5, 5); a.cmp_imm(1, 0); a.bne("rf_fl_cn_on")
         a.addr_label(1, "s_flash_off_cn"); a.b_w("rf_fl_txt")
         a.label("rf_fl_cn_on")
         a.addr_label(1, "s_flash_on_cn"); a.b_w("rf_fl_txt")
         a.label("rf_fl_en")
-        a.ldrb(1, 5, 5)
-        a.cmp_imm(1, 0); a.bne("rf_fl_en_on")
+        a.ldrb(1, 5, 5); a.cmp_imm(1, 0); a.bne("rf_fl_en_on")
         a.addr_label(1, "s_flash_off_en"); a.b_w("rf_fl_txt")
         a.label("rf_fl_en_on")
         a.addr_label(1, "s_flash_on_en")
@@ -2433,6 +2655,7 @@ def build_led_injection(spec: X3Spec, touch_ui: bool = True, led_mgr: bool = Tru
         a.cmp_imm(0, 0); a.beq("rf_done")
         a.mov(1, 6); a.bl(spec.lv_label_set_text)
         a.label("rf_done")
+        a.add_sp(24)
         a.pop(0xF8, pc=True)
 
         # 5) led_page_cb(lv_event_t *e)：Page 14 全部触摸按键分发（全 16 组 ALL/A..F/0..9）
@@ -2666,6 +2889,9 @@ def build_led_injection(spec: X3Spec, touch_ui: bool = True, led_mgr: bool = Tru
         a.word_label("s_cttl_tile_en")
         a.emit(struct.pack("<I", canon_ttl_font_addr or spec.font_cn_addr))
     if led_mgr:
+        a.label("led_box_tbl")
+        for by, bh, br in ((70, 56, 18), (208, 72, 20), (292, 72, 20)):
+            a.emit(struct.pack("<HHHH", by, bh, br, 0))
         a.label("led_ui_table")
         for x, y, w, h, st_off, flags, en_lbl, cn_lbl in _LED_UI_ITEMS:
             a.emit(struct.pack("<HHHHBBH", x, y, w, h, st_off, flags, 0))
@@ -4183,7 +4409,10 @@ def _uc_led_env(spec: X3Spec, image: bytes, key_on: int = 0, ident: int = 5,
             _uc.reg_write(UC_ARM_REG_R0, 0xFFFF)
         elif address == spec.lv_obj_set_bg_color:
             state["bg_colors"][_uc.reg_read(UC_ARM_REG_R0)] = _uc.reg_read(UC_ARM_REG_R1) & 0xFFFF
-        elif address in (spec.lv_obj_set_radius, spec.lv_obj_set_bg_opa):
+        elif address in (spec.lv_obj_set_radius, spec.lv_obj_set_bg_opa,
+                         spec.lv_obj_set_border_color, spec.lv_obj_set_border_opa,
+                         spec.lv_obj_set_border_width, spec.lv_obj_set_text_color,
+                         spec.lv_obj_add_flag, spec.lv_obj_clear_flag):
             pass
         elif address == spec.lv_obj_add_event_cb:
             state["ev_cbs"].append((_uc.reg_read(UC_ARM_REG_R0), _uc.reg_read(UC_ARM_REG_R1)))
@@ -4337,9 +4566,11 @@ def verify_touch_ui_suite(spec: X3Spec, orig: bytes, patched: bytes, key: int,
         results.append((solo_ok,
                         "Unicorn 独立 KEY 磁贴(touch_ui=True, led_mgr=False)：Tile 13(x=0xBF, y=1080) -> Page 14 就绪"))
 
-    # 4) 验证 page_switch(key_page_id) 构建独立 KEY 设置页（中英文标题 + 4/5 卡片 + 左侧白条 + 初始橙色高亮）
+    # 4) 验证 page_switch(key_page_id) 构建独立 KEY 设置页（AMOLED 重绘：中英文标题 + 4/5 卡片 + 分段容器/分割线/信息条/左白条）
     gold_565 = ((0xFD >> 3) << 11) | ((0x9F >> 2) << 5) | (0x0A >> 3)
-    gray_565 = ((0x27 >> 3) << 11) | ((0x27 >> 2) << 5) | (0x27 >> 3)
+    inact_565 = ((0x22 >> 3) << 11) | ((0x22 >> 2) << 5) | (0x26 >> 3)
+    off_act_565 = ((0x2D >> 3) << 11) | ((0x2D >> 2) << 5) | (0x33 >> 3)
+    ar_off_565 = ((0x16 >> 3) << 11) | ((0x16 >> 2) << 5) | (0x18 >> 3)
     want_cards = 5 if use_ar else 4
     lang_ok = True
     for lang, want_title in ((0, KEY_STR_TILE_CN), (1, KEY_STR_TILE_EN)):
@@ -4360,17 +4591,17 @@ def verify_touch_ui_suite(spec: X3Spec, orig: bytes, patched: bytes, key: int,
             l_ar = struct.unpack("<I", bytes(uc_l.mem_read(spec.key_ui_state_ram + 0x10, 4)))[0]
             want_ar = AR_STR_OFF_CN if lang == 0 else AR_STR_OFF_EN
             ar_card_ok = (b_ar != 0 and l_ar != 0
-                          and st_l["bg_colors"].get(b_ar) == gray_565
+                          and st_l["bg_colors"].get(b_ar) == ar_off_565
                           and st_l["lbl_texts"].get(l_ar) == want_ar)
-        if not (len(st_l["cards"]) == want_cards and len(st_l["rects"]) == 1
+        if not (len(st_l["cards"]) == want_cards and len(st_l["rects"]) >= 4
                 and want_title in lbls_l and KEY_STR_OPT_ON in lbls_l and KEY_STR_OPT_OFF in lbls_l
-                and st_l["bg_colors"].get(b_on) == gray_565
-                and st_l["bg_colors"].get(b_off) == gold_565
+                and st_l["bg_colors"].get(b_on) == inact_565
+                and st_l["bg_colors"].get(b_off) == off_act_565
                 and ar_card_ok):
             lang_ok = False
             break
     results.append((lang_ok,
-                    "Unicorn 独立 KEY 页构建(Page %d)：中英文标题('KEY模式'/'KEY Mode')、%d卡片%s+左白条、初始 KEY OFF 橙色高亮"
+                    "Unicorn 独立 KEY 页构建(Page %d)：AMOLED 重绘中英文标题、%d 交互卡%s+容器/分割线/左白条、初始状态高亮准确"
                     % (key_page_id, want_cards, "(含抗重放)" if use_ar else "")))
 
     # 5) 实跑独立 KEY 页触摸交互：KEY ON(OFF->ON/ID=5/ID=37/ID=OFF/重复点击) -> KEY OFF(ON->OFF/重复点击) -> < 返回 -> 忙碌/非点击忽略
@@ -4407,7 +4638,7 @@ def verify_touch_ui_suite(spec: X3Spec, orig: bytes, patched: bytes, key: int,
         and rf_on == want_on5 and sv_on == 1
         and bytes(uc.mem_read(spec.tx_buf_ram, 2)) == b"\xab\xcd"
         and st["bg_colors"].get(btn_on) == gold_565
-        and st["bg_colors"].get(btn_off) == gray_565
+        and st["bg_colors"].get(btn_off) == inact_565
     )
     results.append((ok_on,
                     "触屏点击 KEY ON (ID=5, OFF->ON): shadow+0x89=1, 嘀响 [D5 00], SYNC=KEY^5(0x%04X)->0x%04X, save_wrap=1, 高亮切换"
@@ -4445,7 +4676,7 @@ def verify_touch_ui_suite(spec: X3Spec, orig: bytes, patched: bytes, key: int,
     rf_off2, sv_off2 = tap_key(btn_off)
     want_off5 = [("wreg", 4, s5_hi), ("wreg", 5, s5_lo)]
     ok_off = (uc.mem_read(key_ram, 1)[0] == 0 and rf_off == want_off5 and sv_off == 1
-              and st["bg_colors"].get(btn_off) == gold_565
+              and st["bg_colors"].get(btn_off) == off_act_565
               and rf_off2 == want_off5 and sv_off2 == 0)
     results.append((ok_off,
                     "触屏点击 KEY OFF (ON->OFF / OFF->OFF): 静默恢复 shadow+0x89=0 & SYNC=0x%04X, 仅变更时写 Flash" % sync5))
@@ -4658,7 +4889,7 @@ def verify_led_suite(spec: X3Spec, patched: bytes, key: int,
 
     page_ok = (
         page_req_led == LED_PAGE_ID and page_req_key_ok and tbb_ok
-        and len(st["cards"]) == len(_LED_UI_ITEMS) and len(st["rects"]) == 1
+        and len(st["cards"]) == len(_LED_UI_ITEMS) and len(st["rects"]) == 5
         and all(p != 0 for p in (btn_grp_prev, card_grp, lbl_grp, btn_grp_next,
                                  btn_on, btn_off, lbl_dim, lbl_cct, btn_back,
                                  btn_dim_m, btn_dim_p, btn_cct_m, btn_cct_p,
@@ -5518,8 +5749,8 @@ def verify_ar_suite(spec: X3Spec, patched: bytes, key: int,
             "Unicorn 启动校验：AR_ON(shadow+0x6E) 0xFF->0/1->1、AR_SEQ 归零、AR_EPOCH(shadow+0x70) 自动推进与按需落盘",
         ))
 
-        gold_565 = ((0xFD >> 3) << 11) | ((0x9F >> 2) << 5) | (0x0A >> 3)
-        gray_565 = ((0x27 >> 3) << 11) | ((0x27 >> 2) << 5) | (0x27 >> 3)
+        ar_on_565 = ((0x28 >> 3) << 11) | ((0x1D >> 2) << 5) | (0x0A >> 3)
+        ar_off_565 = ((0x16 >> 3) << 11) | ((0x16 >> 2) << 5) | (0x18 >> 3)
         key_page_id = (LED_PAGE_ID + 1) if (led_mgr and spec.has_led_mgr) else LED_PAGE_ID
         _uic, ui_lo = build_ui_injection(
             spec, key, anti_replay=True,
@@ -5545,7 +5776,7 @@ def verify_ar_suite(spec: X3Spec, patched: bytes, key: int,
             uc_u.emu_start(ui_lo["key_page_cb"] | 1, 0, count=50000)
             ok_on = (uc_u.mem_read(spec.persisted_ar_ram, 1)[0] == 1
                      and st_u["save_calls"] == 1
-                     and st_u["bg_colors"].get(btn_ar) == gold_565
+                     and st_u["bg_colors"].get(btn_ar) == ar_on_565
                      and st_u["lbl_texts"].get(lbl_ar) == s_on)
             st_u["save_calls"] = 0
             uc_u.reg_write(UC_ARM_REG_SP, UC_STACK)
@@ -5555,7 +5786,7 @@ def verify_ar_suite(spec: X3Spec, patched: bytes, key: int,
             uc_u.emu_start(ui_lo["key_page_cb"] | 1, 0, count=50000)
             ok_off = (uc_u.mem_read(spec.persisted_ar_ram, 1)[0] == 0
                       and st_u["save_calls"] == 1
-                      and st_u["bg_colors"].get(btn_ar) == gray_565
+                      and st_u["bg_colors"].get(btn_ar) == ar_off_565
                       and st_u["lbl_texts"].get(lbl_ar) == s_off)
             if not (ok_on and ok_off):
                 ar_ui_ok = False

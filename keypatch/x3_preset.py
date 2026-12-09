@@ -15,7 +15,7 @@
    - 严禁覆写屏幕亮度、系统语言、锁屏、自动休眠、蜂鸣器、拨轮方向、``KEY_ON``、``AR_ON`` 与 ``AR_EPOCH``。
 3. **双触屏入口（设置网格 + 下拉快捷栏一键直达）**：
    - 设置网格追加独立格 ``PRE / 预设 (Preset)``（Page 16）；
-   - 下拉快捷栏 ``qp_build`` 底部空白区追加圆角快捷胶囊 ``预设 / Preset``，一键直入预设页，按 ``<`` 或加载后直返主屏/频闪屏；
+   - 下拉快捷栏 ``qp_build`` 上方卡片改组为对称 2×2 大圆钮网格（原厂锁屏按钮宽度由 ``264`` 收缩为 ``108`` 居中左移，右下角腾出与原厂 3 钮完全等大的 ``108×108`` 圆形快捷按钮 ``预设 / Preset``），零重叠且触控高度由 ``42px`` 扩至 ``108px``，按 ``<`` 或加载后直返主屏/频闪屏；
    - 加载完成后自动调用 ``save_wrap()`` 持久化当前状态，主循环 ``rf_diff_sync`` 自动重配 CC2500 并广播差异分组。
 """
 from __future__ import annotations
@@ -26,9 +26,16 @@ import zlib
 
 PRESET_INJ_BASE = 0x080F4000
 PRESET_INJ_SIZE = 0x1000
+PRESET_FONT_BASE = 0x080F0000
+PRESET_FONT_SIZE = 0x0780       # 1,920 B (0x080F0000..0x080F077F 全 6 款原生全 0xFF 空白)
 PRESET_SECTOR_A = 0x080F6000
 PRESET_SECTOR_B = 0x080F6800
-PRESET_STATE_RAM = 0x20001108  # 56 B (0x20001108..0x2000113F < 0x20001140 on all 6 models)
+PRESET_STATE_RAM = 0x2005FD00   # 128 B 零冲突高区 SRAM (0x2005FD00..0x2005FD7F，严格位于 lv_mem 之上、384KB 之下)
+# Layout inside PRESET_STATE_RAM:
+#   +0x00: selected_slot (u8)     +0x01: valid_mask (u8)     +0x02: from_drawer (u8)
+#   +0x04: btn_load (u32)         +0x08: btn_del (u32)
+#   +0x0C..+0x28: slot_btns[0..7] +0x2C: btn_save (u32)      +0x30: btn_back (u32)
+#   +0x40..+0x5C: slot_lbls[0..7] +0x60: lbl_load (u32)      +0x64: lbl_save (u32)      +0x68: lbl_del (u32)
 
 PRESET_HDR_MAGIC = b"PR\x01\x08"
 PRESET_SECTOR_MAGIC = 0x50525333  # "3SRP" LE
@@ -71,7 +78,7 @@ _X3_PRESET_MODELS: dict[str, dict[str, int]] = {
     "x3c": {
         "flash_unlock": 0x080218E8, "flash_lock": 0x080217B0,
         "flash_sector_erase": 0x0802182C, "flash_write_bytes": 0x08021A30,
-        "qp_tail_bl": 0x08008242, "qp_set_cb": 0x08014AF8,
+        "qp_lock_w": 0x08007D42, "qp_tail_bl": 0x08008242, "qp_set_cb": 0x08014AF8,
         "ret_main": 0x080345B4, "ret_multi": 0x0800FE78,
         "ui_screen_id": 0x200003E7, "ui_page_redraw_flag": 0x2000065C,
         "rf_diff_sync": 0x080089D0, "sync_2nd_bak": 0x200000AE, "glob_mod": 0x200003DF,
@@ -81,7 +88,7 @@ _X3_PRESET_MODELS: dict[str, dict[str, int]] = {
     "x3s": {
         "flash_unlock": 0x080217D0, "flash_lock": 0x08021698,
         "flash_sector_erase": 0x08021714, "flash_write_bytes": 0x08021918,
-        "qp_tail_bl": 0x08008272, "qp_set_cb": 0x080149E0,
+        "qp_lock_w": 0x08007D72, "qp_tail_bl": 0x08008272, "qp_set_cb": 0x080149E0,
         "ret_main": 0x08034494, "ret_multi": 0x0800FE14,
         "ui_screen_id": 0x200003E7, "ui_page_redraw_flag": 0x2000065C,
         "rf_diff_sync": 0x08008A00, "sync_2nd_bak": 0x200000AD, "glob_mod": 0x200003DF,
@@ -91,7 +98,7 @@ _X3_PRESET_MODELS: dict[str, dict[str, int]] = {
     "x3n": {
         "flash_unlock": 0x080217D0, "flash_lock": 0x08021698,
         "flash_sector_erase": 0x08021714, "flash_write_bytes": 0x08021918,
-        "qp_tail_bl": 0x08008272, "qp_set_cb": 0x080149E0,
+        "qp_lock_w": 0x08007D72, "qp_tail_bl": 0x08008272, "qp_set_cb": 0x080149E0,
         "ret_main": 0x08034494, "ret_multi": 0x0800FE14,
         "ui_screen_id": 0x200003E7, "ui_page_redraw_flag": 0x2000065C,
         "rf_diff_sync": 0x08008A00, "sync_2nd_bak": 0x200000AD, "glob_mod": 0x200003DF,
@@ -101,7 +108,7 @@ _X3_PRESET_MODELS: dict[str, dict[str, int]] = {
     "x3f": {
         "flash_unlock": 0x080217D0, "flash_lock": 0x08021698,
         "flash_sector_erase": 0x08021714, "flash_write_bytes": 0x08021918,
-        "qp_tail_bl": 0x08008272, "qp_set_cb": 0x080149E0,
+        "qp_lock_w": 0x08007D72, "qp_tail_bl": 0x08008272, "qp_set_cb": 0x080149E0,
         "ret_main": 0x08034494, "ret_multi": 0x0800FE14,
         "ui_screen_id": 0x200003E7, "ui_page_redraw_flag": 0x2000065C,
         "rf_diff_sync": 0x08008A00, "sync_2nd_bak": 0x200000AD, "glob_mod": 0x200003DF,
@@ -111,7 +118,7 @@ _X3_PRESET_MODELS: dict[str, dict[str, int]] = {
     "x3o": {
         "flash_unlock": 0x0802178C, "flash_lock": 0x08021654,
         "flash_sector_erase": 0x080216D0, "flash_write_bytes": 0x080218D4,
-        "qp_tail_bl": 0x08008242, "qp_set_cb": 0x080149A8,
+        "qp_lock_w": 0x08007D42, "qp_tail_bl": 0x08008242, "qp_set_cb": 0x080149A8,
         "ret_main": 0x08034450, "ret_multi": 0x0800FDE4,
         "ui_screen_id": 0x200003E3, "ui_page_redraw_flag": 0x20000658,
         "rf_diff_sync": 0x080089D0, "sync_2nd_bak": 0x200000AC, "glob_mod": 0x200003DB,
@@ -121,7 +128,7 @@ _X3_PRESET_MODELS: dict[str, dict[str, int]] = {
     "x3l": {
         "flash_unlock": 0x08021824, "flash_lock": 0x080216EC,
         "flash_sector_erase": 0x08021768, "flash_write_bytes": 0x0802196C,
-        "qp_tail_bl": 0x08008326, "qp_set_cb": 0x08014A34,
+        "qp_lock_w": 0x08007DB2, "qp_tail_bl": 0x08008326, "qp_set_cb": 0x08014A34,
         "ret_main": 0x080344F4, "ret_multi": 0x0800FE5C,
         "ui_screen_id": 0x200003E7, "ui_page_redraw_flag": 0x2000065C,
         "rf_diff_sync": 0x08008A48, "sync_2nd_bak": 0x200000AD, "glob_mod": 0x200003DF,
@@ -454,14 +461,42 @@ def build_preset_injection(spec, preset_page_id: int = 16) -> tuple[bytes, dict]
     a.bl(cfg["ret_multi"]); a.pop(0x10, pc=True)
 
     # -------------------------------------------------------------------------
-    # 7) hlp_refresh_preset_ui()：按 selected_slot 与 valid_mask 刷新 8 槽卡片及 Load/Del 颜色
+    # 7) AMOLED 样式助手 + hlp_refresh_preset_ui()：统一高对比极简风刷新 8 槽卡片及 读/删 按钮
     # -------------------------------------------------------------------------
+    a.label("hlp_pr_pal")
+    a.addr_label(3, "pr_pal_tbl")
+    a.lsls_imm(1, 0, 1); a.adds_reg(1, 1, 0); a.adds_reg(3, 3, 1)
+    a.ldrb(0, 3, 0); a.ldrb(1, 3, 1); a.ldrb(2, 3, 2)
+    a.b_w(spec.lv_color_rgb)
+
+    # hlp_pr_style(r0=obj, r1=bg_col, r2=bdr_col, r3=bdr_w)
+    a.label("hlp_pr_style")
+    a.push(0xF8, lr=True)
+    a.mov(4, 0); a.mov(5, 1); a.mov(6, 2); a.mov(7, 3)
+    a.cmp_imm(4, 0); a.beq("prs_ret")
+    a.mov(0, 4); a.mov(1, 5); a.movs(2, 0); a.bl(spec.lv_obj_set_bg_color)
+    a.mov(0, 4); a.movs(1, 0xFF); a.movs(2, 0); a.bl(spec.lv_obj_set_bg_opa)
+    a.mov(0, 4); a.mov(1, 7); a.movs(2, 0); a.bl(spec.lv_obj_set_border_width)
+    a.cmp_imm(7, 0); a.beq("prs_nobdr")
+    a.mov(0, 4); a.mov(1, 6); a.movs(2, 0); a.bl(spec.lv_obj_set_border_color)
+    a.mov(0, 4); a.movs(1, 0xFF); a.movs(2, 0); a.bl(spec.lv_obj_set_border_opa)
+    a.b_w("prs_ret")
+    a.label("prs_nobdr")
+    a.mov(0, 4); a.movs(1, 0); a.movs(2, 0); a.bl(spec.lv_obj_set_border_opa)
+    a.label("prs_ret")
+    a.pop(0xF8, pc=True)
+
     a.label("hlp_refresh_preset_ui")
     a.push(0xF8, lr=True)                 # push {r3..r7, lr} (24B)
-    a.sub_sp(16)                          # [0]=c_empty, [4]=c_occ, [8]=c_sel, [12]=mask_sel
-    a.movs(0, 0x27); a.movs(1, 0x27); a.movs(2, 0x27); a.bl(spec.lv_color_rgb); a.str_sp(0, 0)
-    a.movs(0, 0x28); a.movs(1, 0x3C); a.movs(2, 0x58); a.bl(spec.lv_color_rgb); a.str_sp(0, 4)
-    a.movs(0, 0xFD); a.movs(1, 0x9F); a.movs(2, 0x0A); a.bl(spec.lv_color_rgb); a.str_sp(0, 8)
+    a.sub_sp(48)                          # 12 colors [0..44] (8B 对齐)
+    a.movs(4, 0)
+    a.label("rpu_plp")
+    a.mov(0, 4); a.bl("hlp_pr_pal")
+    a.lsls_imm(1, 4, 2); a.mov(2, 13); a.str_reg(0, 2, 1)
+    a.adds_imm(4, 4, 1); a.cmp_imm(4, 12); a.blo("rpu_plp")
+    # pal idx: 0:amber(#FD9F0A) 1:sel_bg(#281D0A) 2:occ_bg(#222226) 3:occ_bdr(#484852)
+    #          4:emp_bg(#131315) 5:emp_bdr(#26262C) 6:emp_txt(#686870) 7:white(#FFFFFF)
+    #          8:black(#000000) 9:dis_bg(#161618) 10:dis_txt(#52525A) 11:del_bg(#2C1416)
 
     _emit_addr(a, 5, PRESET_STATE_RAM)
     a.ldrb(6, 5, 0)                       # r6 = selected_slot (0..7)
@@ -471,44 +506,56 @@ def build_preset_injection(spec, preset_page_id: int = 16) -> tuple[bytes, dict]
     a.lsls_imm(0, 4, 2); a.adds_imm(0, 0, 0x0C); a.ldr_reg(0, 5, 0)  # slot_btns[i]
     a.cmp_imm(0, 0); a.beq("rpu_nxt")
     a.cmp_reg(4, 6); a.bne("rpu_nsel")
-    a.ldr_sp(1, 8); a.b_w("rpu_sc")
+    a.ldr_sp(1, 4); a.ldr_sp(2, 0); a.movs(3, 2); a.bl("hlp_pr_style")
+    a.ldr_sp(1, 0); a.b_w("rpu_tc")       # selected text = amber
     a.label("rpu_nsel")
     a.movs(2, 1); _lsls_reg(a, 2, 4); a.ands(2, 7)
     a.cmp_imm(2, 0); a.beq("rpu_emp")
-    a.ldr_sp(1, 4); a.b_w("rpu_sc")
+    a.ldr_sp(1, 8); a.ldr_sp(2, 12); a.movs(3, 1); a.bl("hlp_pr_style")
+    a.ldr_sp(1, 28); a.b_w("rpu_tc")      # occupied text = white
     a.label("rpu_emp")
-    a.ldr_sp(1, 0)
-    a.label("rpu_sc")
-    a.movs(2, 0); a.bl(spec.lv_obj_set_bg_color)
+    a.ldr_sp(1, 16); a.ldr_sp(2, 20); a.movs(3, 1); a.bl("hlp_pr_style")
+    a.ldr_sp(1, 24)                       # empty text = muted #686870
+    a.label("rpu_tc")
+    a.lsls_imm(0, 4, 2); a.adds_imm(0, 0, 0x40); a.ldr_reg(0, 5, 0)  # slot_lbls[i]
+    a.cmp_imm(0, 0); a.beq("rpu_nxt")
+    a.movs(2, 0); a.bl(spec.lv_obj_set_text_color)
     a.label("rpu_nxt")
     a.adds_imm(4, 4, 1); a.cmp_imm(4, 8); a.blo("rpu_lp")
 
-    # 刷新 btn_load(绿/暗灰) 与 btn_del(红/暗灰)
+    # 刷新 btn_load（可用：#FD9F0A 琥珀金 + 黑字；空槽：#161618 + 暗灰字）与 btn_del（可用：#2C1416 + 红框粉红字；空槽：暗灰）
     a.movs(4, 1); _lsls_reg(a, 4, 6); a.ands(4, 7)  # r4 != 0 iff selected occupied
-    a.ldr(6, 5, 4)                        # btn_load
-    a.cmp_imm(6, 0); a.beq("rpu_del")
+    a.ldr(0, 5, 4)                        # btn_load
+    a.cmp_imm(0, 0); a.beq("rpu_del")
     a.cmp_imm(4, 0); a.beq("rpu_ld_off")
-    a.movs(0, 0x1F); a.movs(1, 0xA0); a.movs(2, 0x55); a.b_w("rpu_ld_c")
+    a.ldr_sp(1, 0); a.movs(2, 0); a.movs(3, 0); a.bl("hlp_pr_style")
+    a.ldr_sp(1, 32); a.b_w("rpu_ld_tc")   # black text
     a.label("rpu_ld_off")
-    a.movs(0, 0x1C); a.movs(1, 0x1C); a.movs(2, 0x1C)
-    a.label("rpu_ld_c")
-    a.bl(spec.lv_color_rgb); a.mov(1, 0); a.mov(0, 6); a.movs(2, 0); a.bl(spec.lv_obj_set_bg_color)
+    a.ldr_sp(1, 36); a.ldr_sp(2, 20); a.movs(3, 1); a.bl("hlp_pr_style")
+    a.ldr_sp(1, 40)                       # muted text
+    a.label("rpu_ld_tc")
+    a.ldr(0, 5, 0x60); a.cmp_imm(0, 0); a.beq("rpu_del")
+    a.movs(2, 0); a.bl(spec.lv_obj_set_text_color)
 
     a.label("rpu_del")
-    a.ldr(6, 5, 8)                        # btn_del
-    a.cmp_imm(6, 0); a.beq("rpu_done")
+    a.ldr(0, 5, 8)                        # btn_del
+    a.cmp_imm(0, 0); a.beq("rpu_done")
     a.cmp_imm(4, 0); a.beq("rpu_dl_off")
-    a.movs(0, 0xB8); a.movs(1, 0x32); a.movs(2, 0x32); a.b_w("rpu_dl_c")
+    a.movs(0, 12); a.bl("hlp_pr_pal"); a.mov(2, 0)  # del_bdr (#E04848)
+    a.ldr(0, 5, 8); a.ldr_sp(1, 44); a.movs(3, 1); a.bl("hlp_pr_style")
+    a.movs(0, 13); a.bl("hlp_pr_pal"); a.mov(1, 0); a.b_w("rpu_dl_tc")  # del_txt (#FF6B6B)
     a.label("rpu_dl_off")
-    a.movs(0, 0x1C); a.movs(1, 0x1C); a.movs(2, 0x1C)
-    a.label("rpu_dl_c")
-    a.bl(spec.lv_color_rgb); a.mov(1, 0); a.mov(0, 6); a.movs(2, 0); a.bl(spec.lv_obj_set_bg_color)
+    a.ldr_sp(1, 36); a.ldr_sp(2, 20); a.movs(3, 1); a.bl("hlp_pr_style")
+    a.ldr_sp(1, 40)
+    a.label("rpu_dl_tc")
+    a.ldr(0, 5, 0x68); a.cmp_imm(0, 0); a.beq("rpu_done")
+    a.movs(2, 0); a.bl(spec.lv_obj_set_text_color)
 
     a.label("rpu_done")
-    a.add_sp(16); a.pop(0xF8, pc=True)
+    a.add_sp(48); a.pop(0xF8, pc=True)
 
     # -------------------------------------------------------------------------
-    # 8) build_preset_page(r0=win)：构建 368×448 Page 16 预设页（顶栏 + 2×4 槽位 + 读/存/删）
+    # 8) build_preset_page(r0=win)：构建 368×448 AMOLED Page 16 预设页（圆返回 + 悬浮标题 + 细线 + 2×4槽 + 读/存/删）
     # -------------------------------------------------------------------------
     a.label("build_preset_page")
     a.push(0xF8, lr=True)                 # push {r3..r7, lr} (24B)
@@ -522,7 +569,16 @@ def build_preset_injection(spec, preset_page_id: int = 16) -> tuple[bytes, dict]
     a.str_sp(0, 32); a.str_sp(2, 36)
     a.strb_imm(2, 5, 1)
 
-    # 8a) 顶栏 + 底部 3 操作键（由 5 项紧致表构建：Back / Title / Load / Save / Del）
+    # 顶部细分割线 (20, 60, 328, 1)
+    a.movw(0, 328); a.str_sp(0, 0); a.movs(0, 1); a.str_sp(0, 4)
+    a.mov(0, 4); a.movs(1, 1); a.movs(2, 20); a.movs(3, 60)
+    a.bl(spec.obj_rect_fn); a.str_sp(0, 12)
+    a.movs(1, 2); a.bl(spec.lv_obj_clear_flag)
+    a.movs(0, 5); a.bl("hlp_pr_pal")      # #26262C
+    a.mov(1, 0); a.ldr_sp(0, 12); a.movs(2, 0); a.bl(spec.lv_obj_set_bg_color)
+    a.ldr_sp(0, 12); a.movs(1, 0xFF); a.movs(2, 0); a.bl(spec.lv_obj_set_bg_opa)
+
+    # 8a) 顶栏 + 底部 3 操作键（Back / Title / Load / Save / Del）
     a.movs(6, 0)
     a.label("bpp_flp")
     a.addr_label(0, "preset_fixed_tbl")
@@ -531,23 +587,30 @@ def build_preset_injection(spec, preset_page_id: int = 16) -> tuple[bytes, dict]
     a.ldrh(0, 7, 6); a.str_sp(0, 4)       # h
     a.ldrh(2, 7, 0); a.ldrh(3, 7, 2)      # x, y
     a.mov(0, 4); a.movs(1, 1); a.bl(spec.obj_card_fn); a.str_sp(0, 12)
-    a.movs(1, 16); a.movs(2, 0); a.bl(spec.lv_obj_set_radius)
-    # 背景色：flags bit2=dark(#1C1C1C), bit3=blue(#1E64D8), else #272727
-    a.ldrb(1, 7, 9)
-    a.movs(2, 8); a.ands(2, 1); a.cmp_imm(2, 0); a.bne("bpp_c_blu")
-    a.movs(2, 4); a.ands(2, 1); a.cmp_imm(2, 0); a.bne("bpp_c_drk")
-    a.movs(0, 0x27); a.movs(1, 0x27); a.movs(2, 0x27); a.b_w("bpp_c_set")
-    a.label("bpp_c_drk")
-    a.movs(0, 0x1C); a.movs(1, 0x1C); a.movs(2, 0x1C); a.b_w("bpp_c_set")
-    a.label("bpp_c_blu")
-    a.movs(0, 0x1E); a.movs(1, 0x64); a.movs(2, 0xD8)
-    a.label("bpp_c_set")
-    a.bl(spec.lv_color_rgb); a.mov(1, 0); a.ldr_sp(0, 12); a.movs(2, 0); a.bl(spec.lv_obj_set_bg_color)
-    a.ldr_sp(0, 12); a.movs(1, 0xFF); a.movs(2, 0); a.bl(spec.lv_obj_set_bg_opa)
+    # 圆角表: [22, 0, 18, 18, 18]
+    a.addr_label(2, "pr_rad_tbl"); a.ldrb_reg(1, 2, 6)
+    a.ldr_sp(0, 12); a.movs(2, 0); a.bl(spec.lv_obj_set_radius)
+    # 样式：idx=1 标题透明无底框；idx=0 返回圆钮 (#1C1C1E + 1px #34343A)；idx=3 Save (#26262C + 1px #4E4E58)；idx=2/4 由 refresh 着色
+    a.cmp_imm(6, 1); a.bne("bpp_chk_st")
+    a.ldr_sp(0, 12); a.movs(1, 0); a.movs(2, 0); a.bl(spec.lv_obj_set_bg_opa)
+    a.b_w("bpp_f_sel")
+    a.label("bpp_chk_st")
+    a.cmp_imm(6, 0); a.beq("bpp_st_bk")
+    a.cmp_imm(6, 3); a.bne("bpp_f_sel")
+    a.movs(0, 5); a.bl("hlp_pr_pal"); a.str_sp(0, 8)   # #26262C
+    a.movs(0, 16); a.bl("hlp_pr_pal"); a.mov(2, 0)     # #4E4E58
+    a.b_w("bpp_st_apply")
+    a.label("bpp_st_bk")
+    a.movs(0, 14); a.bl("hlp_pr_pal"); a.str_sp(0, 8)  # #1C1C1E
+    a.movs(0, 15); a.bl("hlp_pr_pal"); a.mov(2, 0)     # #34343A
+    a.label("bpp_st_apply")
+    a.ldr_sp(0, 12); a.ldr_sp(1, 8); a.movs(3, 1); a.bl("hlp_pr_style")
+
     # 文本与字体（flags bit4=支持中文 font_preset_cn）
+    a.label("bpp_f_sel")
     a.ldrb(1, 7, 9); a.lsrs_imm(1, 1, 4); a.cmp_imm(1, 0); a.beq("bpp_f_en")
     _emit_addr(a, 0, spec.ui_busy_ram); a.ldrb(0, 0, 3); a.cmp_imm(0, 0); a.bne("bpp_f_en")
-    a.addr_label(0, "font_preset_cn"); a.str_sp(0, 0)
+    _emit_addr(a, 0, PRESET_FONT_BASE); a.str_sp(0, 0)
     a.ldr(0, 7, 16); a.str_sp(0, 8); a.b_w("bpp_f_mk")
     a.label("bpp_f_en")
     _emit_addr(a, 0, spec.font_en_addr); a.str_sp(0, 0)
@@ -555,7 +618,11 @@ def build_preset_injection(spec, preset_page_id: int = 16) -> tuple[bytes, dict]
     a.label("bpp_f_mk")
     a.bl(spec.lv_color_white); a.str_sp(0, 4)
     a.ldr_sp(0, 12); a.movs(1, 9); a.movs(2, 0); a.movs(3, 0); a.bl(spec.lbl_create_fn)
-    # 可选保存指针到 PRESET_STATE_RAM[st_off]
+    # 保存底部 3 键子 label 指针 (idx=2->+0x60, 3->+0x64, 4->+0x68)
+    a.cmp_imm(6, 2); a.blo("bpp_f_ptr")
+    a.subs_imm(1, 6, 2); a.lsls_imm(1, 1, 2); a.adds_imm(1, 1, 0x60)
+    a.str_reg(0, 5, 1)
+    a.label("bpp_f_ptr")
     a.ldrb(1, 7, 8); a.cmp_imm(1, 0xFF); a.beq("bpp_f_cb")
     a.ldr_sp(0, 12); a.str_reg(0, 5, 1)
     a.label("bpp_f_cb")
@@ -570,12 +637,12 @@ def build_preset_injection(spec, preset_page_id: int = 16) -> tuple[bytes, dict]
     a.label("bpp_slp")
     a.movs(0, 166); a.str_sp(0, 0)        # w = 166
     a.movs(0, 58); a.str_sp(0, 4)         # h = 58
-    a.movs(2, 12); a.movs(0, 1); a.ands(0, 6); a.cmp_imm(0, 0); a.beq("bpp_sx")
-    a.movs(2, 190)                        # col1 x = 190
+    a.movs(2, 14); a.movs(0, 1); a.ands(0, 6); a.cmp_imm(0, 0); a.beq("bpp_sx")
+    a.movs(2, 188)                        # col1 x = 188 (12px 中缝，左右 14px 对称)
     a.label("bpp_sx")
-    a.lsrs_imm(3, 6, 1); a.movs(0, 68); a.muls(3, 0); a.adds_imm(3, 3, 70)  # y = 70 + row*68
+    a.lsrs_imm(3, 6, 1); a.movs(0, 68); a.muls(3, 0); a.adds_imm(3, 3, 72)  # y = 72 + row*68
     a.mov(0, 4); a.movs(1, 1); a.bl(spec.obj_card_fn); a.str_sp(0, 12)
-    a.movs(1, 14); a.movs(2, 0); a.bl(spec.lv_obj_set_radius)
+    a.movs(1, 16); a.movs(2, 0); a.bl(spec.lv_obj_set_radius)
     a.ldr_sp(0, 12); a.movs(1, 0xFF); a.movs(2, 0); a.bl(spec.lv_obj_set_bg_opa)
     # 存入 slot_btns[i] = PRESET_STATE_RAM + 0x0C + i*4
     a.lsls_imm(1, 6, 2); a.adds_imm(1, 1, 0x0C)
@@ -607,7 +674,7 @@ def build_preset_injection(spec, preset_page_id: int = 16) -> tuple[bytes, dict]
     a.movs(0, 0xA9); a.strb_imm(0, 7, 4)
     a.movs(0, 0xBA); a.strb_imm(0, 7, 5)
     a.movs(0, 0); a.strb_imm(0, 7, 6)
-    a.addr_label(0, "font_preset_cn"); a.str_sp(0, 0)
+    _emit_addr(a, 0, PRESET_FONT_BASE); a.str_sp(0, 0)
     a.b_w("bpp_s_lbl")
     a.label("bpp_se_en")
     a.movs(0, ord("-")); a.strb_imm(0, 7, 3); a.strb_imm(0, 7, 4)
@@ -618,6 +685,8 @@ def build_preset_injection(spec, preset_page_id: int = 16) -> tuple[bytes, dict]
     a.str_sp(7, 8)
     a.bl(spec.lv_color_white); a.str_sp(0, 4)
     a.ldr_sp(0, 12); a.movs(1, 9); a.movs(2, 0); a.movs(3, 0); a.bl(spec.lbl_create_fn)
+    # 存入 slot_lbls[i] = PRESET_STATE_RAM + 0x40 + i*4
+    a.lsls_imm(1, 6, 2); a.adds_imm(1, 1, 0x40); a.str_reg(0, 5, 1)
     a.ldr_sp(0, 12); a.addr_label(1, "preset_page_cb", add=1); a.movs(2, 0); a.mov(3, 6)
     a.bl(spec.lv_obj_add_event_cb)
     a.adds_imm(6, 6, 1); a.cmp_imm(6, 8); a.blo_far("bpp_slp")
@@ -697,24 +766,26 @@ def build_preset_injection(spec, preset_page_id: int = 16) -> tuple[bytes, dict]
 
     # -------------------------------------------------------------------------
     # 10) qp_preset_pill_hook（挂钩 qp_tail_bl）：先补执行原 lv_obj_set_bg_color，
-    #     再在 r9 (368×448 下拉容器) 上追加快捷胶囊 (52, 284, 264, 42)
+    #     再在 r9 (368×448 下拉容器) 上方卡片 2×2 右下角追加与原厂 3 钮完全对称的
+    #     108×108 正圆大按钮 (208, 184, 108, 108, radius=108)，与缩窄后的锁屏圆钮
+    #     (52, 184, 108, 108) 保持 48px 水平间距、与第一行保持 24px 垂直间距，0 重叠
     # -------------------------------------------------------------------------
     a.label("qp_preset_pill_hook")
     a.push(0xF8, lr=True)                 # push {r3..r7, lr} (24B)，严守 r4/r9/sp 不破坏
     a.sub_sp(16)                          # [0..11]=args, [12]=pill
     a.bl(spec.lv_obj_set_bg_color)        # 补执行原底部白条着色调用
 
-    a.movw(0, 264); a.str_sp(0, 0)        # w = 264
-    a.movs(0, 42); a.str_sp(0, 4)         # h = 42
-    a.mov(0, 9); a.movs(1, 1); a.movs(2, 52); a.movw(3, 284)
+    a.movs(0, 108); a.str_sp(0, 0)        # w = 108（与原厂 3 个大圆钮等宽）
+    a.str_sp(0, 4)                        # h = 108（触控高度由 42px 扩大至 108px）
+    a.mov(0, 9); a.movs(1, 1); a.movs(2, 208); a.movs(3, 184)
     a.bl(spec.obj_card_fn); a.str_sp(0, 12)
-    a.movs(1, 20); a.movs(2, 0); a.bl(spec.lv_obj_set_radius)
-    a.movs(0, 0x2E); a.movs(1, 0x3A); a.movs(2, 0x4E); a.bl(spec.lv_color_rgb)
-    a.mov(1, 0); a.ldr_sp(0, 12); a.movs(2, 0); a.bl(spec.lv_obj_set_bg_color)
-    a.ldr_sp(0, 12); a.movs(1, 0xFF); a.movs(2, 0); a.bl(spec.lv_obj_set_bg_opa)
+    a.movs(1, 108); a.movs(2, 0); a.bl(spec.lv_obj_set_radius)
+    a.movs(0, 17); a.bl("hlp_pr_pal"); a.str_sp(0, 8)  # #272727 (与原厂 3 大圆钮同色)
+    a.movs(0, 18); a.bl("hlp_pr_pal"); a.mov(2, 0)     # #44444C (精致 1px 细环)
+    a.ldr_sp(0, 12); a.ldr_sp(1, 8); a.movs(3, 1); a.bl("hlp_pr_style")
 
     _emit_addr(a, 0, spec.ui_busy_ram); a.ldrb(0, 0, 3); a.cmp_imm(0, 0); a.bne("qpp_en")
-    a.addr_label(0, "font_preset_cn"); a.str_sp(0, 0)
+    _emit_addr(a, 0, PRESET_FONT_BASE); a.str_sp(0, 0)
     a.addr_label(0, "s_pr_tile_cn"); a.str_sp(0, 8); a.b_w("qpp_lbl")
     a.label("qpp_en")
     _emit_addr(a, 0, spec.font_en_addr); a.str_sp(0, 0)
@@ -746,42 +817,104 @@ def build_preset_injection(spec, preset_page_id: int = 16) -> tuple[bytes, dict]
 
     # -------------------------------------------------------------------------
     # 11b) hook_preset_enc（挂钩 set_enc_group_rebuild 的 cmp r4,#0xE; bhs exit）：
-    #      Page 0..13 原样交回 tbb；Page 16 将 P1..P8 + Load/Save/Del/Back 全部加入滚轮焦点组
-    #      并默认聚焦当前选中槽位，令 X3 全系滚轮旋转/点按 100% 可操控预设页
+    #      1) 修复原厂 Case 0 越界缺陷：退出 Page 14..17 回设置网格时将 last_page 钳位至 13；
+    #      2) 为全部 4 个自定义页（LED=14 / KEY=15 / 预设=16 / TTL=17）建立完整滚轮焦点组！
     # -------------------------------------------------------------------------
     a.label("hook_preset_enc")
-    a.cmp_imm(4, 0x0E)
-    a.bhs("pe_ext")
+    a.cmp_imm(4, 0); a.bne("pe_chk14")
+    _emit_addr(a, 0, spec.ui_busy_ram)
+    a.ldrb(1, 0, 4)
+    a.cmp_imm(1, 1); a.blo("pe_clamp13")
+    a.cmp_imm(1, 13); a.bls("pe_native")
+    a.label("pe_clamp13")
+    a.movs(1, 13); a.strb_imm(1, 0, 4)
+    a.label("pe_native")
     a.b_w(cfg["enc_hook"] + 4)            # Page 0..13 原样回跳 tbb [pc, r4]
-    a.label("pe_ext")
-    a.cmp_imm(4, preset_page_id)
-    a.bne("pe_exit")
+
+    a.label("pe_chk14")
+    a.cmp_imm(4, 0x0E)
+    a.blo("pe_native")
     a.ldr(6, 5, 0)                        # r6 = *enc_grp_ptr (lv_group_t*)
-    a.cmp_imm(6, 0); a.beq("pe_exit")
+    a.cmp_imm(6, 0); a.beq_far("pe_exit")
+
+    # 匹配 Page 16 (preset_page_id) -> 12 按钮，聚焦当前槽位
+    a.cmp_imm(4, preset_page_id); a.bne("pe_chk_other")
     _emit_addr(a, 7, PRESET_STATE_RAM)
-    a.movs(4, 0)                          # r4 = 0..11
-    a.label("pe_lp")
-    a.addr_label(2, "pe_offs_tbl")
-    a.ldrb_reg(1, 2, 4)
-    a.ldr_reg(1, 7, 1)                    # r1 = *(PRESET_STATE_RAM + off)
-    a.cmp_imm(1, 0); a.beq("pe_nx")
-    a.mov(0, 6); a.bl(cfg["lv_group_add_obj"])
-    a.label("pe_nx")
-    a.adds_imm(4, 4, 1); a.cmp_imm(4, 12); a.blo("pe_lp")
-    # 默认聚焦当前选中槽位 slot_btns[selected_slot]
+    a.addr_label(0, "pe_offs_tbl"); a.movs(1, 12); a.bl("hlp_enc_add_list")
     a.ldrb(0, 7, 0); a.cmp_imm(0, 8); a.blo("pe_fok")
     a.movs(0, 0)
     a.label("pe_fok")
     a.lsls_imm(0, 0, 2); a.adds_imm(0, 0, 0x0C)
-    a.ldr_reg(0, 7, 0)
+    a.ldr_reg(0, 7, 0); a.b_w("pe_focus")
+
+    a.label("pe_chk_other")
+    if preset_page_id == 16:
+        # Page 14 (LED): 11 按钮，聚焦 LED ON (+0x20)
+        a.cmp_imm(4, 14); a.bne("pe_chk15")
+        _emit_addr(a, 7, spec.led_state_ram)
+        a.addr_label(0, "pe_led_offs"); a.movs(1, 11); a.bl("hlp_enc_add_list")
+        a.ldr(0, 7, 0x20); a.b_w("pe_focus")
+        # Page 15 (KEY): 4 按钮，聚焦 KEY ON (+0x04)
+        a.label("pe_chk15")
+        a.cmp_imm(4, 15); a.bne("pe_chk17")
+        _emit_addr(a, 7, spec.key_ui_state_ram)
+        a.addr_label(0, "pe_key_offs"); a.movs(1, 4); a.bl("hlp_enc_add_list")
+        a.ldr(0, 7, 0x04); a.b_w("pe_focus")
+        # Page 17 (TTL): 3 按钮，聚焦 Godox (+0x04)
+        a.label("pe_chk17")
+        a.cmp_imm(4, 17); a.bne("pe_exit")
+        try:
+            import x3c_canon_ttl as _cttl_m  # noqa: E402
+            _cttl_ram = int(getattr(_cttl_m, "CTTL_STATE_RAM", 0x2005FC00))
+        except Exception:
+            _cttl_ram = 0x2005FC00
+        _emit_addr(a, 7, _cttl_ram)        # CTTL_STATE_RAM
+        a.addr_label(0, "pe_ttl_offs"); a.movs(1, 3); a.bl("hlp_enc_add_list")
+        a.ldr(0, 7, 0x04)
+
+    a.label("pe_focus")
     a.cmp_imm(0, 0); a.beq("pe_exit")
     a.bl(cfg["lv_group_focus_obj"])
     a.label("pe_exit")
     a.emit(bytes.fromhex("bde8f081"))     # pop.w {r4, r5, r6, r7, r8, pc}（与原厂出口完全一致）
 
+    # hlp_enc_add_list(r0=offs_tbl, r1=count; r6=grp, r7=state_ram)
+    a.label("hlp_enc_add_list")
+    a.push(0x38, lr=True)                 # push {r3, r4, r5, lr} (16B)
+    a.mov(4, 0); a.mov(5, 1); a.movs(3, 0)
+    a.label("eal_lp")
+    a.cmp_reg(3, 5); a.bhs("eal_done")
+    a.ldrb_reg(1, 4, 3); a.ldr_reg(1, 7, 1)
+    a.cmp_imm(1, 0); a.beq("eal_nx")
+    a.push(0x0C, lr=False)                # 保存 r3 (及 r2 对齐 8B)
+    a.mov(0, 6); a.bl(cfg["lv_group_add_obj"])
+    a.pop(0x0C, pc=False)
+    a.label("eal_nx")
+    a.adds_imm(3, 3, 1); a.b_w("eal_lp")
+    a.label("eal_done")
+    a.pop(0x38, pc=True)
+
     a.align(4)
     a.label("pe_offs_tbl")
     a.emit(bytes([0x0C, 0x10, 0x14, 0x18, 0x1C, 0x20, 0x24, 0x28, 0x04, 0x2C, 0x08, 0x30]))
+    a.label("pe_led_offs")
+    a.emit(bytes([0x08, 0x0C, 0x14, 0x20, 0x24, 0x34, 0x38, 0x3C, 0x40, 0x44, 0x30]))
+    a.label("pe_key_offs")
+    a.emit(bytes([0x04, 0x08, 0x0C, 0x00]))
+    a.label("pe_ttl_offs")
+    a.emit(bytes([0x04, 0x08, 0x00]))
+    a.label("pr_rad_tbl")
+    a.emit(bytes([22, 0, 18, 18, 18]))
+    a.label("pr_pal_tbl")
+    # 0:amber 1:sel_bg 2:occ_bg 3:occ_bdr 4:emp_bg 5:emp_bdr 6:emp_txt 7:white 8:black 9:dis_bg 10:dis_txt
+    # 11:del_bg 12:del_bdr 13:del_txt 14:bk_bg 15:bk_bdr 16:sv_bdr 17:qp_bg 18:qp_bdr
+    a.emit(bytes([
+        0xFD, 0x9F, 0x0A, 0x28, 0x1D, 0x0A, 0x22, 0x22, 0x26, 0x48, 0x48, 0x52,
+        0x13, 0x13, 0x15, 0x26, 0x26, 0x2C, 0x68, 0x68, 0x70, 0xFF, 0xFF, 0xFF,
+        0x00, 0x00, 0x00, 0x16, 0x16, 0x18, 0x52, 0x52, 0x5A, 0x2C, 0x14, 0x16,
+        0xE0, 0x48, 0x48, 0xFF, 0x6B, 0x6B, 0x1C, 0x1C, 0x1E, 0x34, 0x34, 0x3A,
+        0x4E, 0x4E, 0x58, 0x27, 0x27, 0x27, 0x44, 0x44, 0x4C,
+    ]))
 
     # -------------------------------------------------------------------------
     # 12) 数据表（20 全局地址表 + 固定 UI 表 + 字符串 + 7 字 4bpp LVGL fallback 字库）
@@ -802,13 +935,13 @@ def build_preset_injection(spec, preset_page_id: int = 16) -> tuple[bytes, dict]
     a.cstr("s_pr_del_en", PRESET_STR_DEL_EN)
 
     # 固定 5 项表: (x, y, w, h, st_off, flags, uid, en_lbl, cn_lbl) -> 20 B/项
-    # flags: bit2=dark(#1C1C1C), bit3=blue(#1E64D8), bit4=CN font_preset_cn
+    # flags: bit4=CN font_preset_cn
     fixed_items = [
-        (10,   8,  72, 52, 0x30, 0x00, 8,    "s_pr_back",    "s_pr_back"),
-        (92,   8, 266, 52, 0xFF, 0x14, 0xFF, "s_pr_tile_en", "s_pr_tile_cn"),
-        (12, 348, 112, 76, 0x04, 0x10, 9,    "s_pr_load_en", "s_pr_load_cn"),
-        (130, 348, 112, 76, 0x2C, 0x18, 10,  "s_pr_save_en", "s_pr_save_cn"),
-        (248, 348, 108, 76, 0x08, 0x10, 11,  "s_pr_del_en",  "s_pr_del_cn"),
+        (14,   10,  44, 44, 0x30, 0x00, 8,    "s_pr_back",    "s_pr_back"),
+        (70,   10, 228, 44, 0xFF, 0x10, 0xFF, "s_pr_tile_en", "s_pr_tile_cn"),
+        (14,  354, 108, 68, 0x04, 0x10, 9,    "s_pr_load_en", "s_pr_load_cn"),
+        (130, 354, 108, 68, 0x2C, 0x10, 10,   "s_pr_save_en", "s_pr_save_cn"),
+        (246, 354, 108, 68, 0x08, 0x10, 11,   "s_pr_del_en",  "s_pr_del_cn"),
     ]
     a.align(4)
     a.label("preset_fixed_tbl")
@@ -816,15 +949,38 @@ def build_preset_injection(spec, preset_page_id: int = 16) -> tuple[bytes, dict]
         a.emit(struct.pack("<HHHHBBBB", x, y, w, h, st_off, flags, uid, 0))
         a.word_label(en_l)
         a.word_label(cn_l)
+    a.align(4)
 
-    # LVGL v8 只读扩展字库 font_preset_cn（含 保/删/存/空/读/除/预，.fallback -> 原厂 font_cn）
+    code = a.build()
+    if len(code) > PRESET_INJ_SIZE:
+        raise ValueError("X3 预设注入代码 %d B 超出预留空闲区 %d B" % (len(code), PRESET_INJ_SIZE))
+    return code, {
+        "preset_hdr": a.labels["preset_hdr"],
+        "preset_crc16": a.labels["preset_crc16"],
+        "preset_check_sector": a.labels["preset_check_sector"],
+        "preset_find_active": a.labels["preset_find_active"],
+        "preset_commit_slot": a.labels["preset_commit_slot"],
+        "preset_load_slot": a.labels["preset_load_slot"],
+        "build_preset_page": a.labels["build_preset_page"],
+        "preset_page_cb": a.labels["preset_page_cb"],
+        "qp_preset_pill_hook": a.labels["qp_preset_pill_hook"],
+        "qp_preset_cb": a.labels["qp_preset_cb"],
+        "hook_preset_enc": a.labels["hook_preset_enc"],
+        "font_preset_cn": PRESET_FONT_BASE,
+        "size": len(code),
+    }
+
+
+def build_preset_font_blob(spec) -> bytes:
+    """构建独立放置于 0x080F0000 的 LVGL v8 7 字 4bpp 抗锯齿中文字库（保/删/存/空/读/除/预）。"""
+    from families.x3_family import _Asm
+    a = _Asm(PRESET_FONT_BASE)
     glyphs = _decode_preset_cn_glyphs()
     r_start = glyphs[0][0]
     r_end = glyphs[-1][0]
     r_len = (r_end - r_start) + 1
     deltas = [g[0] - r_start for g in glyphs]
 
-    a.align(4)
     a.label("font_preset_cn")
     a.emit(struct.pack("<IIIII",
                        spec.lv_font_get_dsc_fn,
@@ -860,35 +1016,22 @@ def build_preset_injection(spec, preset_page_id: int = 16) -> tuple[bytes, dict]
 
     a.label("pr_glyph_bmp")
     a.emit(bytes(bmp_blob))
-
-    code = a.build()
-    if len(code) > PRESET_INJ_SIZE:
-        raise ValueError("X3 预设注入代码 %d B 超出预留空闲区 %d B" % (len(code), PRESET_INJ_SIZE))
-    return code, {
-        "preset_hdr": a.labels["preset_hdr"],
-        "preset_crc16": a.labels["preset_crc16"],
-        "preset_check_sector": a.labels["preset_check_sector"],
-        "preset_find_active": a.labels["preset_find_active"],
-        "preset_commit_slot": a.labels["preset_commit_slot"],
-        "preset_load_slot": a.labels["preset_load_slot"],
-        "build_preset_page": a.labels["build_preset_page"],
-        "preset_page_cb": a.labels["preset_page_cb"],
-        "qp_preset_pill_hook": a.labels["qp_preset_pill_hook"],
-        "qp_preset_cb": a.labels["qp_preset_cb"],
-        "hook_preset_enc": a.labels["hook_preset_enc"],
-        "font_preset_cn": a.labels["font_preset_cn"],
-        "size": len(code),
-    }
+    a.align(4)
+    blob = a.build()
+    if len(blob) > PRESET_FONT_SIZE:
+        raise ValueError("X3 预设中文字库 %d B 超出 0x080F0000 预留区 %d B" % (len(blob), PRESET_FONT_SIZE))
+    return blob
 
 
 def preset_patched_regions(spec, preset_page_id: int = 16) -> list[tuple[int, bytes, bytes, str]]:
-    """返回 X3 预设模块的全部补丁区间（下拉快捷钩子 + 滚轮焦点组钩子 + 0x080F4000 引擎/UI/字库）。"""
+    """返回 X3 预设模块的全部补丁区间（下拉 2×2 钩子 + 4 页滚轮焦点组钩子 + 0x080F4000 引擎/UI + 0x080F0000 字库）。"""
     from families.x3_family import _Asm
 
     if not has_preset(spec):
         return []
     cfg = _X3_PRESET_MODELS[spec.device_id]
     code, layout = build_preset_injection(spec, preset_page_id=preset_page_id)
+    font_blob = build_preset_font_blob(spec)
     qp_bl_orig = _Asm(cfg["qp_tail_bl"])
     qp_bl_orig.bl(spec.lv_obj_set_bg_color)
     qp_bl_new = _Asm(cfg["qp_tail_bl"])
@@ -896,14 +1039,19 @@ def preset_patched_regions(spec, preset_page_id: int = 16) -> list[tuple[int, by
     enc_bw = _Asm(cfg["enc_hook"])
     enc_bw.b_w(layout["hook_preset_enc"])
     return [
+        (cfg["qp_lock_w"], bytes.fromhex("4ff48470"), bytes.fromhex("4ff06c00"),
+         "qp_build(0x%08X): 锁屏按钮宽度 264->108，腾出 2×2 右下角 108×108 预设大圆钮位" % cfg["qp_lock_w"]),
         (cfg["qp_tail_bl"], qp_bl_orig.build(), qp_bl_new.build(),
-         "qp_build(0x%08X): BL -> 下拉快捷栏一键「预设 / Preset」胶囊按钮" % cfg["qp_tail_bl"]),
+         "qp_build(0x%08X): BL -> 下拉快捷栏 2×2 右下角 108×108「预设 / Preset」大圆钮" % cfg["qp_tail_bl"]),
         (cfg["enc_hook"], bytes.fromhex("0e2c7bd2"), enc_bw.build(),
-         "set_enc_group_rebuild(0x%08X): B.W -> Page %d 预设页 12 按钮滚轮焦点组支持"
-         % (cfg["enc_hook"], preset_page_id)),
+         "set_enc_group_rebuild(0x%08X): B.W -> 4 页自定义滚轮焦点组(LED/KEY/Preset/TTL) + Case0 越界保护"
+         % cfg["enc_hook"]),
         (PRESET_INJ_BASE, b"\xff" * len(code), code,
-         "空闲闪存 0x%08X 8 槽位 A/B 原子预设引擎 + Page %d UI/滚轮 + 7 字 4bpp 中文字库（%d/%d B）"
+         "空闲闪存 0x%08X 8 槽位 A/B 原子预设引擎 + Page %d AMOLED UI/滚轮（%d/%d B）"
          % (PRESET_INJ_BASE, preset_page_id, len(code), PRESET_INJ_SIZE)),
+        (PRESET_FONT_BASE, b"\xff" * len(font_blob), font_blob,
+         "空闲闪存 0x%08X 7 字 4bpp 抗锯齿中文字库 font_preset_cn（%d/%d B）"
+         % (PRESET_FONT_BASE, len(font_blob), PRESET_FONT_SIZE)),
     ]
 
 
@@ -974,6 +1122,11 @@ def verify_preset_suite(spec, patched: bytes, preset_page_id: int = 16) -> list[
         spec.lv_obj_set_bg_color: "set_bg",
         spec.lv_obj_set_bg_opa: "set_opa",
         spec.lv_obj_set_radius: "set_rad",
+        spec.lv_obj_set_border_color: "set_bdr_c",
+        spec.lv_obj_set_border_opa: "set_bdr_o",
+        spec.lv_obj_set_border_width: "set_bdr_w",
+        spec.lv_obj_set_text_color: "set_txt_c",
+        spec.lv_obj_clear_flag: "clr_flag",
         spec.lv_color_rgb: "color_rgb",
         spec.lv_color_white: "color_white",
         spec.lv_obj_add_event_cb: "add_cb",
@@ -1164,7 +1317,12 @@ def verify_preset_suite(spec, patched: bytes, preset_page_id: int = 16) -> list[
     # 3) UI 路由、下拉快捷胶囊与 Page 16 交互回调实测
     ui_ok = True
     ui_det: list[str] = []
-    # 3a) qp_preset_pill_hook：保留 r4/r9/sp，补调 lv_obj_set_bg_color，并在 r9 上创建胶囊
+    # 3a) qp_preset_pill_hook：校验锁屏钮已缩窄为 108px，并保留 r4/r9/sp、补调 lv_obj_set_bg_color、
+    #     在 r9 2×2 右下角创建 108×108 预设大圆钮 (208, 184, 108, 108)
+    lock_w_off = cfg["qp_lock_w"] - spec.base
+    if patched[lock_w_off:lock_w_off + 4] != bytes.fromhex("4ff06c00"):
+        ui_ok = False
+        ui_det.append("qp_lock_w mismatch @0x%08X=%s" % (cfg["qp_lock_w"], patched[lock_w_off:lock_w_off + 4].hex()))
     state["cards"].clear(); state["lbls"].clear(); state["cbs"].clear(); state["bg_calls"].clear()
     uc.mem_write(lang_addr, bytes([0]))  # 中文模式
     uc.reg_write(UC_ARM_REG_R4, 0x2003AAAA)
@@ -1177,7 +1335,7 @@ def verify_preset_suite(spec, patched: bytes, preset_page_id: int = 16) -> list[
     uc.emu_start(lo["qp_preset_pill_hook"] | 1, x3_family.UC_SENTINEL, count=20000)
     if (uc.reg_read(UC_ARM_REG_R4) != 0x2003AAAA or uc.reg_read(UC_ARM_REG_SP) != x3_family.UC_STACK
             or (0x2003AAAA, 0xFFFFFF) not in state["bg_calls"]
-            or not any(c[1] == 0x20039999 and c[2] == 52 and c[3] == 284 for c in state["cards"])
+            or not any(c[1] == 0x20039999 and c[2] == 208 and c[3] == 184 and c[4] == 108 and c[5] == 108 for c in state["cards"])
             or not any(t[2] == "预设" and t[1] == lo["font_preset_cn"] for t in state["lbls"])):
         ui_ok = False
         ui_det.append("qp_pill fail cards=%r lbls=%r" % (state["cards"], state["lbls"]))

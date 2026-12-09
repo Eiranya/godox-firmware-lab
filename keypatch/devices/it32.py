@@ -58,7 +58,7 @@ DEVICE = {
     "out_name": 'iT32_V9.1.2_key{key:04X}.bin',
     "container_builtin": True,
     "notes": (
-        "T.hiery (@ggssghatsys-beep) 开发的 iT32 V1.18 联调优化版基线（下拉快捷菜单「联调」整体/选定组调光与数值页上滑返回记忆、息屏跟随整机待机、五卡口群拍、八槽预设、循环拨轮、16 组逐组变焦、24 mm 首格修正与 1/1024）"
+        "T.hiery (@ggssghatsys-beep) 开发的 iT32 V1.18 预设与造型灯手势待机版基线（P1–P8 自定义预设可选储存功率/焦距/造型灯、群拍开关冷启动记忆、远控造型灯与手势/主控浅睡待机修复、下拉快捷菜单「联调」整体/选定组调光与数值页上滑返回记忆、五卡口群拍、循环拨轮、16 组逐组变焦、24 mm 首格修正与 1/1024）"
         "融合本工坊私有密钥 + 三层抗重放 + 索尼 MI 热靴 1/256 钳位保护 + 7 份 X5 子固件同步字："
         "Settings 轮播新增独立 KEY 磁贴（关 / 开 / 抗重放）与 隐藏光控 开关（100% 保留原厂 Trigger Dist 引闪距离，零占用）；"
         "关(0) -> 原厂 50024/(ID+1)；开(1) -> SYNC=KEY^(ID&0x7F)；抗重放(2) -> 12B SPECK-64/128 滚动码 + 白化 + 24 位频偏 + 禁 0x1A 盲闪 + ATK 告警；"
@@ -67,7 +67,7 @@ DEVICE = {
     "options": _IT32_PR3_OPTIONS,
     "usage": {
         "on": "Settings 轮播滑至独立 KEY 磁贴居中点击循环 关 -> 开 -> 抗重放；或直接点击主屏状态栏 STD/KEY/AR 胶囊",
-        "tip": "由 T.hiery 开发联调优化版（主控下拉快捷菜单「联调」选组/整体调光与数值页记忆、息屏跟随整机待机、五卡口群拍、八槽预设、循环拨轮、16 组逐组变焦与 1/1024）；本工坊叠加索尼 MI 热靴防死机保护、独立 KEY/AR 与 OPT 磁贴一键隐藏并关闭光控 S1/S2",
+        "tip": "由 T.hiery 开发预设与造型灯待机版（P1–P8 自定义预设分别保存功率/焦距/造型灯、群拍开关记忆、远控造型灯手势与主控浅睡待机、主控下拉「联调」、五卡口群拍、循环拨轮、16 组逐组变焦与 1/1024）；本工坊叠加索尼 MI 热靴防死机保护、独立 KEY/AR 与 OPT 磁贴一键隐藏并关闭光控 S1/S2",
         "toggle": "独立 KEY 磁贴或主屏状态栏胶囊循环 关 / 开 / 抗重放（毫秒级即时重配 CC2500，同时清除 ATK 告警）",
         "on_state": "开: SYNC=KEY^(ID&0x7F)；抗重放: TX/RX 全链路 12B SPECK-64/128 滚动码 + 白化 + 私钥频偏 + 禁 0x1A 盲闪",
         "off_state": "恢复原厂 50024/(ID+1) 同步字与标准 4B 帧（保留 T.hiery 开发的全部联调/群拍/预设/循环拨轮/逐组变焦/1/1024/16 组功能）",
@@ -116,9 +116,10 @@ SPEC = IT30ProSpec(
     poll_cache_off=0x0B,
     poll_mode_off=0x17,
     rf_state_addr=0x20000828,
-    # T.hiery 联调优化版 overlay 占用至 0x080AB029，工坊 KEY/AR 洞重定位至 0x080AB040..0x080ABFFF
-    cave_addr=0x080AB040,
-    power_note='由 T.hiery (@ggssghatsys-beep) 开发内置下拉「联调」、息屏跟随整机待机、五卡口群拍、八槽预设、循环拨轮、16 组逐组变焦、24 mm 首格修正与 1/1024 补丁。',
+    # T.hiery 预设页 UI 占用 0x08090000..0x08091748、存储占用 0x08094000..0x08095274，
+    # 中间 0x08091748..0x08094000 (10,424 B) 为连续 0xFF 零引用只读扇区空洞，工坊代码洞置于 0x08091800..0x08093FFF
+    cave_addr=0x08091800,
+    power_note='由 T.hiery (@ggssghatsys-beep) 开发内置 P1–P8 自定义预设（功率/焦距/造型灯）、群拍记忆、远控造型灯手势与待机修复、下拉「联调」、五卡口群拍、循环拨轮、16 组逐组变焦、24 mm 首格修正与 1/1024 补丁。',
     pogo_id_va=0x080286CA,
     pogo_id_orig=bytes.fromhex('ae480078'),
     id_ram_addr=0x2000082B,
@@ -133,8 +134,8 @@ SPEC = IT30ProSpec(
     ),
     ext=ITExtSpec(
         reset_main_lit_va=0x0800C2AC,
-        ext_cave_va=0x080AB100,
-        ext_cave_size=0x080AC000 - 0x080AB100,
+        ext_cave_va=0x08091900,
+        ext_cave_size=0x08094000 - 0x08091900,
         step_m_va=0x0802E504,
         step_m_orig4=bytes.fromhex('40b1ff29'),
         mpwr_ram=0x20000B05,
@@ -297,6 +298,7 @@ SPEC = IT30ProSpec(
             rx_oncam_chain_orig_tgt=0x080A2344,
             rx_oncam_chain_resume=0x0801D0DA,
             grp_mpwr_ram=0x1000FF20,
+            tx_d1_orig6=bytes.fromhex('d12077f0c9f9'),
         ),
     ),
 )
@@ -320,8 +322,8 @@ def apply(data: bytes, key: int, options: dict | None = None) -> tuple[bytes, li
         "addr": BASE,
         "offset": 0,
         "before": "stock iT32 V1.18",
-        "after": "Published link-controls baseline (%d chunks, %d B)" % (it32_pr3_delta.PR3_CHUNK_COUNT, it32_pr3_delta.PR3_DIFF_BYTES),
-        "desc": "应用 T.hiery (@ggssghatsys-beep) 的 iT32 V1.18 联调优化版基线 (9daa965)",
+        "after": "Published preset-page baseline (%d chunks, %d B)" % (it32_pr3_delta.PR3_CHUNK_COUNT, it32_pr3_delta.PR3_DIFF_BYTES),
+        "desc": "应用 T.hiery (@ggssghatsys-beep) 的 iT32 V1.18 预设与造型灯待机版基线 (75ceac8)",
     }]
     return patched, pr3_entry + log
 
