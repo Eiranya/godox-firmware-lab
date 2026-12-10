@@ -28,6 +28,8 @@ ble_bridge/core_esp32c3_dongle/sdkconfig
 
 # ---------- 本机私有密钥 / 本地配置 ----------
 keypatch/KEY.txt
+key_presets.json
+**/key_presets.json
 *.key
 .env
 .env.*

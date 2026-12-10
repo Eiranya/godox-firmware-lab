@@ -435,6 +435,60 @@ class StudioApiTest(unittest.TestCase):
         finally:
             jrequest(self.port, f"/api/ble/lights/{light_id}", "DELETE")
 
+    def test_key_presets_crud(self):
+        # 初始为空列表
+        status, data, _, _ = jrequest(self.port, "/api/key/presets")
+        self.assertEqual(status, 200, data)
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["presets"], [])
+
+        # 非法/保留同步字必须被拒绝
+        status, bad, _, _ = jrequest(self.port, "/api/key/presets", "POST",
+                                     {"name": "非法", "key": "FFFF"})
+        self.assertEqual(status, 400)
+        self.assertFalse(bad["ok"])
+
+        # 保存我的主力（含 128-bit AR 独立密钥）与朋友预设（兼容 16-bit）
+        ar_hex = "0123456789ABCDEF0123456789ABCDEF"
+        status, r1, _, _ = jrequest(self.port, "/api/key/presets", "POST",
+                                    {"name": "我的主力", "key": "d798", "ar_secret": ar_hex})
+        self.assertEqual(status, 200, r1)
+        self.assertEqual(r1["preset"]["key"], "D798")
+        self.assertEqual(r1["preset"]["ar_secret"], ar_hex)
+        self.assertEqual(r1["preset"]["ar_security"]["level"], "hex128")
+        pid1 = r1["preset"]["id"]
+
+        status, r2, _, _ = jrequest(self.port, "/api/key/presets", "POST",
+                                    {"name": "朋友小王", "key": "0x5A3C", "ar_secret": ""})
+        self.assertEqual(status, 200, r2)
+        self.assertEqual(len(r2["presets"]), 2)
+        self.assertEqual(r2["presets"][0]["name"], "朋友小王")
+        pid2 = r2["preset"]["id"]
+
+        # 同名覆盖更新
+        status, r3, _, _ = jrequest(self.port, "/api/key/presets", "POST",
+                                    {"name": "我的主力", "key": "BEEF", "ar_secret": ""})
+        self.assertEqual(status, 200, r3)
+        self.assertEqual(len(r3["presets"]), 2)
+        self.assertEqual(r3["preset"]["id"], pid1)
+        self.assertEqual(r3["preset"]["key"], "BEEF")
+        self.assertEqual(r3["preset"]["ar_secret"], "")
+
+        # 重新 GET 确认已持久化至磁盘
+        status, listed, _, _ = jrequest(self.port, "/api/key/presets")
+        self.assertEqual(status, 200)
+        self.assertEqual([p["name"] for p in listed["presets"]], ["我的主力", "朋友小王"])
+
+        # 删除后应从磁盘同步移除
+        status, d1, _, _ = jrequest(self.port, f"/api/key/presets/{pid1}", "DELETE")
+        self.assertEqual(status, 200, d1)
+        self.assertTrue(d1["deleted"])
+        self.assertEqual([p["id"] for p in d1["presets"]], [pid2])
+
+        status, d2, _, _ = jrequest(self.port, f"/api/key/presets/{pid2}", "DELETE")
+        self.assertEqual(status, 200, d2)
+        self.assertEqual(d2["presets"], [])
+
     def test_unknown_api(self):
         status, parsed, _, _ = jrequest(self.port, "/api/nope")
         self.assertEqual(status, 404)

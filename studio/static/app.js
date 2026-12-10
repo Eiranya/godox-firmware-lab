@@ -115,6 +115,7 @@
       try { return String(window.localStorage.getItem('godox_ar_secret') || '').trim(); }
       catch (e) { return ''; }
     })(),
+    keyPresets: [],
     keySeq: 0,
     health: null,
     generating: false,
@@ -1103,6 +1104,7 @@
     els.keyInput.value = text;
     state.key.text = text;
     colorKeyState(state.key.text ? '' : null);
+    if (typeof renderKeyPresets === 'function') renderKeyPresets();
   }
 
   var keyTimer = null;
@@ -1111,6 +1113,7 @@
     var text = normalizeKeyText(els.keyInput.value);
     if (els.keyInput.value !== text) els.keyInput.value = text;
     state.key.text = text;
+    if (typeof renderKeyPresets === 'function') renderKeyPresets();
     pulseKeyField();
     showSuggest('');
     if (!text) { clearKey(); setKeyStatus(null, '4 位 HEX'); return; }
@@ -1259,7 +1262,318 @@
     state.arSecret = s;
     try { window.localStorage.setItem('godox_ar_secret', s); } catch (e) {}
     syncArSecretDOM();
+    if (typeof renderKeyPresets === 'function') renderKeyPresets();
     if (typeof renderFlasherQueue === 'function') renderFlasherQueue();
+  }
+
+  /* ------------------------------------------------------ 固件密钥本地预设 */
+  var KEY_PRESETS_STORAGE = 'godox_key_presets_v1';
+
+  function normalizePresetItem(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    var name = String(raw.name || '').trim().slice(0, 40);
+    var keyHex = normalizeKeyText(String(raw.key || '').replace(/^0x/i, ''));
+    if (!name || !keyHex) return null;
+    var keyPad = ('0000' + keyHex).slice(-4);
+    var arSec = String(raw.ar_secret !== undefined ? raw.ar_secret : (raw.arSecret || '')).trim();
+    if (/^[0-9A-Fa-f]{32}$/.test(arSec)) arSec = arSec.toUpperCase();
+    var id = String(raw.id || '').trim() || ('kp_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6));
+    return {
+      id: id,
+      name: name,
+      key: keyPad,
+      hex: '0x' + keyPad,
+      ar_secret: arSec,
+      updated_at: String(raw.updated_at || new Date().toISOString())
+    };
+  }
+
+  function loadKeyPresetsLocal() {
+    try {
+      var raw = window.localStorage.getItem(KEY_PRESETS_STORAGE);
+      if (!raw) return [];
+      var arr = JSON.parse(raw);
+      if (!Array.isArray(arr)) return [];
+      var out = [];
+      var seen = {};
+      arr.forEach(function (item) {
+        var norm = normalizePresetItem(item);
+        if (norm && !seen[norm.id]) {
+          seen[norm.id] = true;
+          out.push(norm);
+        }
+      });
+      return out.slice(0, 32);
+    } catch (e) {
+      return [];
+    }
+  }
+
+  function saveKeyPresetsLocal(list) {
+    try {
+      window.localStorage.setItem(KEY_PRESETS_STORAGE, JSON.stringify((list || []).slice(0, 32)));
+    } catch (e) {}
+  }
+
+  function currentActiveKeyHex(preferSource) {
+    var fromFlasher = normalizeKeyText(state.flasher && state.flasher.directKey);
+    var fromStudio = normalizeKeyText(state.key && state.key.text);
+    if (preferSource === 'flasher') return fromFlasher || fromStudio;
+    if (preferSource === 'studio') return fromStudio || fromFlasher;
+    return state.activeView === 'flasher' ? (fromFlasher || fromStudio) : (fromStudio || fromFlasher);
+  }
+
+  function isKeyPresetActive(preset, preferSource) {
+    if (!preset) return false;
+    var curKey = currentActiveKeyHex(preferSource);
+    if (!curKey) return false;
+    var curPad = ('0000' + curKey).slice(-4);
+    var curAr = String(state.arSecret || '').trim();
+    var pAr = String(preset.ar_secret || '').trim();
+    return curPad === preset.key && curAr === pAr;
+  }
+
+  function renderPresetChipsHtml(list, preferSource) {
+    if (!list || !list.length) {
+      return '<span class="key-presets-empty">暂无已存预设 · 输入密钥后点击「' +
+        (preferSource === 'flasher' ? '存当前' : '存为预设') + '」即可缓存到本地</span>';
+    }
+    return list.map(function (p) {
+      var active = isKeyPresetActive(p, preferSource);
+      var arInfo = classifyArSecretLocal(p.ar_secret);
+      var hasAr = !!String(p.ar_secret || '').trim();
+      var tip = p.name + ' · 0x' + p.key + (hasAr ? (' · ' + arInfo.label) : ' · 兼容 16-bit（无独立 AR 密钥）') + '\n点击一键套用';
+      return '' +
+        '<span class="key-preset-chip' + (active ? ' is-active' : '') + '" data-kp-id="' + esc(p.id) + '">' +
+          '<button type="button" class="kp-apply" data-kp-apply="' + esc(p.id) + '" title="' + esc(tip) + '">' +
+            '<span class="kp-name">' + esc(p.name) + '</span>' +
+            '<span class="kp-hex mono">0x' + esc(p.key) + '</span>' +
+            (hasAr ? ('<span class="kp-ar" title="' + esc(arInfo.label) + '">AR</span>') : '') +
+          '</button>' +
+          '<button type="button" class="kp-del" data-kp-del="' + esc(p.id) + '" title="删除预设「' + esc(p.name) + '」" aria-label="删除预设 ' + esc(p.name) + '">' +
+            ico('close', 11) +
+          '</button>' +
+        '</span>';
+    }).join('');
+  }
+
+  function renderKeyPresets() {
+    var list = state.keyPresets || [];
+    var cnt = $('key-presets-count');
+    if (cnt) cnt.textContent = list.length + ' 组';
+    var root1 = $('key-preset-chips');
+    if (root1) root1.innerHTML = renderPresetChipsHtml(list, 'studio');
+    var root2 = $('fl-key-preset-chips');
+    if (root2) root2.innerHTML = renderPresetChipsHtml(list, 'flasher');
+  }
+
+  function syncKeyPresetsFromServer() {
+    state.keyPresets = loadKeyPresetsLocal();
+    renderKeyPresets();
+    if (state.mock) return Promise.resolve(state.keyPresets);
+    return apiGet('/api/key/presets').then(function (data) {
+      var remote = Array.isArray(data && data.presets) ? data.presets.map(normalizePresetItem).filter(Boolean) : [];
+      var local = loadKeyPresetsLocal();
+      if (remote.length) {
+        // 以后端本机文件为权威源，若本地有尚未同步的旧条目则自动补存到本机文件
+        var remoteByName = {};
+        var remoteById = {};
+        remote.forEach(function (p) { remoteById[p.id] = true; remoteByName[p.name.toLowerCase()] = true; });
+        var extraLocal = local.filter(function (p) { return !remoteById[p.id] && !remoteByName[p.name.toLowerCase()]; });
+        state.keyPresets = remote.concat(extraLocal).slice(0, 32);
+        saveKeyPresetsLocal(state.keyPresets);
+        renderKeyPresets();
+        extraLocal.forEach(function (p) {
+          apiPost('/api/key/presets', { id: p.id, name: p.name, key: p.key, ar_secret: p.ar_secret || '' }).catch(function () {});
+        });
+      } else if (local.length) {
+        // 首次从旧版浏览器缓存迁移到本机持久化文件
+        state.keyPresets = local;
+        renderKeyPresets();
+        local.slice().reverse().forEach(function (p) {
+          apiPost('/api/key/presets', { id: p.id, name: p.name, key: p.key, ar_secret: p.ar_secret || '' }).catch(function () {});
+        });
+      }
+      return state.keyPresets;
+    }).catch(function () {
+      return state.keyPresets;
+    });
+  }
+
+  function applyKeyPreset(presetId) {
+    var list = state.keyPresets || [];
+    var hit = null;
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].id === presetId) { hit = list[i]; break; }
+    }
+    if (!hit) return;
+    // 1) 同步到「固件定制」步骤 02
+    setKeyInputValue(hit.key);
+    validateKey();
+    // 2) 同步到「G1-G3 统一刷机台」
+    state.flasher.directKey = hit.key;
+    var flInp = $('fl-direct-key');
+    if (flInp && flInp.value !== hit.key) flInp.value = hit.key;
+    saveFlasherPrefs();
+    // 3) 同步共享 AR 独立加密密钥（空串会安全切回兼容 16-bit，杜绝混入他人 AR 密钥）
+    setArSecret(hit.ar_secret || '');
+    if (typeof renderFlasherDevices === 'function') renderFlasherDevices();
+    if (typeof renderFlasherCompatibility === 'function') renderFlasherCompatibility();
+    if (typeof evaluateAutoFlash === 'function') evaluateAutoFlash();
+    renderKeyPresets();
+    var arInfo = classifyArSecretLocal(hit.ar_secret);
+    toast(
+      'success',
+      '已切换密钥预设「' + hit.name + '」',
+      '0x' + hit.key + ' · ' + arInfo.label + '（固件定制与刷机台已同步）'
+    );
+  }
+
+  function deleteKeyPreset(presetId) {
+    var list = state.keyPresets || [];
+    var hit = null;
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].id === presetId) { hit = list[i]; break; }
+    }
+    if (!hit) return;
+    state.keyPresets = list.filter(function (p) { return p.id !== presetId; });
+    saveKeyPresetsLocal(state.keyPresets);
+    renderKeyPresets();
+    if (!state.mock) {
+      apiDelete('/api/key/presets/' + encodeURIComponent(presetId)).then(function (data) {
+        if (data && Array.isArray(data.presets)) {
+          state.keyPresets = data.presets.map(normalizePresetItem).filter(Boolean);
+          saveKeyPresetsLocal(state.keyPresets);
+          renderKeyPresets();
+        }
+      }).catch(function () {});
+    }
+    toast('info', '已删除密钥预设', '「' + hit.name + '」(0x' + hit.key + ') 已从本地缓存移除');
+  }
+
+  function openSaveKeyPresetModal(source) {
+    var rawKey = currentActiveKeyHex(source);
+    if (!rawKey) {
+      toast('warning', '请先输入固件密钥', '请输入 1-4 位十六进制密钥（或点击「随机」）后再存为预设。');
+      return;
+    }
+    var keyPad = ('0000' + rawKey).slice(-4);
+    var localChk = localValidateKey(keyPad);
+    if (localChk && localChk.error) {
+      toast('warning', '当前密钥不可保存', localChk.error);
+      return;
+    }
+    var arSec = String(state.arSecret || '').trim();
+    var arInfo = classifyArSecretLocal(arSec);
+    var existing = null;
+    (state.keyPresets || []).forEach(function (p) {
+      if (!existing && p.key === keyPad && String(p.ar_secret || '').trim() === arSec) existing = p;
+    });
+    var defaultName = existing ? existing.name : '';
+    openModal(
+      '<div class="modal-head">' +
+        '<h3>保存固件密钥预设</h3>' +
+        '<p>成对保存到本机与浏览器缓存，后续帮朋友刷机或回刷自己设备时可一键切换。</p>' +
+      '</div>' +
+      '<div class="modal-body">' +
+        '<label class="modal-label" for="kp-name-input">预设名称</label>' +
+        '<input class="modal-input" id="kp-name-input" type="text" maxlength="40" placeholder="如：我的主力灯组 / 朋友小王 / 漫展备用…" value="' + esc(defaultName) + '" autocomplete="off">' +
+        '<div class="kp-modal-quick">' +
+          '<button type="button" class="kp-quick-tag" data-kp-tag="我的主力">我的主力</button>' +
+          '<button type="button" class="kp-quick-tag" data-kp-tag="朋友备用">朋友备用</button>' +
+          '<button type="button" class="kp-quick-tag" data-kp-tag="漫展专用">漫展专用</button>' +
+          '<button type="button" class="kp-quick-tag" data-kp-tag="棚拍团队">棚拍团队</button>' +
+        '</div>' +
+        '<div class="kp-modal-summary">' +
+          '<span>16-bit 密钥：<b class="mono" style="color:#7dd3cf;">0x' + esc(keyPad) + '</b></span>' +
+          '<span>AR 加密：<b class="ar-sec-badge ' + esc(arInfo.cls) + ' mono">' + esc(arInfo.label) + '</b></span>' +
+        '</div>' +
+        '<p class="modal-error hidden" id="kp-error"></p>' +
+      '</div>' +
+      '<div class="modal-actions">' +
+        '<button type="button" class="btn btn-ghost" data-close-modal>取消</button>' +
+        '<button type="button" class="btn btn-primary" id="kp-save-submit">保存到本地</button>' +
+      '</div>'
+    );
+    var root = els.modalRoot;
+    root.querySelector('[data-close-modal]').addEventListener('click', closeModal);
+    var nameInp = root.querySelector('#kp-name-input');
+    var errEl = root.querySelector('#kp-error');
+    var submitBtn = root.querySelector('#kp-save-submit');
+    Array.prototype.forEach.call(root.querySelectorAll('[data-kp-tag]'), function (btn) {
+      btn.addEventListener('click', function () {
+        if (nameInp) {
+          nameInp.value = btn.getAttribute('data-kp-tag') || '';
+          nameInp.focus();
+        }
+      });
+    });
+    function doSave() {
+      var name = String((nameInp && nameInp.value) || '').trim();
+      if (!name) {
+        if (errEl) { errEl.textContent = '请先输入预设名称'; errEl.classList.remove('hidden'); }
+        if (nameInp) nameInp.focus();
+        return;
+      }
+      if (submitBtn) submitBtn.disabled = true;
+      var payload = {
+        id: (existing && existing.name.toLowerCase() === name.toLowerCase()) ? existing.id : undefined,
+        name: name,
+        key: keyPad,
+        ar_secret: arSec
+      };
+      if (state.mock) {
+        var entry = normalizePresetItem(Object.assign({}, payload, { updated_at: new Date().toISOString() }));
+        var next = (state.keyPresets || []).filter(function (p) {
+          return p.id !== entry.id && p.name.toLowerCase() !== entry.name.toLowerCase();
+        });
+        next.unshift(entry);
+        state.keyPresets = next.slice(0, 32);
+        saveKeyPresetsLocal(state.keyPresets);
+        renderKeyPresets();
+        closeModal();
+        toast('success', '已保存密钥预设「' + entry.name + '」', '0x' + entry.key + ' · 已缓存到浏览器本地');
+        return;
+      }
+      apiPost('/api/key/presets', payload).then(function (data) {
+        if (data && Array.isArray(data.presets)) {
+          state.keyPresets = data.presets.map(normalizePresetItem).filter(Boolean);
+        } else if (data && data.preset) {
+          var saved = normalizePresetItem(data.preset);
+          if (saved) {
+            state.keyPresets = [saved].concat((state.keyPresets || []).filter(function (p) { return p.id !== saved.id; })).slice(0, 32);
+          }
+        }
+        saveKeyPresetsLocal(state.keyPresets);
+        renderKeyPresets();
+        closeModal();
+        toast('success', '已保存密钥预设「' + name + '」', '0x' + keyPad + ' · ' + arInfo.label + '（本机与浏览器已双份缓存）');
+      }).catch(function (err) {
+        if (errEl) { errEl.textContent = err.message || '保存失败'; errEl.classList.remove('hidden'); }
+      }).then(function () {
+        if (submitBtn) submitBtn.disabled = false;
+      });
+    }
+    if (submitBtn) submitBtn.addEventListener('click', doSave);
+    if (nameInp) {
+      nameInp.addEventListener('keydown', function (ev) { if (ev.key === 'Enter') doSave(); });
+    }
+  }
+
+  function bindKeyPresetClicks(containerEl) {
+    if (!containerEl) return;
+    containerEl.addEventListener('click', function (ev) {
+      var delBtn = ev.target.closest && ev.target.closest('[data-kp-del]');
+      if (delBtn) {
+        ev.stopPropagation();
+        deleteKeyPreset(delBtn.getAttribute('data-kp-del'));
+        return;
+      }
+      var applyBtn = ev.target.closest && ev.target.closest('[data-kp-apply]');
+      if (applyBtn) {
+        applyKeyPreset(applyBtn.getAttribute('data-kp-apply'));
+      }
+    });
   }
 
   function requestRandomArSecret() {
@@ -2251,6 +2565,12 @@
     if (btnArRand) btnArRand.addEventListener('click', requestRandomArSecret);
     var btnArClear = $('btn-ar-secret-clear');
     if (btnArClear) btnArClear.addEventListener('click', function () { setArSecret(''); });
+    var btnSavePreset = $('btn-save-key-preset');
+    if (btnSavePreset) btnSavePreset.addEventListener('click', function () { openSaveKeyPresetModal('studio'); });
+    bindKeyPresetClicks($('key-preset-chips'));
+    var btnFlSavePreset = $('btn-fl-save-preset');
+    if (btnFlSavePreset) btnFlSavePreset.addEventListener('click', function () { openSaveKeyPresetModal('flasher'); });
+    bindKeyPresetClicks($('fl-key-preset-chips'));
     if (els.btnGenerate) els.btnGenerate.addEventListener('click', generate);
     if (els.btnDirectFlash) els.btnDirectFlash.addEventListener('click', directFlashFromWizard);
     if (els.optVerify) els.optVerify.addEventListener('change', updateOptionSummary);
@@ -3559,6 +3879,8 @@
 
     var isStock = state.flasher.directKind === 'stock';
     if (keyRow) keyRow.classList.toggle('hidden', isStock);
+    var flPresetBar = $('fl-key-presets-bar');
+    if (flPresetBar) flPresetBar.classList.toggle('hidden', isStock);
     if (chips) chips.classList.toggle('hidden', isStock);
     if (odWarn) odWarn.classList.toggle('hidden', isStock || u.max_power !== '1.3');
     if (p8192Warn) p8192Warn.classList.toggle('hidden', isStock || !isExpMin);
@@ -4232,6 +4554,7 @@
         if (directKey.value !== clean) directKey.value = clean;
         state.flasher.directKey = clean;
         saveFlasherPrefs();
+        renderKeyPresets();
         renderFlasherDevices();
         renderFlasherCompatibility();
         evaluateAutoFlash();
@@ -4249,6 +4572,7 @@
               setArSecret(res.ar_secret);
             }
             saveFlasherPrefs();
+            renderKeyPresets();
             renderFlasherDevices();
             renderFlasherCompatibility();
             evaluateAutoFlash();
@@ -5279,6 +5603,7 @@
     bindSynergyEvents();
     bindFlasherEvents();
     syncArSecretDOM();
+    syncKeyPresetsFromServer();
     if (window.StudioIcons && typeof window.StudioIcons.hydrate === 'function') {
       window.StudioIcons.hydrate(document);
     }

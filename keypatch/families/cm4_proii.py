@@ -1988,6 +1988,39 @@ def _detect_it30_tx16_info(pay: bytes, ext: ITExtSpec) -> dict[str, int] | None:
     }
 
 
+def _detect_it_tx_extra(
+    pay: bytes | None,
+    spec: IT30ProSpec,
+) -> dict | None:
+    """定位 iT32 / iT30Pro 的 TX_2B (0xD5 xx 引闪触发) 与 TX_1B_D5 (半按预装 1B 0xD5) 补丁点。"""
+    if not pay:
+        return None
+    out: dict = {}
+    # 1) TX_2B: movs r6, #2; movs r4, #0x7f (02 26 7f 24)
+    p2 = pay.find(bytes.fromhex("02267f24"))
+    if p2 >= 2 and pay.find(bytes.fromhex("02267f24"), p2 + 2) < 0:
+        out["tx2_hook_va"] = BASE + p2
+        dly_sites: list[tuple[int, bytes]] = []
+        scan_end = min(len(pay) - 4, p2 + 0xB0)
+        dly_pats = (
+            bytes.fromhex("4ff4fa70"),  # mov.w r0, #0x1f4 (500us)
+            bytes.fromhex("4ff4f070"),  # mov.w r0, #0x1e0 (480us, iT30Pro-S)
+            bytes.fromhex("4ff4e870"),  # mov.w r0, #0x1d0 (464us, iT32 Nikon 分支)
+            bytes.fromhex("40f2e910"),  # movwne r0, #0x1e9 (489us, iT32 Nikon 分支)
+        )
+        for o in range(p2, scan_end, 2):
+            chunk = pay[o:o + 4]
+            if chunk in dly_pats:
+                dly_sites.append((BASE + o, chunk))
+        out["tx2_dly_sites"] = dly_sites
+    # 2) TX_1B_D5: push {r4,r5,r6,lr}; movs r1,#1 ... movs r6,#1; movs r4,#0x7f (01 26 7f 24)
+    p1 = pay.find(bytes.fromhex("01267f24"))
+    if p1 >= 18 and pay.find(bytes.fromhex("01267f24"), p1 + 2) < 0:
+        if pay[p1 - 18:p1 - 14] == bytes.fromhex("70b50121"):
+            out["tx1_entry_va"] = BASE + p1 - 18
+    return out or None
+
+
 def _plan_proii_ext(
     spec: ProIIStudioSpec,
     key: int,
@@ -4322,6 +4355,7 @@ def _plan_it_ext(
         else None
     )
     rsb50_clamp_sites = _find_it_unhooked_rsb50_sites(orig_payload, ext) if u1024 else []
+    tx_extra = _detect_it_tx_extra(orig_payload, spec) if ar else None
 
     def orig_at(va: int, n: int) -> bytes:
         if orig_payload is None:
@@ -5270,8 +5304,13 @@ def _plan_it_ext(
         a.b16("awr_go")
         a.label("awr_c8")
         a.cmp_i(0, 0x08)
-        a.bcc16("ne", "awr_go")
+        a.bcc16("ne", "awr_c13")
         a.orr_i(1, 1, antireplay.CC2500_WHITE_DATA_BIT)
+        a.b16("awr_go")
+        a.label("awr_c13")
+        a.cmp_i(0, 0x13)
+        a.bcc16("ne", "awr_go")
+        a.movs(1, 0x42)                     # 8B 前导（与 TT685/AD200/X3/V100 统一物理层反制）
         a.label("awr_go")
         a.raw(bytes.fromhex("73b50446"))    # displaced: push {r0,r1,r4,r5,r6,lr}; mov r4, r0
         a.b(spec.write_reg + 4)
@@ -5326,6 +5365,9 @@ def _plan_it_ext(
         a.bl(spec.write_reg)
         a.movs(1, 0x00)                     # write_reg 钩子在 mode==2 自动 |= 0x40
         a.movs(0, 0x08)
+        a.bl(spec.write_reg)
+        a.movs(1, 0x22)                     # write_reg 钩子在 mode==2 自动改为 0x42 (8B 前导)
+        a.movs(0, 0x13)
         a.bl(spec.write_reg)
         a.ldrb_i(0, spec.poll_base_reg, 1)  # ch_0based = [rf_state+1]
         a.bl(ext.set_ch_va)
@@ -5556,6 +5598,44 @@ def _plan_it_ext(
             a.mov_r(5, 1)
             a.movs(4, 0x7F)
             a.pop([0, 1], pc=True)
+
+        # TX_2B (0xD5 xx 引闪触发/预闪/试闪) 包装 (buf in r5, len in r6, r4=0x7F)
+        # 抗重放模式下仅取前 2B 零填充至 4B ([0xD5, cmd, 0x00, 0x00])，经 SPECK-64/128 打包为 12B 发送
+        if tx_extra and tx_extra.get("tx2_hook_va"):
+            a.label("cave_tx2_prep")
+            a.push([0, 1], lr=True)
+            a.ldr_lit(0, EXT_RAM_KEY_MODE)
+            a.ldrb_i(0, 0, 0)
+            a.cmp_i(0, 2)
+            a.bcc16("eq", "ct2_ar")
+            a.movs(6, 2)
+            a.movs(4, 0x7F)
+            a.pop([0, 1], pc=True)
+            a.label("ct2_ar")
+            a.sub_sp(4)
+            a.ldrb_i(0, 5, 0)
+            a.ldrb_i(1, 5, 1)
+            a.orr_lsl(0, 0, 1, 8)           # [b0, b1, 0x00, 0x00]，杜绝残余字节污染
+            a.str_sp(0, 0)
+            a.mov_r(0, 13)
+            a.bl("ar_tx_pack_core")
+            a.add_sp(4)
+            a.mov_r(5, 0)
+            a.mov_r(6, 1)
+            a.movs(4, 0x7F)
+            a.pop([0, 1], pc=True)
+
+        # TX_1B_D5 半按预装门控：KEY_MODE==2 时跳过 1B 0xD5 预装，使快门自动走 TX_2B ([0xD5, 0x19]) 12B SPECK
+        if tx_extra and tx_extra.get("tx1_entry_va"):
+            a.label("cave_tx1_guard")
+            a.ldr_lit(0, EXT_RAM_KEY_MODE)
+            a.ldrb_i(0, 0, 0)
+            a.cmp_i(0, 2)
+            a.bcc16("ne", "ct1_orig")
+            a.bx_lr()
+            a.label("ct1_orig")
+            a.raw(bytes.fromhex("70b50121"))
+            a.b(tx_extra["tx1_entry_va"] + 4)
 
     # 7) 状态栏独立 KEY(金) / AR(青) / ATK(红) / STD(灰) 徽标 + 触屏循环切换
     if ui or touch or ar:
@@ -6106,6 +6186,11 @@ def _plan_it_ext(
     if tx16_info is not None:
         for tk, tv in tx16_info.items():
             syms["tx16_" + tk] = tv
+    if tx_extra is not None:
+        if tx_extra.get("tx2_hook_va"):
+            syms["tx2_hook_va"] = tx_extra["tx2_hook_va"]
+        if tx_extra.get("tx1_entry_va"):
+            syms["tx1_entry_va"] = tx_extra["tx1_entry_va"]
 
     # 尾部次级汇编块（独立字面量池，彻底规避主洞穴 LDR.W 4KB 偏移限制）：
     #   1) 全路径 rsb #0x50 查表防下溢安全钳位（彻底消除 1/1024 机顶 IGBT 爆大功率与 Multi/HSS 越界）
@@ -6675,8 +6760,8 @@ def _plan_it_ext(
             "CC2500 TX_4B 升级 12 B SPECK-64/128 滚动码加密封装 (TX_ID=%d)" % tx_id,
         ))
         patches.append((
-            _off(ext.tx4_dly_va), bytes.fromhex("4ff41670"), bytes.fromhex("4ff47a70"),
-            "CC2500 TX_4B 发射等待延时 600us -> 1000us（确保 12B 640us 完整发出）",
+            _off(ext.tx4_dly_va), bytes.fromhex("4ff41670"), bytes.fromhex("40f2b040"),
+            "CC2500 TX_4B 发射等待延时 600us -> 1200us（确保 8B 前导 + 12B 安全帧完整发出）",
         ))
         if ext.tx4_v2_ldbuf_va:
             patches.append((
@@ -6685,8 +6770,27 @@ def _plan_it_ext(
                 "iT32 CC2500 TX_4B_v2 升级 12 B SPECK-64/128 滚动码加密封装 (TX_ID=%d)" % tx_id,
             ))
             patches.append((
-                _off(ext.tx4_v2_dly_va), bytes.fromhex("4ff40270"), bytes.fromhex("4ff47a70"),
-                "iT32 CC2500 TX_4B_v2 发射等待延时 520us -> 1000us（确保 12B 完整发出）",
+                _off(ext.tx4_v2_dly_va), bytes.fromhex("4ff40270"), bytes.fromhex("40f2b040"),
+                "iT32 CC2500 TX_4B_v2 发射等待延时 520us -> 1200us（确保 8B 前导 + 12B 安全帧完整发出）",
+            ))
+        if tx_extra and tx_extra.get("tx2_hook_va"):
+            tx2_va = tx_extra["tx2_hook_va"]
+            patches.append((
+                _off(tx2_va), bytes.fromhex("02267f24"),
+                t32_bl(tx2_va, syms["cave_tx2_prep"]),
+                "CC2500 TX_2B (0xD5 xx 引闪触发) 升级 12 B SPECK-64/128 滚动码加密封装 (TX_ID=%d)" % tx_id,
+            ))
+            for d_va, d_orig in tx_extra.get("tx2_dly_sites", []):
+                patches.append((
+                    _off(d_va), d_orig, bytes.fromhex("40f2b040"),
+                    "CC2500 TX_2B 发射等待延时扩至 1200us @0x%08X（确保 8B 前导 + 12B 触发帧完整发出）" % d_va,
+                ))
+        if tx_extra and tx_extra.get("tx1_entry_va"):
+            tx1_va = tx_extra["tx1_entry_va"]
+            patches.append((
+                _off(tx1_va), bytes.fromhex("70b50121"),
+                t32_bw(tx1_va, syms["cave_tx1_guard"]),
+                "CC2500 TX_1B_D5 半按预装门控：抗重放模式跳过 1B 盲闪预装，自动走 TX_2B 12B SPECK 触发",
             ))
 
     # 主屏状态栏徽标（TX 主控屏 sbar_callers[1] 独占 cave_sbar_wrap_tx，本地/RX 屏走 cave_sbar_wrap 杜绝切屏 UAF）
@@ -8527,7 +8631,7 @@ def _verify_it_ext(
                 _uc.reg_write(UC_ARM_REG_PC, lr_v)
 
         uc.hook_add(UC_HOOK_CODE, h_wr, begin=spec.write_reg + 4, end=spec.write_reg + 4)
-        for rg, vl in ((0x06, 4), (0x08, 0x00)):
+        for rg, vl in ((0x06, 4), (0x08, 0x00), (0x13, 0x22)):
             uc.reg_write(UC_ARM_REG_R0, rg)
             uc.reg_write(UC_ARM_REG_R1, vl)
             uc.reg_write(UC_ARM_REG_LR, st | 1)
@@ -8546,9 +8650,10 @@ def _verify_it_ext(
         uc.emu_start(syms["cave_ar_1a"] | 1, st, count=200)
         r0_1a = uc.reg_read(UC_ARM_REG_R0) & 0xFF
         check(
-            wr_cap.get(0x06) == 12 and wr_cap.get(0x08) == 0x40 and f_got == f_want and r0_1a == 0,
-            "Unicorn 抗重放物理层: PKTLEN=%d, PKTCTRL0=0x%02X, FREQ=0x%06X(含频偏), 0x1A盲闪屏蔽=%s"
-            % (wr_cap.get(0x06, 0), wr_cap.get(0x08, 0), f_got, r0_1a == 0),
+            wr_cap.get(0x06) == 12 and wr_cap.get(0x08) == 0x40 and wr_cap.get(0x13) == 0x42
+            and f_got == f_want and r0_1a == 0,
+            "Unicorn 抗重放物理层: PKTLEN=%d, PKTCTRL0=0x%02X, MDMCFG1=0x%02X(8B前导), FREQ=0x%06X(含频偏), 0x1A盲闪屏蔽=%s"
+            % (wr_cap.get(0x06, 0), wr_cap.get(0x08, 0), wr_cap.get(0x13, 0), f_got, r0_1a == 0),
         )
 
         # 5d) TX 12 B SPECK-64/128 加密打包 -> antireplay.unpack_secure_frame 互验
@@ -8570,6 +8675,58 @@ def _verify_it_ext(
             % (tx_len, unp.get("ctr"), unp.get("tx_id"),
                unp["payload4"].hex() if unp.get("payload4") else None),
         )
+
+        # 5d2) TX_2B ([0xD5, 0x19] 引闪触发) 12B SPECK 打包 + TX_1B_D5 门控验证
+        if "cave_tx2_prep" in syms:
+            tx2_buf = 0x2000C120
+            uc.mem_write(tx2_buf, bytes([0xD5, 0x19, 0xAA, 0xBB]))  # 故意放入脏尾字节验证零填充
+            uc.mem_write(EXT_RAM_KEY_MODE, b"\x02")
+            uc.reg_write(UC_ARM_REG_R5, tx2_buf)
+            uc.reg_write(UC_ARM_REG_R6, 0)
+            uc.reg_write(UC_ARM_REG_R4, 0)
+            uc.reg_write(UC_ARM_REG_LR, st | 1)
+            uc.emu_start(syms["cave_tx2_prep"] | 1, st, count=6000)
+            t2_ptr = uc.reg_read(UC_ARM_REG_R5)
+            t2_len = uc.reg_read(UC_ARM_REG_R6) & 0xFF
+            t2_cmd = uc.reg_read(UC_ARM_REG_R4) & 0xFF
+            t2_fr = bytes(uc.mem_read(t2_ptr, 12))
+            unp2 = antireplay.unpack_secure_frame(key, t2_fr, channel=11, rf_id=37)
+            # 非 AR (KEY_MODE=1) 直通 2B 原厂行为
+            uc.mem_write(EXT_RAM_KEY_MODE, b"\x01")
+            uc.reg_write(UC_ARM_REG_R5, tx2_buf)
+            uc.reg_write(UC_ARM_REG_R6, 0)
+            uc.reg_write(UC_ARM_REG_R4, 0)
+            uc.reg_write(UC_ARM_REG_LR, st | 1)
+            uc.emu_start(syms["cave_tx2_prep"] | 1, st, count=500)
+            t2_off_ok = (
+                uc.reg_read(UC_ARM_REG_R5) == tx2_buf
+                and (uc.reg_read(UC_ARM_REG_R6) & 0xFF) == 2
+                and (uc.reg_read(UC_ARM_REG_R4) & 0xFF) == 0x7F
+            )
+            uc.mem_write(EXT_RAM_KEY_MODE, b"\x02")
+            check(
+                t2_len == 12 and t2_cmd == 0x7F and unp2.get("ok")
+                and unp2.get("payload4") == bytes([0xD5, 0x19, 0x00, 0x00])
+                and unp2.get("ctr") == 101 and t2_off_ok,
+                "Unicorn 抗重放 TX_2B (0xD5 0x19 引闪触发): AR->12B SPECK 零填充还原=%s ctr=%s, 非AR直通2B=%s"
+                % (unp2["payload4"].hex() if unp2.get("payload4") else None, unp2.get("ctr"), t2_off_ok),
+            )
+        if "cave_tx1_guard" in syms and "tx1_entry_va" in syms:
+            tx1_va = syms["tx1_entry_va"]
+            uc.mem_write(EXT_RAM_KEY_MODE, b"\x02")
+            uc.reg_write(UC_ARM_REG_LR, st | 1)
+            uc.emu_start(tx1_va | 1, st, count=200)
+            tx1_ar_skip = (uc.reg_read(UC_ARM_REG_PC) == st)
+            uc.mem_write(EXT_RAM_KEY_MODE, b"\x01")
+            uc.reg_write(UC_ARM_REG_LR, st | 1)
+            uc.emu_start(tx1_va | 1, tx1_va + 4, count=200)
+            tx1_norm_ok = (uc.reg_read(UC_ARM_REG_PC) == tx1_va + 4 and (uc.reg_read(UC_ARM_REG_R1) & 0xFF) == 1)
+            uc.mem_write(EXT_RAM_KEY_MODE, b"\x02")
+            check(
+                tx1_ar_skip and tx1_norm_ok,
+                "Unicorn TX_1B_D5 半按预装门控: AR模式安全跳过=%s(回落TX_2B), 非AR正常执行=%s"
+                % (tx1_ar_skip, tx1_norm_ok),
+            )
 
         # 5e) RX 12 B SPECK-64/128 解密 + 重放拦截 ATK + KeeLoq 双帧重同步
         rx_fifo = bytearray()
@@ -9426,7 +9583,10 @@ def verify_spec(
         ok = (c_on and s_on == want_on5 and ca1 == (5 | 0x80) and c_off and s_off == want5 and ca2 == 5 and not c_idle)
         if ar_on:
             c_ar, s_ar, ca_ar, regs_ar = _emu_it_poll(payload, spec, pva, mval, ident=5, cached_init=5 | 0x80, key_mode=2, synced_init=1)
-            ok = ok and c_ar and s_ar == want_on5 and ca_ar == (5 | 0x80) and regs_ar.get(0x06) == 12 and regs_ar.get(0x08) == 0x40
+            ok = (
+                ok and c_ar and s_ar == want_on5 and ca_ar == (5 | 0x80)
+                and regs_ar.get(0x06) == 12 and regs_ar.get(0x08) == 0x40 and regs_ar.get(0x13) == 0x42
+            )
         check(ok, "Unicorn %s 轮询即时生效: KEY 0->1(0x%04X) / 1->0(0x%04X)%s / 稳态去重全通过"
               % (mode_name, s_on, s_off, " / 1->2(AR 12B+白化+频偏)" if ar_on else ""))
 

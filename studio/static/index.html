@@ -255,6 +255,23 @@
                        placeholder="可选：留空兼容旧固件；点右侧随机 128-bit 或输入强口令，彻底抵御离线穷举 SPECK 与频偏">
                 <p class="ar-secret-hint">开启 AR 抗重放时生效；同一套引闪器与闪光灯必须使用相同的 16-bit 密钥与 AR 安全密钥。</p>
               </div>
+              <div class="key-presets-box" id="key-presets-box">
+                <div class="key-presets-head">
+                  <div class="key-presets-title">
+                    <span data-ico="key" data-size="13"></span>
+                    <span>密钥预设</span>
+                    <span class="pill mono" id="key-presets-count">0 组</span>
+                  </div>
+                  <div class="key-presets-actions">
+                    <button type="button" class="btn btn-soft btn-xs" id="btn-save-key-preset" title="将当前 16-bit 密钥与 AR 独立加密密钥保存到本机预设">
+                      <span data-ico="plus" data-size="12"></span>
+                      <span>存为预设</span>
+                    </button>
+                  </div>
+                </div>
+                <div class="key-preset-chips" id="key-preset-chips" aria-live="polite"></div>
+                <p class="key-presets-hint">成对缓存在本机与浏览器（重开程序不丢失），方便帮朋友刷机后一键切回自己的密钥。</p>
+              </div>
               <details class="rules" id="key-rules">
                 <summary>
                   <span class="rules-sum-title"><span data-ico="shield" data-size="14"></span><span>屏蔽同步字表</span></span>
@@ -508,6 +525,18 @@
               <span class="ar-sec-badge is-legacy mono" id="fl-cfg-arsecret-badge">16-bit</span>
             </div>
           </div>
+        </div>
+
+        <div class="fl-key-presets-bar" id="fl-key-presets-bar">
+          <span class="fl-param-lbl fl-kp-lbl">
+            <span data-ico="key" data-size="12"></span>
+            <span>密钥预设</span>
+          </span>
+          <div class="key-preset-chips fl-kp-chips" id="fl-key-preset-chips" aria-live="polite"></div>
+          <button type="button" class="btn btn-soft btn-xs fl-kp-save-btn" id="btn-fl-save-preset" title="将当前 16-bit 密钥与 AR 独立加密密钥保存为本地预设">
+            <span data-ico="plus" data-size="12"></span>
+            <span>存当前</span>
+          </button>
         </div>
 
         <div class="fl-unified-foot">

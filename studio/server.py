@@ -403,6 +403,158 @@ def _parse_key(text, strict: bool = False) -> int:
 
 
 # --------------------------------------------------------------------------- #
+# 本地固件密钥预设（本机持久化，支持多套自己/朋友密钥 + AR 加密密钥一键切换）
+# --------------------------------------------------------------------------- #
+_KEY_PRESETS_LOCK = threading.Lock()
+MAX_KEY_PRESETS = 32
+
+
+def _key_presets_path(builds_dir: str) -> str:
+    base_dir = os.path.dirname(os.path.abspath(builds_dir))
+    return os.path.join(base_dir, "key_presets.json")
+
+
+def _normalize_preset_entry(raw: dict) -> dict | None:
+    if not isinstance(raw, dict):
+        return None
+    name = str(raw.get("name") or "").strip()[:40]
+    key_raw = str(raw.get("key") or "").strip().upper()
+    if key_raw.startswith("0X"):
+        key_raw = key_raw[2:]
+    if not name or not key_raw or len(key_raw) > 4:
+        return None
+    try:
+        key_int = _parse_key(key_raw, strict=True)
+    except ApiError:
+        return None
+    ar_secret = antireplay.normalize_ar_secret(raw.get("ar_secret"))
+    pid = str(raw.get("id") or "").strip()[:48]
+    if not pid:
+        pid = "kp_%x" % int(time.time() * 1000)
+    updated_at = str(raw.get("updated_at") or datetime.now().isoformat(timespec="seconds"))
+    return {
+        "id": pid,
+        "name": name,
+        "key": "%04X" % key_int,
+        "hex": "0x%04X" % key_int,
+        "ar_secret": ar_secret,
+        "ar_security": antireplay.classify_ar_secret(ar_secret),
+        "updated_at": updated_at,
+    }
+
+
+def _load_key_presets_unlocked(builds_dir: str) -> list[dict]:
+    path = _key_presets_path(builds_dir)
+    if not os.path.isfile(path):
+        return []
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            raw = json.load(fh)
+    except (OSError, ValueError):
+        return []
+    items = raw.get("presets", []) if isinstance(raw, dict) else (raw if isinstance(raw, list) else [])
+    out: list[dict] = []
+    seen_ids: set[str] = set()
+    for entry in items:
+        norm = _normalize_preset_entry(entry)
+        if norm and norm["id"] not in seen_ids:
+            seen_ids.add(norm["id"])
+            out.append(norm)
+            if len(out) >= MAX_KEY_PRESETS:
+                break
+    return out
+
+
+def _save_key_presets_unlocked(builds_dir: str, presets: list[dict]) -> None:
+    path = _key_presets_path(builds_dir)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    payload = {
+        "version": 1,
+        "updated_at": datetime.now().isoformat(timespec="seconds"),
+        "presets": [
+            {
+                "id": p["id"],
+                "name": p["name"],
+                "key": p["key"],
+                "ar_secret": p.get("ar_secret", ""),
+                "updated_at": p.get("updated_at", ""),
+            }
+            for p in presets[:MAX_KEY_PRESETS]
+        ],
+    }
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(payload, fh, ensure_ascii=False, indent=2)
+    os.replace(tmp, path)
+
+
+def api_list_key_presets(builds_dir: str) -> dict:
+    with _KEY_PRESETS_LOCK:
+        items = _load_key_presets_unlocked(builds_dir)
+    return {"ok": True, "presets": items}
+
+
+def api_save_key_preset(body: dict, builds_dir: str) -> dict:
+    import uuid as _uuid
+
+    name = str(body.get("name") or "").strip()
+    if not name:
+        raise ApiError("请填写预设名称（如「我的主力」或「朋友A」）")
+    if len(name) > 40:
+        raise ApiError("预设名称不能超过 40 个字符")
+    key_int = _parse_key(body.get("key"), strict=True)
+    ar_secret = antireplay.normalize_ar_secret(body.get("ar_secret"))
+    req_id = str(body.get("id") or "").strip()[:48]
+    now_iso = datetime.now().isoformat(timespec="seconds")
+
+    with _KEY_PRESETS_LOCK:
+        items = _load_key_presets_unlocked(builds_dir)
+        target_idx = -1
+        if req_id:
+            for idx, item in enumerate(items):
+                if item["id"] == req_id:
+                    target_idx = idx
+                    break
+        if target_idx < 0:
+            low = name.lower()
+            for idx, item in enumerate(items):
+                if item["name"].lower() == low:
+                    target_idx = idx
+                    break
+        if target_idx >= 0:
+            pid = items[target_idx]["id"]
+            items.pop(target_idx)
+        else:
+            pid = req_id or ("kp_" + _uuid.uuid4().hex[:10])
+        entry = {
+            "id": pid,
+            "name": name,
+            "key": "%04X" % key_int,
+            "hex": "0x%04X" % key_int,
+            "ar_secret": ar_secret,
+            "ar_security": antireplay.classify_ar_secret(ar_secret),
+            "updated_at": now_iso,
+        }
+        items.insert(0, entry)
+        items = items[:MAX_KEY_PRESETS]
+        _save_key_presets_unlocked(builds_dir, items)
+    return {"ok": True, "preset": entry, "presets": items}
+
+
+def api_delete_key_preset(preset_id: str, builds_dir: str) -> dict:
+    pid = str(preset_id or "").strip()
+    if not pid:
+        raise ApiError("缺少预设 ID")
+    with _KEY_PRESETS_LOCK:
+        items = _load_key_presets_unlocked(builds_dir)
+        new_items = [p for p in items if p["id"] != pid]
+        deleted = len(new_items) != len(items)
+        if deleted:
+            _save_key_presets_unlocked(builds_dir, new_items)
+    return {"ok": True, "deleted": deleted, "presets": new_items}
+
+
+# --------------------------------------------------------------------------- #
 # 生成
 # --------------------------------------------------------------------------- #
 _gen_lock = threading.Lock()
@@ -1476,11 +1628,16 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = unquote(parsed.path)
         query = parse_qs(parsed.query)
+        builds_dir = self.server.builds_dir  # type: ignore[attr-defined]
         if path.startswith("/api/sim/"):
             self._dispatch_sim("DELETE", path, query, None)
             return
         if path.startswith("/api/ble/"):
             self._dispatch_ble("DELETE", path, None)
+            return
+        if path.startswith("/api/key/presets/"):
+            pid = path[len("/api/key/presets/"):].strip()
+            self._send_json(api_delete_key_preset(pid, builds_dir))
             return
         raise ApiError("未知接口: %s" % path, status=404)
 
@@ -1525,6 +1682,9 @@ class Handler(BaseHTTPRequestHandler):
                 "devices": _device_rows(),
                 "key_rules": _key_rules(),
             })
+            return
+        if path == "/api/key/presets":
+            self._send_json(api_list_key_presets(builds_dir))
             return
         if path == "/api/firmware/status":
             self._send_json(fw_fetcher.get_firmware_status())
@@ -1714,6 +1874,10 @@ class Handler(BaseHTTPRequestHandler):
             key = common.derive_key(passphrase)
             payload = {"ok": True, "key": _key_obj(key)}
             self._send_json(payload)
+            return
+        if path == "/api/key/presets":
+            body = self._read_json()
+            self._send_json(api_save_key_preset(body, builds_dir))
             return
         if path == "/api/firmware/fetch":
             body = self._read_json()
