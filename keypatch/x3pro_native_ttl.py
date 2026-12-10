@@ -1480,24 +1480,40 @@ def build_main_native_ttl_injection(nspec: X3ProNativeTtlSpec) -> tuple[bytes, d
         a.label("nik_cf_done")
 
     elif nspec.brand_key == "fuji":
-        # Fuji 22B: [1]=sync, [2]=proto_gen, [3]=cam_mode, [4]=hss_aux1, [5]=hss_aux2,
-        #           [6..10]=grp0..4, [11..15]=fec0..4, [16..20]=raw0..4
+        # Fuji (X / GFX / EF-X500) 22B: [1]=sync, [2]=proto_gen, [3]=cam_mode, [4]=fuji_fp_flag, [5]=fuji_fp_sub,
+        #                               [6..10]=grp0..4, [11..15]=fec0..4, [16..20]=raw0..4
         a.movs(6, 0)
         a.ldrb(0, 5, 1)              # sync
         a.cmp_imm(0, 0x1A)
+        a.beq("fuj_is_hss")
+        a.cmp_imm(0, 0x08)
         a.bne("fuj_hss_done")
+        a.ldrb(1, 5, 4)              # fuji_fp_flag (0x20000061)
+        a.cmp_imm(1, 1)
+        a.bne("fuj_hss_done")
+        a.ldrb(1, 5, 5)              # fuji_fp_sub (0x20000070)
+        a.cmp_imm(1, 1)
+        a.bne("fuj_hss_done")
+        a.label("fuj_is_hss")
         a.movs(6, 1)
         a.label("fuj_hss_done")
-        # cam_fec_applied = (cam_mode == 2)（实证 0x080022AE: cmp r3, #2; beq skip_fec）
+        # cam_fec_applied = (cam_mode == 2) || ((sync & 0x0F) != 0x0A)（防机身已代算 FEC 时双重补偿）
         a.movs(7, 0)
-        a.ldrb(0, 5, 3)
+        a.ldrb(0, 5, 3)              # cam_mode
         a.cmp_imm(0, 2)
-        a.bne("fuj_cf_done")
+        a.beq("fuj_cf_on")
+        a.ldrb(0, 5, 1)              # sync
+        a.movs(1, 0x0F)
+        a.ands(0, 1)
+        a.cmp_imm(0, 0x0A)
+        a.beq("fuj_cf_done")
+        a.label("fuj_cf_on")
         a.movs(7, 1)
         a.label("fuj_cf_done")
 
     elif nspec.brand_key == "olympus":
-        # OM 20B: [1]=sync, [2]=hss_param, [3]=pkt2_raw (bit7=is_hss), [4..8]=grp0..4, [9..13]=fec0..4, [14..18]=raw0..4
+        # Panasonic Lumix (M4/3 + L-Mount S) & OM/Olympus 20B:
+        # [1]=sync, [2]=hss_param, [3]=pkt2_raw (bit7=is_hss), [4..8]=grp0..4, [9..13]=fec0..4, [14..18]=raw0..4
         a.movs(6, 0)
         a.ldrb(0, 5, 1)              # sync
         a.cmp_imm(0, 0x1A)
@@ -1509,9 +1525,17 @@ def build_main_native_ttl_injection(nspec: X3ProNativeTtlSpec) -> tuple[bytes, d
         a.label("om_is_hss")
         a.movs(6, 1)
         a.label("om_hss_done")
+        # cam_fec_applied = ((sync & 0x0F) != 0x0A)（松下/奥巴 0x08/0x18 机身代算 FEC 模式防双重补偿）
         a.movs(7, 0)
+        a.ldrb(0, 5, 1)
+        a.movs(1, 0x0F)
+        a.ands(0, 1)
+        a.cmp_imm(0, 0x0A)
+        a.beq("om_cf_done")
+        a.movs(7, 1)
+        a.label("om_cf_done")
 
-    # 非 Canon 统一组装 r8 = hdr = proto_hi | (cam_fec<<3) | (is_gr<<1) | is_hss，r9 = b4_wire (0x25/0x3D)
+    # 非 Canon 统一组装 r8 = hdr = proto_hi | (cam_fec<<3) | (is_2nd<<2) | (is_gr<<1) | is_hss，r9 = b4_wire (0x25/0x2D/0x3D)
     if nspec.brand_key != "canon":
         a.movs(0, proto_hi)
         a.orrs(0, 6)                 # bit0 = is_hss
@@ -1522,13 +1546,21 @@ def build_main_native_ttl_injection(nspec: X3ProNativeTtlSpec) -> tuple[bytes, d
         a.lsrs_imm(2, 2, 7)
         a.lsls_imm(2, 2, 1)          # bit1 = is_gr
         a.orrs(0, 2)
-        a.mov(8, 0)
-        a.movs(0, 0x3D)
+        a.movs(3, 0x3D)
         a.cmp_imm(6, 0)
-        a.beq("ba_wire_norm")
-        a.movs(0, 0x25)
+        a.beq("ba_chk_2nd")
+        a.movs(3, 0x25)
+        a.b_w("ba_wire_norm")
+        a.label("ba_chk_2nd")
+        a.ldrb(1, 5, 1)              # sync == 0x2A -> 后帘同步 (bit2 = 0x04, wire = 0x2D)
+        a.cmp_imm(1, 0x2A)
+        a.bne("ba_wire_norm")
+        a.movs(1, 0x04)
+        a.orrs(0, 1)
+        a.movs(3, 0x2D)
         a.label("ba_wire_norm")
-        a.mov(9, 0)
+        a.mov(8, 0)
+        a.mov(9, 3)
 
     a.label("ba_hdr_done")
     # 写遥测快照头 TTL_TELEM_RAM (+00 hdr, +01 b4_wire, +03 is_hss)
@@ -1726,6 +1758,8 @@ def build_main_native_ttl_injection(nspec: X3ProNativeTtlSpec) -> tuple[bytes, d
         a.lsrs_imm(2, 2, 1)          # (hss_param - 0x15) >> 1
         a.adds_reg(0, 0, 2)
         a.label("om_calc_fec")
+        a.cmp_imm(7, 0)              # (sync & 0x0F) != 0x0A -> 松下/奥巴机身已代算 FEC，防双重补偿
+        a.bne("ba_calc_done")
         a.mov(2, 0)
         a.ldr_sp(0, 12)
         a.bl("hlp_fec_to_e5")
@@ -2985,6 +3019,27 @@ def verify_native_ttl_suite(spec, patched: bytes, orig: bytes,
                 % (g0_a[0] if g0_a else -1, g0_c[0] if g0_c else -1, g0_e0[0] if g0_e0 else -1,
                    uc.mem_read(nspec.prearm_flag_ram, 1)[0]),
             ))
+            # Fuji sync=0x08 FP-HSS (fp_flag=1, fp_sub=1) + 机身代算 FEC 防重补 + 0x2A 后帘同步实证
+            _setup_groups([(1, 0xC0), (0, 0x00), (0, 0x00), (0, 0x00), (0, 0x00)])
+            uc.mem_write(nspec.prearm_flag_ram, b"\x00")
+            rf_props.clear(); prearm_cnt[0] = 0
+            ba_fuj_fp08 = _mk_ba([0x08, 1, 0, 1, 1, 0, 6, 6, 6, 6, 0x12, 0, 0, 0, 0, 0x28, 0, 0, 0, 0])
+            _feed_spi_frame(ba_fuj_fp08)
+            fp_a = [v for g, k, v in rf_props if g == 0x0A and k == 0xE5]
+            fp_e0 = [v for g, k, v in rf_props if g == 0x50 and k == 0xE0]
+            fp_e1 = [v for g, k, v in rf_props if g == 0x50 and k == 0xE1]
+            rf_props.clear()
+            ba_fuj_2nd = _mk_ba([0x2A, 1, 0, 0, 0, 0, 6, 6, 6, 6, 0, 0, 0, 0, 0, 0x28, 0, 0, 0, 0])
+            _feed_spi_frame(ba_fuj_2nd)
+            r2_e0 = [v for g, k, v in rf_props if g == 0x50 and k == 0xE0]
+            r2_e1 = [v for g, k, v in rf_props if g == 0x50 and k == 0xE1]
+            out.append((
+                fp_a == [0x78] and fp_e0 == [0x49] and fp_e1 == [0x25] and prearm_cnt[0] == 1
+                and r2_e0 == [0x44] and r2_e1 == [0x2D],
+                "Fuji 卡口 sync=0x08 FP-HSS/机身代算防重补 + 0x2A 后帘同步实证: eff=0x%02X hdr=0x%02X rear=(0x%02X,0x%02X)"
+                % (fp_a[0] if fp_a else -1, fp_e0[0] if fp_e0 else -1,
+                   r2_e0[0] if r2_e0 else -1, r2_e1[0] if r2_e1 else -1),
+            ))
 
         else:  # olympus
             # Bug #1 (HSS 负 FEC 下溢 +3 EV 爆闪) + Bug #2 (HSS 8-bit uxtb 上溢黑片: raw=0xCA + hss_param=0x6D -> 0xFF 非 0x0C!)
@@ -3020,6 +3075,24 @@ def verify_native_ttl_suite(spec, patched: bytes, orig: bytes,
                 un_a == [0x54] and prearm_cnt[0] == 1,
                 "OM 原厂 HSS 负FEC下溢 +3EV 爆闪根除实证: hss_param=0x15/raw=0x05/fec=-3EV->0x%02X(严格降3EV零爆闪)"
                 % (un_a[0] if un_a else -1),
+            ))
+            # 松下/OM sync=0x08 机身代算 FEC 防重补 + 0x2A 后帘同步实证
+            _setup_groups([(1, 0xC0), (0, 0x00), (0, 0x00), (0, 0x00), (0, 0x00)])
+            rf_props.clear(); prearm_cnt[0] = 0
+            ba_om_08 = _mk_ba([0x08, 0x15, 0x20, 0, 6, 6, 6, 6, 0x12, 0, 0, 0, 0, 0x20, 0, 0, 0, 0])
+            _feed_spi_frame(ba_om_08)
+            o8_a = [v for g, k, v in rf_props if g == 0x0A and k == 0xE5]
+            o8_e0 = [v for g, k, v in rf_props if g == 0x50 and k == 0xE0]
+            rf_props.clear()
+            ba_om_2nd = _mk_ba([0x2A, 0x15, 0x20, 0, 6, 6, 6, 6, 0, 0, 0, 0, 0, 0x20, 0, 0, 0, 0])
+            _feed_spi_frame(ba_om_2nd)
+            r2_e0 = [v for g, k, v in rf_props if g == 0x50 and k == 0xE0]
+            r2_e1 = [v for g, k, v in rf_props if g == 0x50 and k == 0xE1]
+            out.append((
+                o8_a == [0x96] and o8_e0 == [0x58] and r2_e0 == [0x54] and r2_e1 == [0x2D],
+                "松下/OM 卡口 sync=0x08 机身代算防重补 + 0x2A 后帘同步实证: eff=0x%02X hdr=0x%02X rear=(0x%02X,0x%02X)"
+                % (o8_a[0] if o8_a else -1, o8_e0[0] if o8_e0 else -1,
+                   r2_e0[0] if r2_e0 else -1, r2_e1[0] if r2_e1 else -1),
             ))
 
         # ---- 7) 原厂预闪实证（Canon/Nikon: 0xB1 顺序+HSS bit7；Sony/Fuji/OM: 0xB2 0xE0..0xE5 + 原厂触发）----

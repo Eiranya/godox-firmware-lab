@@ -85,6 +85,14 @@ DEVICE = {
             "filename_tag": "1024",
         },
         {
+            "id": "unlock_512",
+            "type": "bool",
+            "default": True,
+            "label": "解锁 1/512 超低功率档位",
+            "description": "当关闭 1/1024 时单独保留 1/512 解锁（本地 M/Multi 与 2.4G 无线接收 0x5A 同步，段码屏清晰显示 2.7..1.0；开启 1/1024 时自动包含）",
+            "filename_tag": {True: "512", False: "no512"},
+        },
+        {
             "id": "ui_redesign",
             "type": "bool",
             "default": True,
@@ -495,10 +503,9 @@ def _build_kd_sub_bundle(od_on: bool) -> tuple[bytes, int | None, int, int, int]
     return bytes(c), od_va, cyc_va, eel_va, ees_va
 
 
-def _build_rf_power_fn(u1024: bool, od_on: bool) -> bytes:
-    """<=64 B @ 0x0800A740: RF_Power_To_MP(r0=rf_code)，支持 0..100 + 0xFF + 0xFE(1.1/1)。"""
+def _build_rf_power_fn(max_rf: int, od_on: bool) -> bytes:
+    """<=64 B @ 0x0800A740: RF_Power_To_MP(r0=rf_code)，支持 0..max_rf(0x46/0x5A/0x64) + 0xFF + 0xFE(1.1/1)。"""
     a = _CAVE_RF_VA
-    max_rf = 0x64 if u1024 else 0x46
     c = bytearray()
     ldr_od = len(c); c += b"\x00\x00"                        # ldr r2, =_OD11_FLAG_ADDR
     c += fam.t_movs_imm(1, 0)
@@ -543,9 +550,10 @@ def _build_rf_power_fn(u1024: bool, od_on: bool) -> bytes:
     return bytes(c)
 
 
-def _build_disp_hook(u1024: bool, od_on: bool) -> bytes:
-    """于 0x0800A780 (<=122 B) 生成 M_disp/Multi_disp 显示扩展 hook。"""
+def _build_disp_hook(max_mp: int, od_on: bool) -> bytes:
+    """于 0x0800A780 (<=122 B) 生成 M_disp/Multi_disp 显示扩展 hook（支持 1/512 2.7..1.0 / 1/1024 2.7..0.0）。"""
     a = _CAVE_DISP_VA
+    has_low = max_mp > 0x38
     code = bytearray()
     code += fam.t_push(1 << 4, lr=True)
     bne_chk_off = None
@@ -565,12 +573,12 @@ def _build_disp_hook(u1024: bool, od_on: bool) -> bytes:
         b_draw_off = len(code); code += b"\x00\x00"
 
     chk1024_va = a + len(code)
-    if u1024:
+    if has_low:
         code += fam.t_cmp_imm(0, 0x38)
         bls_oem_off = len(code); code += b"\x00\x00"
-        code += fam.t_cmp_imm(0, 0x50)
+        code += fam.t_cmp_imm(0, max_mp)
         bls_in_off = len(code); code += b"\x00\x00"
-        code += fam.t_movs_imm(0, 0x50)
+        code += fam.t_movs_imm(0, max_mp)
         in_va = a + len(code)
         code[bls_in_off:bls_in_off + 2] = fam.t_bcond(a + bls_in_off, in_va, 0x9)
         code += fam.t_subs_imm8(0, 0x38)
@@ -605,13 +613,13 @@ def _build_disp_hook(u1024: bool, od_on: bool) -> bytes:
     code += fam.t_movs_imm(0, 0)
     code += fam.t_pop(1 << 4, pc=True)
 
-    if u1024 or od_on:
+    if has_low or od_on:
         _pad4(code)
     if od_on:
         od_lit_va = a + len(code)
         code += struct.pack("<I", _OD11_FLAG_ADDR)
         code[ldr_od_off:ldr_od_off + 2] = fam.t_ldr_lit(1, a + ldr_od_off, od_lit_va)
-    if u1024:
+    if has_low:
         tbl_va = a + len(code)
         code += _DISP_1024_DIGITS
         if len(code) % 2 != 0:
@@ -861,7 +869,7 @@ def _build_keyup_step(pad_to: int, max_mp: int = 0x50, od_on: bool = True) -> by
     return bytes(code)
 
 
-def _build_keyup_multi(pad_to: int) -> bytes:
+def _build_keyup_multi(pad_to: int, max_mp: int = 0x50) -> bytes:
     a = 0x08007DF6
     code = bytearray()
     code += fam.t_cmp_imm(2, 0x18)
@@ -871,9 +879,9 @@ def _build_keyup_multi(pad_to: int) -> bytes:
     min_va = a + len(code)
     code += fam.t_movs_imm(2, 0x10)
     chk_va = a + len(code)
-    code += fam.t_cmp_imm(2, 0x50)
+    code += fam.t_cmp_imm(2, max_mp)
     bls_st_off = len(code); code += b"\x00\x00"
-    code += fam.t_movs_imm(2, 0x50)
+    code += fam.t_movs_imm(2, max_mp)
     st_va = a + len(code)
     code += fam.t_strb_reg(2, 0, 1)
     code += fam.t_bn(a + len(code), 0x08007F24)
@@ -912,6 +920,11 @@ def _build_eeload_chk(pad_to: int, max_mp: int) -> bytes:
 
 def _ad200_extra_patches(spec: fam.ModelSpec, norm_opts: dict) -> list[tuple[int, bytes, bytes, str]]:
     u1024 = bool(norm_opts.get("unlock_1024"))
+    u512 = u1024 or bool(norm_opts.get("unlock_512"))
+    max_mp = 0x50 if u1024 else (0x48 if u512 else 0x38)
+    max_rf = 0x64 if u1024 else (0x5A if u512 else 0x46)
+    multi_ee_max = 0x0A if u1024 else (0x09 if u512 else 0x07)
+    tier_tag = "unlock_1024" if u1024 else ("unlock_512" if u512 else "stock")
     ui_on = bool(norm_opts.get("ui_redesign"))
     od_on = bool(norm_opts.get("overdrive_11"))
     ar_on = bool(norm_opts.get("anti_replay", True))
@@ -1000,9 +1013,9 @@ def _ad200_extra_patches(spec: fam.ModelSpec, norm_opts: dict) -> list[tuple[int
     ))
 
     # EE_Load 112 B 洞: EE 功率校验 (36 B) + helper56_31 (32 B) + h22_clamp (16 B) + grp_rx_helper (28 B)
-    ee_chk = _build_eeload_chk(_CAVE_H56_VA - _CAVE_EE_VA, max_mp=(0x50 if u1024 else 0x38))
-    h56_code = _build_helper56_31() if u1024 else (fam.t_nop() * 16)
-    h22_code = _build_h22_clamp() if u1024 else (fam.t_nop() * 8)
+    ee_chk = _build_eeload_chk(_CAVE_H56_VA - _CAVE_EE_VA, max_mp=max_mp)
+    h56_code = _build_helper56_31() if u512 else (fam.t_nop() * 16)
+    h22_code = _build_h22_clamp() if u512 else (fam.t_nop() * 8)
     grprx_code = _build_grp_rx_helper()
     ee_blob = (
         ee_chk
@@ -1035,17 +1048,17 @@ def _ad200_extra_patches(spec: fam.ModelSpec, norm_opts: dict) -> list[tuple[int
         "nttl: 重复函数单调用重定向 0x%08X -> 0x%08X" % (_NTTL_CAVE_VA, _NTTL_DUP_KEEP),
     ))
 
-    # 4) RF_Power_To_MP (0x0800A740, 186 B): 永远压缩，支持 0..100 + 0xFE(1.1/1) + 0xFF，尾洞放 disp_hook
-    rf_code = _build_rf_power_fn(u1024, od_on)
+    # 4) RF_Power_To_MP (0x0800A740, 186 B): 永远压缩，支持 0..max_rf + 0xFE(1.1/1) + 0xFF，尾洞放 disp_hook
+    rf_code = _build_rf_power_fn(max_rf, od_on)
     rf_mid = fam.t_nop() * ((_CAVE_DISP_VA - _CAVE_RF_VA - len(rf_code)) // 2)
-    disp_code = _build_disp_hook(u1024, od_on) if (u1024 or od_on) else b""
+    disp_code = _build_disp_hook(max_mp, od_on) if (u512 or od_on) else b""
     rf_tail = fam.t_nop() * ((186 - len(rf_code) - len(rf_mid) - len(disp_code)) // 2)
     rf_blob = rf_code + rf_mid + disp_code + rf_tail
     assert len(rf_blob) == 186, len(rf_blob)
     out.append((
         _CAVE_RF_VA, _ad200_orig_bytes(_CAVE_RF_VA, 186), rf_blob,
         "rf+disp: RF_Power_To_MP (0..%d + 0xFE=%s) + M_disp 渲染引擎 @0x%08X"
-        % (0x64 if u1024 else 0x46, "1.1" if od_on else "1/1", _CAVE_RF_VA),
+        % (max_rf, "1.1" if od_on else "1/1", _CAVE_RF_VA),
     ))
 
     # 5) ui_redesign: HT1621B KEY 徽章 (监测独立 F8 RAM[0x20000333]==1)
@@ -1063,25 +1076,25 @@ def _ad200_extra_patches(spec: fam.ModelSpec, norm_opts: dict) -> list[tuple[int
                     "overdrive_11: 电压缩放脉宽钳位 5500->9000us (16 位延时循环安全)"))
 
     # 7) M_disp / Multi_disp 入口挂钩与 KeyUp 步进
-    if u1024 or od_on:
+    if u512 or od_on:
         m_hook = (
             fam.t_bl(0x08004D84, _CAVE_DISP_VA)
             + fam.t_cmp_imm(0, 0)
             + fam.t_bcond(0x08004D8A, 0x08004E74, 0x1)
         )
         out.append((0x08004D84, bytes.fromhex("1621002007f06afa"), m_hook,
-                    "disp: M_disp 入口分流 1.1 与 2.7..0.0 (本地与无线接收共用)"))
-        if u1024:
+                    "disp: M_disp 入口分流 1.1 与 2.7..%s (本地与无线接收共用)" % ("0.0" if u1024 else "1.0")))
+        if u512:
             multi_hook = (
                 fam.t_bl(0x08004ED2, _CAVE_DISP_VA)
                 + fam.t_cmp_imm(0, 0)
                 + fam.t_bcond(0x08004ED8, 0x08004F48, 0x1)
             )
             out.append((0x08004ED2, bytes.fromhex("1621002007f0c3f9"), multi_hook,
-                        "disp: Multi_disp 入口分流 2.7..0.0 (保持 Hz 标识)"))
+                        "disp: Multi_disp 入口分流 2.7..%s (保持 Hz 标识)" % ("0.0" if u1024 else "1.0")))
 
         ku_head_len = _CAVE_SCALE_VA - 0x08007D14   # 100 B
-        ku_step = _build_keyup_step(ku_head_len, max_mp=(0x50 if u1024 else 0x38), od_on=od_on)
+        ku_step = _build_keyup_step(ku_head_len, max_mp=max_mp, od_on=od_on)
         scale_code = _build_scale_od_hook() if od_on else b""
         ku_tail = fam.t_nop() * ((158 - ku_head_len - len(scale_code)) // 2)
         ku_blob = ku_step + scale_code + ku_tail
@@ -1089,8 +1102,8 @@ def _ad200_extra_patches(spec: fam.ModelSpec, norm_opts: dict) -> list[tuple[int
         out.append((0x08007D14, _ad200_orig_bytes(0x08007D14, 158), ku_blob,
                     "key: KeyUp 步进 + M 1.1 Scale hook (..->9.7->1/1%s)" % ("->1.1" if od_on else "")))
 
-    # 8) unlock_1024: M31 表 + Multi 步进 + 钳位点 + 8 处灯头表指针与 8 处 HSS 钳位
-    if u1024:
+    # 8) unlock_512 / unlock_1024: M31 表 + Multi 步进 + 钳位点 + 8 处灯头表指针与 8 处 HSS 钳位
+    if u512:
         tramp = (
             fam.t_ldr_lit(2, _HELPER56_VA, _HELPER56_VA + 4)
             + struct.pack("<H", 0x4710)
@@ -1100,23 +1113,23 @@ def _ad200_extra_patches(spec: fam.ModelSpec, norm_opts: dict) -> list[tuple[int
         h56_blob = tramp + m31
         assert len(h56_blob) == 194
         out.append((_HELPER56_VA, _ad200_orig_bytes(_HELPER56_VA, 194), h56_blob,
-                    "unlock_1024: Helper56 原位跳板 + 3x31 脉宽表 M31 @0x%08X (186 B)" % _M31_TABLE_VA))
+                    "%s: Helper56 原位跳板 + 3x31 脉宽表 M31 @0x%08X (186 B)" % (tier_tag, _M31_TABLE_VA)))
 
         out.append((0x08004428, _ad200_orig_bytes(0x08004428, 38), _build_keydown_multi(38),
-                    "unlock_1024: KeyDown Multi 整档步进至 0x50"))
-        out.append((0x08007DF6, _ad200_orig_bytes(0x08007DF6, 52), _build_keyup_multi(52),
-                    "unlock_1024: KeyUp Multi 从 0x50 步进回升"))
+                    "%s: KeyDown Multi 整档步进至 0x%02X" % (tier_tag, max_mp)))
+        out.append((0x08007DF6, _ad200_orig_bytes(0x08007DF6, 52), _build_keyup_multi(52, max_mp=max_mp),
+                    "%s: KeyUp Multi 从 0x%02X 步进回升" % (tier_tag, max_mp)))
 
         for addr, orig2, repl2, desc in (
-            (0x0800432E, b"\x38\x26", b"\x50\x26", "KeyDown 最大下限 0x38->0x50"),
-            (0x080046A8, b"\x38\x25", b"\x50\x25", "Reset1 默认最低功率 0x38->0x50"),
-            (0x0800B99C, b"\x38\x26", b"\x50\x26", "Reset2 默认最低功率 0x38->0x50"),
-            (0x0800A19E, b"\x38\x24", b"\x50\x24", "EE_Load 非法回退上限 0x38->0x50"),
-            (0x0800A234, b"\x07\x28", b"\x0a\x28", "EE_Load Multi actual 档位校验 7->10"),
-            (0x0800A250, b"\x07\x28", b"\x0a\x28", "EE_Load Multi base 档位校验 7->10"),
-            (0x0800A5A4, b"\x38\x22", b"\x50\x22", "RF/光引闪远程接收功率下限 0x38->0x50"),
+            (0x0800432E, b"\x38\x26", bytes([max_mp, 0x26]), "KeyDown 最大下限 0x38->0x%02X" % max_mp),
+            (0x080046A8, b"\x38\x25", bytes([max_mp, 0x25]), "Reset1 默认最低功率 0x38->0x%02X" % max_mp),
+            (0x0800B99C, b"\x38\x26", bytes([max_mp, 0x26]), "Reset2 默认最低功率 0x38->0x%02X" % max_mp),
+            (0x0800A19E, b"\x38\x24", bytes([max_mp, 0x24]), "EE_Load 非法回退上限 0x38->0x%02X" % max_mp),
+            (0x0800A234, b"\x07\x28", bytes([multi_ee_max, 0x28]), "EE_Load Multi actual 档位校验 7->%d" % multi_ee_max),
+            (0x0800A250, b"\x07\x28", bytes([multi_ee_max, 0x28]), "EE_Load Multi base 档位校验 7->%d" % multi_ee_max),
+            (0x0800A5A4, b"\x38\x22", bytes([max_mp, 0x22]), "RF/光引闪远程接收功率下限 0x38->0x%02X" % max_mp),
         ):
-            out.append((addr, orig2, repl2, "unlock_1024: " + desc))
+            out.append((addr, orig2, repl2, "%s: %s" % (tier_tag, desc)))
 
         m31_callers = (
             (0x08003B78, 0x08003B52, b"\x80\x8d", b"\xc0\x8f", 0x08003B5C, b"\x00\x8b", b"\x80\x8f"),
@@ -1130,14 +1143,14 @@ def _ad200_extra_patches(spec: fam.ModelSpec, norm_opts: dict) -> list[tuple[int
         )
         for lit_a, h1_a, h1_o, h1_n, h2_a, h2_o, h2_n in m31_callers:
             out.append((lit_a, struct.pack("<I", _M_TBL_ORIG_VA), struct.pack("<I", _M31_TABLE_VA),
-                        "unlock_1024: 脉宽表指针 @0x%08X -> M31" % lit_a))
-            out.append((h1_a, h1_o, h1_n, "unlock_1024: 头1偏移 #0x2C -> #0x3E @0x%08X" % h1_a))
-            out.append((h2_a, h2_o, h2_n, "unlock_1024: 头2偏移 #0x18 -> #0x3C @0x%08X" % h2_a))
+                        "%s: 脉宽表指针 @0x%08X -> M31" % (tier_tag, lit_a)))
+            out.append((h1_a, h1_o, h1_n, "%s: 头1偏移 #0x2C -> #0x3E @0x%08X" % (tier_tag, h1_a)))
+            out.append((h2_a, h2_o, h2_n, "%s: 头2偏移 #0x18 -> #0x3C @0x%08X" % (tier_tag, h2_a)))
 
         for bl_a in (0x08003C7A, 0x0800545E, 0x080079C0, 0x08008402,
                      0x080095D0, 0x08009936, 0x08009C52, 0x0800ADAE):
             out.append((bl_a, fam.t_bl(bl_a, _HELPER56_VA), fam.t_bl(bl_a, _CAVE_H22_VA),
-                        "unlock_1024: HSS/频闪限制调用钳位兼容 helper @0x%08X" % bl_a))
+                        "%s: HSS/频闪限制调用钳位兼容 helper @0x%08X" % (tier_tag, bl_a)))
 
     return out
 
@@ -1145,6 +1158,9 @@ def _ad200_extra_patches(spec: fam.ModelSpec, norm_opts: dict) -> list[tuple[int
 def _ad200_extra_verify(spec: fam.ModelSpec, patched_pay: bytes, orig_pay: bytes,
                         key: int, norm_opts: dict) -> list[tuple[bool, str]]:
     u1024 = bool(norm_opts.get("unlock_1024"))
+    u512 = u1024 or bool(norm_opts.get("unlock_512"))
+    max_mp = 0x50 if u1024 else (0x48 if u512 else 0x38)
+    max_rf = 0x64 if u1024 else (0x5A if u512 else 0x46)
     ui_on = bool(norm_opts.get("ui_redesign"))
     od_on = bool(norm_opts.get("overdrive_11"))
     ar_on = bool(norm_opts.get("anti_replay", True))
@@ -1435,13 +1451,13 @@ def _ad200_extra_verify(spec: fam.ModelSpec, patched_pay: bytes, orig_pay: bytes
         % (nttl_hdr_ok, nttl_tel_ok, nttl_e5_ok, nttl_b9_ok),
     ))
 
-    # D) 验证 RF_Power_To_MP (0x0800A740): 0..100 + 0xFF + 0xFE (1.1/1 无线接收!)
+    # D) 验证 RF_Power_To_MP (0x0800A740): 0..max_rf + 0xFF + 0xFE (1.1/1 无线接收!)
     rf_ok = True
-    max_rf = 0x64 if u1024 else 0x46
     for code, want_mp, want_od in (
         (0x00, 0x00, 0),
         (0x46, 0x38, 0),
-        (0x64, 0x50 if u1024 else 0x38, 0),
+        (0x5A, 0x48 if u512 else 0x38, 0),
+        (0x64, max_mp, 0),
         (0xFF, 0xFF, 0),
         (0xFE, 0x00, 1 if od_on else 0),
     ):
@@ -1453,17 +1469,18 @@ def _ad200_extra_verify(spec: fam.ModelSpec, patched_pay: bytes, orig_pay: bytes
             rf_ok = False
     results.append((
         rf_ok,
-        "2.4G RF 接收功率实测：0x00->1/1(OD=0), 0x%02X->最低档(OD=0), 0xFE->1/1(OD=%d), 0xFF->'--'"
-        % (max_rf, 1 if od_on else 0),
+        "2.4G RF 接收功率实测：0x00->1/1(OD=0), 0x%02X->最低档 0x%02X(OD=0), 0xFE->1/1(OD=%d), 0xFF->'--'"
+        % (max_rf, max_mp, 1 if od_on else 0),
     ))
 
-    if not (u1024 or od_on):
+    if not (u512 or od_on):
         return results
 
     # 1) 测试 1/1 原厂脉宽(OD11=0) vs 1.1 独立脉宽(OD11=1, 三灯头) + 0x0800A71C 缩放钳位
     exp_oem = {0: 5000, 2: 5000, 4: 5600}
     exp_od = {0: 8000 if od_on else 5000, 2: 8000 if od_on else 5000, 4: 8600 if od_on else 5600}
-    exp_1024 = {0: 36, 2: 50, 4: 143}
+    exp_lo = {0: 36, 2: 50, 4: 143} if u1024 else {0: 46, 2: 61, 4: 143}
+    want_idx_lo = 0 if u1024 else 3
     for head, want_oem in exp_oem.items():
         u = new_uc()
         u.mem_write(0x2000003F, b"\x01")
@@ -1472,8 +1489,8 @@ def _ad200_extra_verify(spec: fam.ModelSpec, patched_pay: bytes, orig_pay: bytes
         u.emu_start(_HELPER56_VA | 1, spec.uc_sentinel, 0, 1000)
         idx0 = u.reg_read(UC_ARM_REG_R0)
         row_idx = head // 2
-        tbl_base = _M31_TABLE_VA if u1024 else _M_TBL_ORIG_VA
-        tbl_stride = 62 if u1024 else 44
+        tbl_base = _M31_TABLE_VA if u512 else _M_TBL_ORIG_VA
+        tbl_stride = 62 if u512 else 44
         raw_full = struct.unpack_from("<H", patched_pay, (tbl_base - fam.BASE) + row_idx * tbl_stride + idx0 * 2)[0]
         u_sc0 = new_uc()
         u_sc0.mem_write(0x2000003F, b"\x01")
@@ -1495,17 +1512,17 @@ def _ad200_extra_verify(spec: fam.ModelSpec, patched_pay: bytes, orig_pay: bytes
 
         ok_lo = True
         got_lo = 0
-        if u1024:
+        if u512:
             u2 = new_uc()
-            u2.reg_write(UC_ARM_REG_R0, 0x50)
+            u2.reg_write(UC_ARM_REG_R0, max_mp)
             u2.emu_start(_HELPER56_VA | 1, spec.uc_sentinel, 0, 1000)
             idx_lo = u2.reg_read(UC_ARM_REG_R0)
             got_lo = struct.unpack_from("<H", patched_pay, (tbl_base - fam.BASE) + row_idx * tbl_stride + idx_lo * 2)[0]
-            ok_lo = (idx_lo == 0 and got_lo == exp_1024[head])
+            ok_lo = (idx_lo == want_idx_lo and got_lo == exp_lo[head])
         results.append((
             got_oem == want_oem and got_od == exp_od[head] and ok_lo,
             "头%d 脉宽校验：1/1=%dus, 1.1=%dus (期望%d), 最低=%dus"
-            % (head, got_oem, got_od, exp_od[head], got_lo if u1024 else _M22_ORIG[row_idx][0]),
+            % (head, got_oem, got_od, exp_od[head], got_lo if u512 else _M22_ORIG[row_idx][0]),
         ))
 
     # 2) 验证 0x0800A71C 电压缩放钳位（5500 vs 9000）与 __scatterload_zeroinit 冷启动清零
@@ -1600,19 +1617,30 @@ def _ad200_extra_verify(spec: fam.ModelSpec, patched_pay: bytes, orig_pay: bytes
             "拨轮[%s] 1/2+0.7<->1/1<->1.1 独立往返实测=%s (期望 %s)" % (g_lbl, [s1, s2, s3, s4], want_rt),
         ))
 
-    if u1024:
+    if u512:
         b_128 = run_mdisp(0x38, 0x38, 0, 1)
         b_27 = run_mdisp(0x3A, 0x38, 0, 1)
         b_20 = run_mdisp(0x40, 0x40, 0, 1)
         b_10 = run_mdisp(0x48, 0x48, 0, 1)
-        b_00 = run_mdisp(0x50, 0x50, 0, 1)
+        low_bufs = [b_27, b_20, b_10]
+        if u1024:
+            low_bufs.append(run_mdisp(0x50, 0x50, 0, 1))
         disp_ok = (
             seg_on(b_128, 0x16, 0)
-            and all(not seg_on(b, 0x16, 0) and seg_on(b, 0x11, 3) for b in (b_27, b_20, b_10, b_00))
-            and len({b_27, b_20, b_10, b_00}) == 4
+            and all(not seg_on(b, 0x16, 0) and seg_on(b, 0x11, 3) for b in low_bufs)
+            and len(set(low_bufs)) == len(low_bufs)
         )
-        results.append((disp_ok, "M_disp[无线接收] 1/128..1/1024(2.7/2.0/1.0/0.0) 清晰无乱码实测=%s" % disp_ok))
+        results.append((
+            disp_ok,
+            "M_disp[无线接收] 1/128..%s 清晰无乱码实测=%s"
+            % ("1/1024(2.7/2.0/1.0/0.0)" if u1024 else "1/512(2.7/2.0/1.0)", disp_ok),
+        ))
 
+        base_stops = [0, 2, 5, 8, 10, 13, 16, 18, 21, 24, 26, 29, 32, 34, 37, 40,
+                      42, 45, 48, 50, 53, 56, 58, 61, 64, 66, 69, 72]
+        if u1024:
+            base_stops += [74, 77, 80]
+        n_steps = len(base_stops) + 1
         u_kd = new_uc()
         u_kd.mem_write(0x20000049, b"\x00")
         u_kd.mem_write(0x20000048, b"\x00")
@@ -1620,27 +1648,32 @@ def _ad200_extra_verify(spec: fam.ModelSpec, patched_pay: bytes, orig_pay: bytes
         u_kd.mem_write(_OD11_FLAG_ADDR, b"\x00")
         seq_down = [0]
         cur = 0
-        for _ in range(32):
+        for _ in range(n_steps):
             u_kd.mem_write(0x20000060, bytes([cur]))
             cur, _ = step_kd(u_kd, 0)
             seq_down.append(cur)
-        exp_seq = [0, 2, 5, 8, 10, 13, 16, 18, 21, 24, 26, 29, 32, 34, 37, 40,
-                   42, 45, 48, 50, 53, 56, 58, 61, 64, 66, 69, 72, 74, 77, 80, 80, 80]
-        results.append((seq_down == exp_seq, "KeyDown 0x00->0x50 全 31 档步进=%s" % (seq_down == exp_seq)))
+        exp_seq = base_stops + [max_mp, max_mp]
+        results.append((
+            seq_down == exp_seq,
+            "KeyDown 0x00->0x%02X 全 %d 档步进=%s" % (max_mp, len(base_stops), seq_down == exp_seq),
+        ))
 
         u_ku = new_uc()
         u_ku.mem_write(_OD11_FLAG_ADDR, b"\x00")
-        seq_up = [0x50]
-        cur = 0x50
-        for _ in range(32):
+        seq_up = [max_mp]
+        cur = max_mp
+        for _ in range(n_steps):
             u_ku.mem_write(0x20000060, bytes([cur]))
             cur, _ = step_ku(u_ku, 0)
             seq_up.append(cur)
-        exp_up = list(reversed(exp_seq[:-2])) + [0, 0]
-        results.append((seq_up == exp_up, "KeyUp 0x50->0x00 全 31 档步进=%s" % (seq_up == exp_up)))
+        exp_up = list(reversed(base_stops)) + [0, 0]
+        results.append((
+            seq_up == exp_up,
+            "KeyUp 0x%02X->0x00 全 %d 档步进=%s" % (max_mp, len(base_stops), seq_up == exp_up),
+        ))
 
         h22_vals = []
-        for mp in (0x50, 0x38, 0x35, 0x00):
+        for mp in (max_mp, 0x38, 0x35, 0x00):
             u_h = new_uc()
             u_h.reg_write(UC_ARM_REG_R0, mp)
             u_h.emu_start(_CAVE_H22_VA | 1, spec.uc_sentinel, 0, 500)
@@ -1726,7 +1759,7 @@ def apply(data: bytes, key: int, options: dict | None = None) -> tuple[bytes, li
     _ensure_ar_spec()
     norm = common.normalize_options(DEVICE, options)
     if norm.get("unlock_8192"):
-        base_opts = {**norm, "unlock_1024": True, "overdrive_11": True,
+        base_opts = {**norm, "unlock_1024": True, "unlock_512": True, "overdrive_11": True,
                      "ui_redesign": True, "anti_replay": True}
         patched, log = fam.apply_model(SPEC, data, key, options=base_opts)
         patched, log8 = ext_8192.apply_ad200_v1_8192(patched)

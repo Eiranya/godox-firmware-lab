@@ -526,10 +526,14 @@ def _emit_brand_eff_calc(a, brand: str) -> None:
         a.bl("hlp_div3_round")            # round(/3)
         a.adds_imm(0, 0, 0x80)
     elif brand == "fuji":
-        # Fuji: fp[2]=proto_gen (in r7), fp[3]=cam_mode (==2 表示相机已代算 FEC); gen0: 8 u/EV; gen1: 6 u/EV
+        # Fuji (X / GFX / EF-X500): fp[1]=sync, fp[2]=proto_gen (in r7), fp[3]=cam_mode
+        # 机身代算 FEC 防重补条件：cam_mode == 2 或 (sync & 0x0F) != 0x0A（如 sync=0x08/0x18）；gen0: 8 u/EV; gen1: 6 u/EV
         a.mov(0, 2); a.bl("hlp_fec_e5")
-        _ldrb_w_hi(a, 3, 11, 3); a.cmp_imm(3, 2); a.bne("fj_fok")
-        a.movs(0, 0)                      # cam_mode == 2 -> 防双重补偿
+        _ldrb_w_hi(a, 3, 11, 3); a.cmp_imm(3, 2); a.beq("fj_fzero")
+        _ldrb_w_hi(a, 3, 11, 1); a.movs(2, 0x0F); a.ands(3, 2)
+        a.cmp_imm(3, 0x0A); a.beq("fj_fok")
+        a.label("fj_fzero")
+        a.movs(0, 0)                      # cam_mode == 2 或非 0x*A 分组帧 -> 防双重补偿
         a.label("fj_fok")
         a.mov(3, 0)                       # r3 = delta_fec
         a.cmp_imm(7, 0); a.bne("fj_g1")
@@ -549,9 +553,15 @@ def _emit_brand_eff_calc(a, brand: str) -> None:
         a.label("fj_add")
         a.adds_imm(0, 0, 0x6C); a.adds_reg(0, 0, 3)
     elif brand == "om":
-        # OM 4/3 (native 8 u/EV): fp[2]=hss_param (in r7)
+        # Panasonic Lumix (M4/3 + L-Mount S) & OM/Olympus (native 8 u/EV): fp[1]=sync, fp[2]=hss_param (in r7)
+        # (sync & 0x0F) != 0x0A (0x08/0x18 机身代算 FEC/ALL-TTL 模式) -> 强制 delta_fec = 0 防双重补偿
         # Normal: 0x76 + raw + dfec; HSS: 0x67 + raw + max(0, (hss_param-0x15)>>1) + dfec (32-bit signed!)
-        a.mov(0, 2); a.bl("hlp_fec_e5"); a.mov(3, 0)
+        a.mov(0, 2); a.bl("hlp_fec_e5")
+        _ldrb_w_hi(a, 3, 11, 1); a.movs(2, 0x0F); a.ands(3, 2)
+        a.cmp_imm(3, 0x0A); a.beq("om_fok")
+        a.movs(0, 0)
+        a.label("om_fok")
+        a.mov(3, 0)
         a.cmp_imm(6, 0); a.bne("om_hss")
         a.mov(0, 1); a.adds_imm(0, 0, 0x76); a.adds_reg(0, 0, 3); a.b_w("om_done")
         a.label("om_hss")
@@ -794,6 +804,12 @@ def build_main_brand_ttl_injection(spec) -> tuple[bytes, dict]:
     if brand == "nikon":
         _ldrb_w_hi(a, 3, 11, 2)           # fp[2] = is_hss
         a.cmp_imm(3, 0); a.bne("ba_is_hss")
+    elif brand == "fuji":
+        # 富士 X/GFX 卡口 FP-HSS 兼容：除 sync==0x1A 外，sync==0x08 且 fp[4](fp_flag)==1 且 fp[5](fp_sub)==1 也激活 HSS
+        a.cmp_imm(2, 0x08); a.bne("fj_no_fp08")
+        _ldrb_w_hi(a, 3, 11, 4); a.cmp_imm(3, 1); a.bne("fj_no_fp08")
+        _ldrb_w_hi(a, 3, 11, 5); a.cmp_imm(3, 1); a.beq("ba_is_hss")
+        a.label("fj_no_fp08")
     elif brand == "om":
         _ldrb_w_hi(a, 3, 11, 3)           # fp[3] = pkt2_raw (bit7 = is_hss)
         a.lsrs_imm(3, 3, 7); a.cmp_imm(3, 0); a.bne("ba_is_hss")
@@ -819,10 +835,18 @@ def build_main_brand_ttl_injection(spec) -> tuple[bytes, dict]:
     elif brand == "fuji":
         _ldrb_w_hi(a, 7, 11, 2)           # fp[2] = proto_gen
         _ldrb_w_hi(a, 3, 11, 3)           # fp[3] = cam_mode (==2 表示机身已代算 FEC)
-        a.cmp_imm(3, 2); a.bne("ba_hdr_ok")
-        a.movs(0, 0x08); a.orrs(4, 0)
+        a.cmp_imm(3, 2); a.beq("fj_hdr_cf")
+        _ldrb_w_hi(a, 3, 11, 1)           # fp[1] = sync ((sync & 0x0F) != 0x0A -> 机身已代算 FEC)
+        a.movs(0, 0x0F); a.ands(3, 0)
+        a.cmp_imm(3, 0x0A); a.beq("ba_hdr_ok")
+        a.label("fj_hdr_cf")
+        a.movs(0, 0x08); a.orrs(4, 0)     # bit3 = cam_fec_applied
     elif brand == "om":
         _ldrb_w_hi(a, 7, 11, 2)           # fp[2] = hss_param
+        _ldrb_w_hi(a, 3, 11, 1)           # fp[1] = sync ((sync & 0x0F) != 0x0A -> 松下/奥巴机身代算 FEC)
+        a.movs(0, 0x0F); a.ands(3, 0)
+        a.cmp_imm(3, 0x0A); a.beq("ba_hdr_ok")
+        a.movs(0, 0x08); a.orrs(4, 0)     # bit3 = cam_fec_applied
     elif brand == "leica":
         _ldrb_w_hi(a, 7, 11, 2)           # fp[2] = cam_id
     else:
@@ -1515,11 +1539,59 @@ def verify_brand_ttl_suite(spec, patched: bytes, ttl_page_id: int = 17) -> list[
     e5_2 = {g: v for (g, k, v) in rec["send_prop"] if k == 0xE5}
     e0_2 = [v for (g, k, v) in rec["send_prop"] if k == 0xE0]
     ok_c2 = (e5_2 == want2 and e0_2 == [want_hdr2] and rec["prearm"] == 1)
-    results.append((ok_c1 and ok_c2,
-                    "[主控 M4 %s] 双 MCU 闭环 0xBA -> 0xE0(0x%02X)..0xE5 实测: Normal=%s HSS/爆闪溢出修复=%s"
+    # 3b-ext) 富士 / 松下·奥巴卡口兼容协议扩展实证：sync=0x08 机身代算 FEC 防重补 + 富士 FP-HSS (fp_flag=1,fp_sub=1) + 0x2A 后帘同步
+    ok_ext = True
+    ext_msg = ""
+    if brand == "fuji":
+        # Case 3a: sync=0x08, gen=1, cam_mode=0, fp_flag=1, fp_sub=1, fecA=+18(-3EV) -> HSS 激活 + 机身代算防重补 (rawA=0x28 -> 0x6C+round(4*9/3)=0x78)
+        case_fj_fp = [0x08, 1, 0, 1, 1, 0, 0, 1, 6, 0, 0x12, 0, 0, 0, 0, 0x28, 0x28, 0, 0, 0x28]
+        _, _, tx_fp = sim_hs(1, case_fj_fp, 0xBA)
+        uc, rec = make_main_uc()
+        uc.mem_write(mc["proto_ram"], b"\x01")
+        uc.mem_write(spec.grp_ram, bytes(grp_init))
+        feed_spi1(uc, bytes(tx_fp[:-1]))
+        e5_fp = {g: v for (g, k, v) in rec["send_prop"] if k == 0xE5}
+        e0_fp = [v for (g, k, v) in rec["send_prop"] if k == 0xE0]
+        e1_fp = [v for (g, k, v) in rec["send_prop"] if k == 0xE1]
+        # Case 3b: sync=0x2A 后帘同步 -> hdr=0x44, wire=0x2D
+        case_fj_2nd = [0x2A, 1, 0, 0, 0, 0, 0, 1, 6, 0, 0, 0, 0, 0, 0, 0x28, 0x28, 0, 0, 0x28]
+        _, _, tx_2nd = sim_hs(1, case_fj_2nd, 0xBA)
+        uc, rec2 = make_main_uc()
+        uc.mem_write(mc["proto_ram"], b"\x01")
+        uc.mem_write(spec.grp_ram, bytes(grp_init))
+        feed_spi1(uc, bytes(tx_2nd[:-1]))
+        e0_2n = [v for (g, k, v) in rec2["send_prop"] if k == 0xE0]
+        e1_2n = [v for (g, k, v) in rec2["send_prop"] if k == 0xE1]
+        ok_ext = (e5_fp.get(0x0A) == 0x78 and e0_fp == [proto_hi | 0x09] and e1_fp == [0x25] and rec["prearm"] == 1
+                  and e0_2n == [proto_hi | 0x04] and e1_2n == [0x2D])
+        ext_msg = " Fuji(FP08+防重补+后帘)=%s" % ok_ext
+    elif brand == "om":
+        # Case 3a: 松下/奥巴 sync=0x08 机身代算 FEC 模式 (rawA=0x20, fecA=+18 -> 必须忽略 fec 返 0x76+0x20=0x96, hdr=0x58)
+        case_om_08 = [0x08, 0x15, 0x20, 0, 0, 1, 6, 0, 0x12, 0, 0, 0, 0, 0x20, 0x20, 0, 0, 0x20]
+        _, _, tx_08 = sim_hs(1, case_om_08, 0xBA)
+        uc, rec = make_main_uc()
+        uc.mem_write(mc["proto_ram"], b"\x01")
+        uc.mem_write(spec.grp_ram, bytes(grp_init))
+        feed_spi1(uc, bytes(tx_08[:-1]))
+        e5_08 = {g: v for (g, k, v) in rec["send_prop"] if k == 0xE5}
+        e0_08 = [v for (g, k, v) in rec["send_prop"] if k == 0xE0]
+        # Case 3b: 松下/奥巴 sync=0x2A 后帘同步 -> hdr=0x54, wire=0x2D
+        case_om_2nd = [0x2A, 0x15, 0x20, 0, 0, 1, 6, 0, 0, 0, 0, 0, 0, 0x20, 0x20, 0, 0, 0x20]
+        _, _, tx_2nd = sim_hs(1, case_om_2nd, 0xBA)
+        uc, rec2 = make_main_uc()
+        uc.mem_write(mc["proto_ram"], b"\x01")
+        uc.mem_write(spec.grp_ram, bytes(grp_init))
+        feed_spi1(uc, bytes(tx_2nd[:-1]))
+        e0_2n = [v for (g, k, v) in rec2["send_prop"] if k == 0xE0]
+        e1_2n = [v for (g, k, v) in rec2["send_prop"] if k == 0xE1]
+        ok_ext = (e5_08.get(0x0A) == 0x96 and e0_08 == [proto_hi | 0x08]
+                  and e0_2n == [proto_hi | 0x04] and e1_2n == [0x2D])
+        ext_msg = " 松下/OM(0x08防重补+后帘)=%s" % ok_ext
+    results.append((ok_c1 and ok_c2 and ok_ext,
+                    "[主控 M4 %s] 双 MCU 闭环 0xBA -> 0xE0(0x%02X)..0xE5 实测: Normal=%s HSS/爆闪溢出修复=%s%s"
                     % (brand.upper(), proto_hi,
                        {hex(k): hex(v) for k, v in e5_1.items()},
-                       {hex(k): hex(v) for k, v in e5_2.items()})))
+                       {hex(k): hex(v) for k, v in e5_2.items()}, ext_msg)))
 
     # 3c) 预闪 + 线性 TCM (1/1..1/8192, 0.1/0.3 EV) + Page 17 AMOLED UI + lv_indev_data_t 免疫 + 真实 LVGL 查字
     uc, rec = make_main_uc()

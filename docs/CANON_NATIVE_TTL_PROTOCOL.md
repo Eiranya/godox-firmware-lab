@@ -138,3 +138,27 @@ $$m_{0.1} = \operatorname{clamp}_{[0,\, M_{\max}]}\!\left(\left\lfloor \frac{(19
 | 主控易失 RAM | `0x2005FC00..0x2005FC7F` | 128 B | Page 17 LVGL 控件句柄 + 最近一帧 `0xBA` 遥测快照 | 位于 `lv_mem` 堆（`0x2005FBFF`）之上、384 KB SRAM 上限之下，彻底隔离 `lv_indev_data_t` |
 | 热靴子固件代码洞 | `HS 0x08007D9C..0x08007E1B` (文件 `0x0F959C..0x0F961B`) | 128 B | `hotshoe_ttl_dispatch` 模式分流 + 25 字节 `0xBA` 零缓冲直推流发送器 | 热靴尾部原生全 `0x00` 空白区，总镜像长度 `1,021,468 B` 严格不变 |
 | 热靴模式同步字节 | `HS 0x2000011F` | 1 B | 由 `0xD0`/`0xA0` 字节 8 自动写入的协议模式标志 | 原厂 `0x08007AC0` 仅写 0 读，零副作用 |
+
+---
+
+## 五、松下 Lumix / OM (`-O`) 与富士 X / GFX (`-F`) 卡口精准线性 TTL 扩展规范
+
+在 `keypatch/x3_brand_ttl.py`（X3-O / X3-F）与 `keypatch/x3pro_native_ttl.py`（X3 Pro-O / X3 Pro-F）中，精准线性 TTL（Direct EV TTL）针对两类卡口的热靴通信特性做了如下线性化互操作适配：
+
+### 5.1 松下 Lumix（M4/3 & L 卡口 S 系列）与 OM / Olympus（`-O`，Proto `0x50`）
+
+- **统一热靴物理层**：松下 Lumix M4/3（GH5/GH6/G9/G9II）与全画幅 L 卡口（S1/S5/S5II/S9）共用标准 M4/3 热靴测光帧（7-bit 原始能量，原生 `8 units/EV`；`pkt2_raw bit7` 标志 FP/HSS；`hss_param` 携带高速快门步进偏置）。
+- **线性公式（32-bit 有符号饱和至 `[0, 255]`）**：
+  - Normal：`eff = 0x76 + raw + delta_fec`（`raw=0x0A -> 1/256`，`raw=0x4A -> 1/1`）。
+  - HSS（`sync == 0x1A` 或 `pkt2_raw bit7 == 1`）：`eff = 0x67 + raw + max(0, (hss_param - 0x15) >> 1) + delta_fec`，彻底根除负 FEC 下溢 `+3 EV` 爆闪与 8-bit 上溢黑片。
+- **机身代算 FEC 防双重补偿**：当 `(sync & 0x0F) != 0x0A`（如 `sync == 0x08` / `0x18` 非分组 / 机身已内嵌 FEC 模式）时，强制 `delta_fec = 0` 并置位 `0xE0 bit3 (0x08 = cam_fec_applied)`。
+- **后帘同步**：`sync == 0x2A` 且非 HSS 时置位 `0xE0 bit2 (0x04)` 且 `0xE1 = 0x2D`（X3-O 与 X3 Pro-O 统一支持）。
+
+### 5.2 富士 X / GFX（`-F`，Proto `0x40`）
+
+- **双代测光协议自适应**：
+  - Gen0（`proto_gen == 0`，旧款 8 units/EV 机身）：Normal `0x6C + (raw - 2)`；HSS `0x6C + (raw - 10)`。
+  - Gen1（`proto_gen >= 1`，现代 X-T/X-H/X-S/X-Pro/GFX 6 units/EV 机身）：Normal `0x6C + round(4 * (raw - 0x19) / 3)`；HSS `0x6C + round(4 * (raw - 0x1F) / 3)`，彻底根除暗部 `raw=0x1D -> 0x1E` 阶跃断层。
+- **FP-HSS 识别增强**：除 `sync == 0x1A` 外，当 `sync == 0x08` 且 `fp_flag == 1 && fp_sub == 1` 时同样正确激活 FP-HSS 会话（`0xE0 |= 0x01`、`0xE1 = 0x25`、`0xB3 = 1` + 热靴预装触发）。
+- **机身代算 FEC 防双重补偿**：当 `cam_mode == 2`（机身闪光功能菜单托管 FEC）或 `(sync & 0x0F) != 0x0A`（如 `sync == 0x08` / `0x18`）时，强制 `delta_fec = 0` 并置位 `0xE0 bit3 (0x08)`。
+- **后帘同步**：`sync == 0x2A` 且非 HSS 时置位 `0xE0 bit2 (0x04)` 且 `0xE1 = 0x2D`（X3-F 与 X3 Pro-F 统一支持）。

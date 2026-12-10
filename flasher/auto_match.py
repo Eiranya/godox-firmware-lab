@@ -181,6 +181,16 @@ def infer_catalog_g2_ranges(row: dict[str, Any], repo_root: str = "") -> tuple[t
     return g2_ranges
 
 
+# 原厂已原生支持 1/512 的 Pro II / BM II 机型（选择统一 1/512 时无需强制启用 unlock_1024）
+_NATIVE_512_IDS = frozenset({
+    "ad200proii_mask",
+    "ad300proii",
+    "ad400proii",
+    "ad600proii",
+    "ad600bmii",
+})
+
+
 def map_unified_options(
     device_meta: dict[str, Any],
     unified_cfg: dict[str, Any] | None,
@@ -203,6 +213,11 @@ def map_unified_options(
     if not isinstance(specs, list) or not specs:
         return {}
 
+    dev_id = str(device_meta.get("id") or "").strip().lower()
+    has_unlock_512 = any(
+        isinstance(o, dict) and str(o.get("id") or "") == "unlock_512"
+        for o in specs
+    )
     mapped: dict[str, Any] = {}
     ar_on = bool(unified_cfg.get("anti_replay", True))
     touch_on = bool(unified_cfg.get("touch_ui", True))
@@ -250,7 +265,13 @@ def map_unified_options(
         elif oid == "unlock_8192" and is_bool:
             mapped[oid] = min_pwr in ("2048", "4096", "8192")
         elif oid == "unlock_1024" and is_bool:
-            mapped[oid] = min_pwr in ("1024", "2048", "4096", "8192")
+            if min_pwr in ("1024", "2048", "4096", "8192"):
+                mapped[oid] = True
+            elif min_pwr == "512":
+                # 无独立 unlock_512 且非原生 1/512 机型：启用 unlock_1024（含 1/512），避免静默回退原厂 1/128 或 1/256
+                mapped[oid] = (not has_unlock_512) and (dev_id not in _NATIVE_512_IDS)
+            else:
+                mapped[oid] = False
         elif oid == "unlock_512" and is_bool:
             if min_pwr == "stock":
                 mapped[oid] = False

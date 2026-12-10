@@ -1134,6 +1134,36 @@ class TestAutoMatchAndUnifiedConfig(unittest.TestCase):
             {"min_power": "2048", "overdrive_level": "1.1"},
         )
 
+        # min_power="512" 映射：独立 unlock_512 机型走真 1/512，原生 1/512 机型不强开 1024，其余仅 unlock_1024 机型自动含 1/512
+        ad200_v1_meta = {
+            "id": "ad200_v1",
+            "options": [
+                {"id": "unlock_1024", "type": "bool", "default": True},
+                {"id": "unlock_512", "type": "bool", "default": True},
+                {"id": "unlock_8192", "type": "bool", "default": False},
+            ],
+        }
+        self.assertEqual(
+            map_unified_options(ad200_v1_meta, {"min_power": "512", "max_power": "1.1"}),
+            {"unlock_1024": False, "unlock_512": True, "unlock_8192": False},
+        )
+        ad200proii_meta = {
+            "id": "ad200proii_mask",
+            "options": [{"id": "unlock_1024", "type": "bool", "default": True}],
+        }
+        self.assertEqual(
+            map_unified_options(ad200proii_meta, {"min_power": "512", "max_power": "1.1"}),
+            {"unlock_1024": False},
+        )
+        v860iiis_meta = {
+            "id": "v860iiis",
+            "options": [{"id": "unlock_1024", "type": "bool", "default": True}],
+        }
+        self.assertEqual(
+            map_unified_options(v860iiis_meta, {"min_power": "512", "max_power": "1.1"}),
+            {"unlock_1024": True},
+        )
+
     def test_match_connected_device_hierarchy_and_safety(self) -> None:
         from flasher.auto_match import match_connected_device
 

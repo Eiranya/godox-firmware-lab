@@ -693,12 +693,22 @@
     updateOptionSummary();
   }
 
+  var NATIVE_512_IDS = {
+    ad200proii_mask: true,
+    ad300proii: true,
+    ad400proii: true,
+    ad600proii: true,
+    ad600bmii: true,
+  };
+
   function applyPowerRangeToDevice(devId, minP, maxP) {
     var dev = deviceById(devId);
     var opts = normalizeDeviceOptions(dev);
     if (!opts.length) return;
     var mp = String(minP || '1024');
     var xp = String(maxP || '1.1');
+    var has512 = opts.some(function (o) { return optionIdOf(o) === 'unlock_512'; });
+    var isNative512 = !!NATIVE_512_IDS[String(devId || '').toLowerCase()];
     if (!state.deviceOptions[devId]) state.deviceOptions[devId] = {};
     opts.forEach(function (opt) {
       var oid = optionIdOf(opt);
@@ -711,7 +721,13 @@
       } else if (oid === 'unlock_8192') {
         state.deviceOptions[devId][oid] = (mp === '2048' || mp === '4096' || mp === '8192');
       } else if (oid === 'unlock_1024') {
-        state.deviceOptions[devId][oid] = (mp === '1024' || mp === '2048' || mp === '4096' || mp === '8192');
+        if (mp === '1024' || mp === '2048' || mp === '4096' || mp === '8192') {
+          state.deviceOptions[devId][oid] = true;
+        } else if (mp === '512') {
+          state.deviceOptions[devId][oid] = (!has512 && !isNative512);
+        } else {
+          state.deviceOptions[devId][oid] = false;
+        }
       } else if (oid === 'unlock_512') {
         if (mp === 'stock') state.deviceOptions[devId][oid] = false;
         else if (mp === '512') state.deviceOptions[devId][oid] = true;
@@ -3792,6 +3808,10 @@
       caps.push({ text: '1/1024', cls: 'is-pwr' });
     } else if (minP === '512' && has.unlock_512) {
       caps.push({ text: '1/512', cls: 'is-pwr' });
+    } else if (minP === '512' && NATIVE_512_IDS[String(dev.id || '').toLowerCase()]) {
+      caps.push({ text: '1/512 原生', cls: 'is-pwr' });
+    } else if (minP === '512' && has.unlock_1024) {
+      caps.push({ text: '1/1024 (含512)', cls: 'is-pwr' });
     } else if (has.unlock_1024 || has.unlock_512 || has.unlock_8192) {
       caps.push({ text: '原厂最低', cls: '' });
     }

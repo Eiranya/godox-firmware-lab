@@ -627,8 +627,9 @@ def build_preset_injection(spec, preset_page_id: int = 16) -> tuple[bytes, dict]
     a.ldr_sp(0, 12); a.str_reg(0, 5, 1)
     a.label("bpp_f_cb")
     a.ldrb(3, 7, 10); a.cmp_imm(3, 0xFF); a.beq("bpp_f_nxt")  # user_data
+    a.ldr_sp(0, 12); a.movs(1, 3); a.movs(2, 4); a.bl(spec.lv_obj_set_border_width)  # LV_STATE_FOCUS_KEY=4 醒目 3px 白色滚轮焦点框
     a.ldr_sp(0, 12); a.addr_label(1, "preset_page_cb", add=1); a.movs(2, 0)
-    a.bl(spec.lv_obj_add_event_cb)
+    a.ldrb(3, 7, 10); a.bl(spec.lv_obj_add_event_cb)
     a.label("bpp_f_nxt")
     a.adds_imm(6, 6, 1); a.cmp_imm(6, 5); a.blo_far("bpp_flp")
 
@@ -687,6 +688,7 @@ def build_preset_injection(spec, preset_page_id: int = 16) -> tuple[bytes, dict]
     a.ldr_sp(0, 12); a.movs(1, 9); a.movs(2, 0); a.movs(3, 0); a.bl(spec.lbl_create_fn)
     # 存入 slot_lbls[i] = PRESET_STATE_RAM + 0x40 + i*4
     a.lsls_imm(1, 6, 2); a.adds_imm(1, 1, 0x40); a.str_reg(0, 5, 1)
+    a.ldr_sp(0, 12); a.movs(1, 3); a.movs(2, 4); a.bl(spec.lv_obj_set_border_width)  # LV_STATE_FOCUS_KEY=4 醒目 3px 白色滚轮焦点框
     a.ldr_sp(0, 12); a.addr_label(1, "preset_page_cb", add=1); a.movs(2, 0); a.mov(3, 6)
     a.bl(spec.lv_obj_add_event_cb)
     a.adds_imm(6, 6, 1); a.cmp_imm(6, 8); a.blo_far("bpp_slp")
@@ -1103,7 +1105,7 @@ def verify_preset_suite(spec, patched: bytes, preset_page_id: int = 16) -> list[
         "unlocked": False, "erased": [], "oob": False, "bank2_src": False,
         "save_wrap_cnt": 0, "qp_set_cnt": 0, "ret_main_cnt": 0, "ret_multi_cnt": 0,
         "next_obj": 0x20030000, "cards": [], "lbls": [], "cbs": [], "bg_calls": [],
-        "enc_added": [], "enc_focused": [],
+        "enc_added": [], "enc_focused": [], "focus_bdr_w": [],
     }
     stubs = {
         cfg["flash_unlock"]: "f_unlock",
@@ -1198,6 +1200,9 @@ def verify_preset_suite(spec, patched: bytes, preset_page_id: int = 16) -> list[
             state["enc_added"].append((u.reg_read(UC_ARM_REG_R0), u.reg_read(UC_ARM_REG_R1)))
         elif tag == "grp_focus":
             state["enc_focused"].append(u.reg_read(UC_ARM_REG_R0))
+        elif tag == "set_bdr_w":
+            if u.reg_read(UC_ARM_REG_R2) == 4:
+                state["focus_bdr_w"].append((u.reg_read(UC_ARM_REG_R0), u.reg_read(UC_ARM_REG_R1)))
 
     uc.hook_add(UC_HOOK_CODE, on_stub)
 
@@ -1352,14 +1357,15 @@ def verify_preset_suite(spec, patched: bytes, preset_page_id: int = 16) -> list[
         ui_ok = False
         ui_det.append("qp_cb fail")
 
-    # 3c) build_preset_page：验证 8 槽位标签（P1 CH21 / P2 空 / P8 CH31）与按钮回调
-    state["cards"].clear(); state["lbls"].clear(); state["cbs"].clear()
+    # 3c) build_preset_page：验证 8 槽位标签（P1 CH21 / P2 空 / P8 CH31）、12 按钮 3px 白色滚轮焦点框与按钮回调
+    state["cards"].clear(); state["lbls"].clear(); state["cbs"].clear(); state["focus_bdr_w"].clear()
     call(lo["build_preset_page"], 0x20038888)
     txts = [x[2] for x in state["lbls"]]
     if ("预设" not in txts or "读取" not in txts or "保存" not in txts or "删除" not in txts
-            or "P1 CH21" not in txts or "P2 空" not in txts or "P8 CH31" not in txts):
+            or "P1 CH21" not in txts or "P2 空" not in txts or "P8 CH31" not in txts
+            or len(state["focus_bdr_w"]) != 12 or any(w != 3 for _, w in state["focus_bdr_w"])):
         ui_ok = False
-        ui_det.append("page txts=%r" % (txts,))
+        ui_det.append("page txts=%r focus_bdr=%d" % (txts, len(state["focus_bdr_w"])))
 
     # 3d) preset_page_cb(LV_EVENT_CLICKED=7)：选中 Slot 0 -> 点 Load -> 恢复并调用 ret_main(0)，且确认 SHORT_CLICKED(4) 不重复触发
     uc.mem_write(spec.ui_busy_ram + 0xB, b"\x00")
@@ -1397,6 +1403,14 @@ def verify_preset_suite(spec, patched: bytes, preset_page_id: int = 16) -> list[
         and all(g == fake_grp and o != 0 for g, o in state["enc_added"])
         and state["enc_focused"] == [slot3_obj]
     )
+    # Case 0 (r4=0) 退出 Page 16 回设置网格时必须把 last_page (16) 安全钳位到 13 再回跳 tbb
+    uc.mem_write(spec.ui_busy_ram + 4, bytes([preset_page_id]))
+    uc.reg_write(UC_ARM_REG_SP, sp_frame)
+    uc.reg_write(UC_ARM_REG_R4, 0)
+    uc.reg_write(UC_ARM_REG_R5, cfg["enc_grp_ptr"])
+    uc.emu_start(cfg["enc_hook"] | 1, cfg["enc_hook"] + 4, count=40)
+    if (uc.reg_read(UC_ARM_REG_PC) & ~1) != (cfg["enc_hook"] + 4) or uc.mem_read(spec.ui_busy_ram + 4, 1)[0] != 13:
+        enc_ok = False
     # Page 5 (< 14) 必须无条件跳回 enc_hook + 4 (tbb)
     uc.reg_write(UC_ARM_REG_SP, sp_frame)
     uc.reg_write(UC_ARM_REG_R4, 5)
