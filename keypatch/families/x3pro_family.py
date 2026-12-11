@@ -1065,7 +1065,10 @@ def build_font_extension(orig_image: bytes, base: int, glist_va: int, gdata_va: 
 # ===========================================================================
 _X3PRO_MIN_POWER_MAP: dict[str, tuple[int, int]] = {
     # key -> (n_stops, max_pwr_code)
-    "256":  (2, 0x50),
+    # X3 Pro 无 boot_clamp 函数：原厂「3 档」即 1/128~1/512，等价于 X3 系列的
+    # "stock"（原厂 1/512 下限）。因此不设独立 "stock" 键，由
+    # _resolve_x3pro_power_opts 把 stock 归一化到 "512"，
+    # 否则两个键 n_stops 同为 3 会撞坏 _X3PRO_NSTOPS_TO_MINP 反查表。
     "512":  (3, 0x5A),
     "1024": (4, 0x64),
     "2048": (5, 0x6E),
@@ -1091,6 +1094,9 @@ _STEP_SETUP_SPECS: dict[str, tuple[int, str, int]] = {
 def _resolve_x3pro_power_opts(min_power: str = "1024",
                               overdrive_level: str = "1.1") -> tuple[str, int, int, str, bool]:
     mp = str(min_power or "1024").strip()
+    # 统一 min_power 枚举里的 "stock"（=原厂 1/512）在 X3 Pro 上等价于 512 档
+    if mp == "stock":
+        mp = "512"
     if mp not in _X3PRO_MIN_POWER_MAP:
         mp = "1024"
     n_stops, max_pwr = _X3PRO_MIN_POWER_MAP[mp]

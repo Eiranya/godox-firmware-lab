@@ -440,6 +440,51 @@ class StudioApiTest(unittest.TestCase):
         self.assertEqual(status, 404)
         self.assertFalse(parsed["ok"])
 
+    def test_direct_flash_out_size_expanding_device(self):
+        """直刷分支的长度断言必须对齐 out_size，不能写死原厂长度。
+
+        AD100ProII 的 apply 会把镜像扩容（357004 -> 368640 = out_size），
+        此前 server.py 直刷分支用 `len(patched) != len(src)` 断言，导致该机型
+        走 /api/flasher/direct-flash 恒报 400「补丁异常改变了镜像长度」。
+        这里用 dry_run 走完整链路（不触碰真实硬件），锁住该行为。
+        """
+        info = self.devices.get("ad100proii")
+        if not info or not info["firmware"]["matches"]:
+            self.skipTest("AD100ProII 原厂固件未就位")
+        # 先确认前提：该机型确实是扩容机型，否则本用例测不到东西
+        self.assertNotEqual(info.get("out_size"), info["firmware"]["size"],
+                            "AD100ProII 应为扩容机型，用例前提不成立")
+        status, parsed, _, _ = jrequest(
+            self.port, "/api/flasher/direct-flash", "POST",
+            {"device_id": "ad100proii", "mode": "patch", "key": "0xD798",
+             "dry_run": True, "user_confirmed_model": True,
+             "auto_fetch": False, "verify": False},
+            timeout=240)
+        self.assertEqual(status, 200, parsed)
+        fw = parsed.get("firmware") or {}
+        self.assertEqual(fw.get("file_size"), info["out_size"],
+                         "直刷产物长度应等于 out_size，实际 %r" % (fw.get("file_size"),))
+        # 直刷与导出路径必须产出同一份固件（两条路径的断言口径也要一致）。
+        # 期望值是用 README 里的示例密钥 0xD798、默认档（1/1024）跑 keypatch.py 得到的；
+        # 产物随密钥变化，所以这里固定用这把公开密钥，便于任何人复现。
+        self.assertEqual(fw.get("sha256"), "ff417ebb7ccba150435a3064c9be70f9145e5d379351f5c3d5adcf1fdd29fe14",
+                         "AD100ProII 直刷产物 sha256 应与 /api/generate 一致")
+
+    def test_direct_flash_preset_option(self):
+        """直刷必须能把 options.preset=false 带到产物名（证明设备增强选项没被丢弃）。"""
+        if "x3s" not in self.ready_ids:
+            self.skipTest("X3-S 原厂固件未就位")
+        status, parsed, _, _ = jrequest(
+            self.port, "/api/flasher/direct-flash", "POST",
+            {"device_id": "x3s", "mode": "patch", "key": "0xD798",
+             "dry_run": True, "user_confirmed_model": True,
+             "auto_fetch": False, "verify": False,
+             "options": {"preset": False}},
+            timeout=240)
+        self.assertEqual(status, 200, parsed)
+        fname = (parsed.get("firmware") or {}).get("filename") or ""
+        self.assertIn("nopreset", fname, "关闭预设后产物名应带 nopreset：%r" % (fname,))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
