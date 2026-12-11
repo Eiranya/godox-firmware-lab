@@ -319,9 +319,9 @@
     x3s: { on: '快捷面板 KEY 磁贴或长按拨轮 / M / C ≈1.5 秒 → 密钥模式', tip: '补丁版 V9.1.2 · 支持 5 槽位预设保存/读取、16 分组 A-F/0-9、无线 ID 00–99 (KEY^ID) 与 1/512..1/8192 & 1/1..1.3/1' },
     x3pro: { on: '菜单新增独立 KEY 项或长按拨轮 ≈1.5 秒 → 密钥模式', tip: '补丁版 V9.1.2 · 全 16 分组 A-F/0-9 · 无线 ID 00–99 · 1/512..1/8192 & 1/1..1.3/1 · 原生预设与造型灯闪光' },
     x3pros: { on: '菜单新增独立 KEY 项 → ON（原厂无线 ID 00–99 独立可用）', tip: '补丁版 V9.1.2 · 双发兼容普通灯 · 16 分组 A-F/0-9 · 1/512..1/8192 & 1/1..1.3/1' },
-    x2ts: { on: 'X2T-S (Z01 / CM4)：MENU → C.Fn 新增独立 KEY 项 → ON（原厂 BEEP 完整保留）', tip: '补丁版 V9.1.2 · 5 槽位预设保存/读取 · 掉电保存 · 16 分组 A-F/0-9 · ID 00–99 · 1/512..1/8192 & 1/1..1.3/1' },
-    x2ts_v1: { on: 'X2T-S (标准版 / 非 Z01 · CM0)：MENU → C.Fn 新增独立 KEY 项 → ON', tip: '补丁版 V9.1.2 · 5 槽位预设保存/读取 · 掉电保存 · 16 分组 A-F/0-9 · ID 00–99 · 1/512..1/8192 & 1/1..1.3/1' },
-    x2tc: { on: 'X2T-C (Z02)：MENU → C.Fn 新增独立 KEY 项 → ON（原厂 LIGHT 背光完整保留）', tip: '补丁版 V9.1.2 · 5 槽位预设保存/读取 · 掉电保存 · 16 分组 A-F/0-9 · ID 00–99 · 1/512..1/8192 & 1/1..1.3/1' },
+    x2ts: { on: 'X2T-S (Z01 / CM4)：MENU → C.Fn 新增独立 KEY 项 → ON（原厂 BEEP 完整保留）', tip: '补丁版 V9.1.2 · 5 槽位预设保存/读取 · 掉电保存 · 16 分组 A-F/0-9 · ID 00–99 · 1/256..1/8192 & 1/1..1.3/1' },
+    x2ts_v1: { on: 'X2T-S (标准版 / 非 Z01 · CM0)：MENU → C.Fn 新增独立 KEY 项 → ON', tip: '补丁版 V9.1.2 · 5 槽位预设保存/读取 · 掉电保存 · 16 分组 A-F/0-9 · ID 00–99 · 1/256..1/8192 & 1/1..1.3/1' },
+    x2tc: { on: 'X2T-C (Z02)：MENU → C.Fn 新增独立 KEY 项 → ON（原厂 LIGHT 背光完整保留）', tip: '补丁版 V9.1.2 · 5 槽位预设保存/读取 · 掉电保存 · 16 分组 A-F/0-9 · ID 00–99 · 1/256..1/8192 & 1/1..1.3/1' },
     ad100: { on: 'C.Fn 新增独立 KEY 项 → ON', tip: '补丁版 V9.1.2 · 改值即时生效，掉电保存 · 16 分组 A-F/0-9 · ID 00–99 · 1/1024..1.1/1' },
     ad200: { on: 'C.Fn 新增独立 KEY 项 → ON（原厂功能 100% 保留）', tip: '补丁版 V9.1.2（2 位段码屏显示 U-9.1）· 改值即时生效 · 16 分组 A-F/0-9 · ID 00–99 · 1/1024..1.1/1' },
     ad200proii_mask: { on: '菜单新增独立 KEY 项 → ON（原厂蒙版 MASK 完整保留）', tip: '补丁版 V9.1.2 · 16 分组 A-F/0-9 · ID 00–99 · 1/1024..1.1/1' },
@@ -706,9 +706,10 @@
         return String((c && typeof c === 'object') ? c.value : c);
       }) : [];
       if (oid === 'min_power' && choices.length) {
-        // 「原厂」的落地值按该机型 choices 实际提供的档位决定：声明 stock 就选 stock。
-        // 保留 "256" 兜底只是为了兼容将来若出现以 1/256 为原厂下限的机型，
-        // 但 choices 里没有 stock 的机型必须能接受 "256"，否则会静默丢值。
+        // 「原厂」的落地值按该机型 choices 实际提供的档位决定：
+        //   X3 系 / X3 Pro（原厂下限 1/512）的 choices 里是 stock，选 stock；
+        //   16 款 X2T / XProII（原厂下限 1/256）的 choices 只有 256/512/1024..、
+        //   没有 stock，必须落到 "256" —— 否则该值会被机型解析层判非法并整单报错。
         var wantMin = mp;
         if (mp === 'stock') {
           wantMin = (choices.indexOf('stock') !== -1) ? 'stock' : '256';
@@ -774,6 +775,32 @@
     return kept ? out : null;
   }
 
+  /* 「原厂」最低功率档的显示文案必须按**目标机型**判定，不能全仓写死一个数：
+       - X3 系 / X3 Pro（11 款）：choices 含 stock，原厂下限 1/512 → '1/512'
+       - X2T / XProII（16 款）：choices 只有 256/512/1024..，无 stock，原厂下限 1/256 → '1/256'
+     多机型混选时没有单一名目可依，返回 '原厂' 而不是猜一个数字；
+     无选中、或选中的机型都没声明 min_power 时同样返回 '原厂'。
+     纯函数（只读 state.devices，无 DOM 依赖），供 studio/tests/probe_min_power_ui.mjs 直接校验。 */
+  function stockMinLabel(devIds) {
+    var ids = Array.isArray(devIds) ? devIds : [];
+    var seen = {};
+    ids.forEach(function (devId) {
+      var opts = normalizeDeviceOptions(deviceById(devId));
+      opts.forEach(function (opt) {
+        if (optionIdOf(opt) !== 'min_power') return;
+        var choices = Array.isArray(opt.choices) ? opt.choices.map(function (c) {
+          return String((c && typeof c === 'object') ? c.value : c);
+        }) : [];
+        if (!choices.length) return;
+        if (choices.indexOf('stock') !== -1) seen['512'] = 1;
+        else if (choices.indexOf('256') !== -1) seen['256'] = 1;
+      });
+    });
+    var keys = Object.keys(seen);
+    if (keys.length !== 1) return '原厂';  // 0 个：无可判定机型；2 个：混合
+    return keys[0] === '512' ? '1/512' : '1/256';
+  }
+
   function syncPowerRangeDOM() {
     var u = (state.flasher && state.flasher.unified) || {};
     var mp = String(u.min_power || '1024');
@@ -792,10 +819,9 @@
       maxEl.classList.toggle('is-danger', xp === '1.3');
     }
     if (badgeEl) {
-      // 「原厂」的数值取决于目标机型：X3/X2T/XProII 系列原厂下限是 1/512（选项值 stock），
-      // 而选了多机型批量时没有单一机型可依，这里取 1/512 —— 全仓 27 台声明 min_power
-      // 的机型原厂下限一致为 1/512，没有任何机型是用 1/256 作原厂的。
-      var minTxt = mp === 'stock' ? '1/512' : ('1/' + mp);
+      // 「原厂」的数值按当前选中机型判定（stockMinLabel）：X3 系 1/512、X2T/XProII 1/256，
+      // 多机型混选或无选中时只显示「原厂」，不猜单一数字。
+      var minTxt = (mp === 'stock') ? stockMinLabel(Array.from(state.selected)) : ('1/' + mp);
       var maxTxt = xp === 'stock' ? '1/1' : (xp + '/1');
       badgeEl.textContent = minTxt + ' ~ ' + maxTxt;
       badgeEl.classList.toggle('is-danger', xp === '1.3' || isExpMin);
@@ -2557,21 +2583,21 @@
     },
     {
       id: 'x2ts', name: 'Godox X2T-S (Z01 / CM4)', kind: 'trigger', model: 'X2T-S Z01', firmware_version: 'V9.1.2', patched_fw_version: 'V9.1.2',
-      base: '0x08003000', notes: 'V9.1.2 · X2T-S Z01 (CM4) · C.Fn 新增独立 KEY 项 + 5 槽位预设（原厂 BEEP 100% 保留）· 16 分组 A-F/0-9 · ID锁 00–99 · 1/512..1/8192 & 1/1..1.3/1',
+      base: '0x08003000', notes: 'V9.1.2 · X2T-S Z01 (CM4) · C.Fn 新增独立 KEY 项 + 5 槽位预设（原厂 BEEP 100% 保留）· 16 分组 A-F/0-9 · ID锁 00–99 · 1/256..1/8192 & 1/1..1.3/1',
       out_name: 'X2T-S_V1.4_key{key:04X}.bin',
       original_sha256: '478476447ff8d55496180facf578662dcbf9a1af0cf21f79df048b7df0a76efc',
       firmware: { present: true, size: 58628, matches: true, path: 'devices/x2ts/firmware/X2T-S_V1.4.bin' }
     },
     {
       id: 'x2ts_v1', name: 'Godox X2T-S (标准版 / 非 Z01 · CM0)', kind: 'trigger', model: 'X2T-S', firmware_version: 'V9.1.2', patched_fw_version: 'V9.1.2',
-      base: '0x08003000', notes: 'V9.1.2 · X2T-S 标准版 (非 Z01 · CM0) · C.Fn 独立 KEY 项 + 5 槽位预设 · 16 分组 A-F/0-9 · ID锁 00–99 · 1/512..1/8192 & 1/1..1.3/1',
+      base: '0x08003000', notes: 'V9.1.2 · X2T-S 标准版 (非 Z01 · CM0) · C.Fn 独立 KEY 项 + 5 槽位预设 · 16 分组 A-F/0-9 · ID锁 00–99 · 1/256..1/8192 & 1/1..1.3/1',
       out_name: 'X2T-S_V1.4_noZ01_key{key:04X}.bin',
       original_sha256: '5ef99293fb2182bd2b686e49b767b96384935efbd7a5a0323eae293d85f35c98',
       firmware: { present: true, size: 62576, matches: true, path: 'devices/x2ts_v1/firmware/X2T-S_V1.4.bin' }
     },
     {
       id: 'x2tc', name: 'Godox X2T-C (Z02)', kind: 'trigger', model: 'X2T-C Z02', firmware_version: 'V9.1.2', patched_fw_version: 'V9.1.2',
-      base: '0x08005000', notes: 'V9.1.2 · X2T-C Z02 · C.Fn 新增独立 KEY 项 + 5 槽位预设（原厂 LIGHT 背光 100% 保留）· 16 分组 A-F/0-9 · ID锁 00–99 · 1/512..1/8192 & 1/1..1.3/1',
+      base: '0x08005000', notes: 'V9.1.2 · X2T-C Z02 · C.Fn 新增独立 KEY 项 + 5 槽位预设（原厂 LIGHT 背光 100% 保留）· 16 分组 A-F/0-9 · ID锁 00–99 · 1/256..1/8192 & 1/1..1.3/1',
       out_name: 'X2TC_Z02_V1.01_key{key:04X}.bin',
       original_sha256: 'd185e4101ad61422f2ac2bc9ee7ade1e6c245c6002361dfd50ed5f9e7b90210b',
       firmware: { present: true, size: 79748, matches: true, path: 'devices/x2tc/firmware/X2TC_Z02_V1.01.bin' }
@@ -2638,7 +2664,7 @@
     },
     {
       id: 'xpro2c', name: 'Godox XProII-C', kind: 'trigger', model: 'XProII-C', firmware_version: 'V9.1.2', patched_fw_version: 'V9.1.2',
-      base: '0x08005000', notes: 'V9.1.2 · 独立 C.Fn KEY 项 + 原生预设保护 · 16 分组 A-F/0-9 全控 · ID锁 00–99 · 1/512..1/8192 & 1/1..1.3/1 · 蓝牙同步',
+      base: '0x08005000', notes: 'V9.1.2 · 独立 C.Fn KEY 项 + 原生预设保护 · 16 分组 A-F/0-9 全控 · ID锁 00–99 · 1/256..1/8192 & 1/1..1.3/1 · 蓝牙同步',
       out_name: 'XProIIC_V1.52_key{key:04X}.bin',
       original_sha256: 'c3d4e5f60718293a4b5c6d7e8f90123456789abcdef0123456789abcdef012',
       firmware: { present: true, size: 98304, matches: true, fetchable: true, path: 'devices/xpro2c/firmware/XProIIC_V1.52.bin' }
@@ -5375,6 +5401,11 @@
     renderCatalog: renderCatalog,
     applyProfileToWizard: applyProfileToWizard,
     getState: function () { return state; },
+    /* 测试钩子（只读）：供 studio/tests/probe_min_power_ui.mjs 在 Node 无 DOM 环境下
+       校验「原厂下限文案按机型区分」的纯函数与两张演示/提示表，不参与运行时逻辑。 */
+    stockMinLabel: stockMinLabel,
+    __usageSwitch: USAGE_SWITCH,
+    __mockModels: MOCK_MODELS,
     __debug: function () {
       return {
         selected: Array.from(state.selected),

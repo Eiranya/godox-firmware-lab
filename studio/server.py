@@ -207,8 +207,12 @@ def _build_feature_summary(device_id: str, kind: str, info: dict) -> dict:
 
     if "unlock_1024" in opt_ids or "min_power_level" in opt_ids or "1/8192" in text or "1/1024" in text or "1/512" in text:
         features.append({
-            "name": "超低功率解锁 (1/512..1/8192)",
-            "effect": "解锁大光圈近距补光所需的 1/1024 及自定义 1/2048..1/8192 超微弱功率档位，避免高感/大光圈过曝（原厂下限 1/512，滚轮仅 1/128、1/256、1/512 三档）。",
+            "name": "超低功率解锁 (至 1/8192)",
+            "effect": (
+                "解锁 1/1024 及自定义 1/2048..1/8192 超微弱功率档位，避免高感/大光圈过曝；"
+                "原厂下限随机型不同（X3 系 / X3 Pro 为 1/512，X2T / XProII 为 1/256，"
+                "部分灯体为 1/1024），补丁只允许在各自原厂下限之下继续下探，不改动原厂档语义。"
+            ),
         })
 
     if "overdrive_11" in opt_ids or "overdrive_level" in opt_ids or "1.3/1" in text or "1.1/1" in text:
